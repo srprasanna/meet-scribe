@@ -1,0 +1,52 @@
+import secrets
+from collections.abc import Awaitable, Callable, Sequence
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+import scribe
+
+# Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
+# plus the Vite dev server.
+DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "http://localhost:5173",
+)
+
+
+class Health(BaseModel):
+    status: str
+    version: str
+
+
+def create_app(token: str, allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIGINS) -> FastAPI:
+    app = FastAPI(title="Meet Scribe Core", version=scribe.__version__)
+
+    @app.middleware("http")
+    async def require_token(  # pyright: ignore[reportUnusedFunction]
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.method == "OPTIONS":
+            return await call_next(request)
+        supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
+        if not secrets.compare_digest(supplied, token):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
+
+    # Added last so it runs first and answers CORS preflights before auth.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(allowed_origins),
+        allow_methods=["*"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+    @app.get("/health", operation_id="health")
+    def health() -> Health:  # pyright: ignore[reportUnusedFunction]
+        return Health(status="ok", version=scribe.__version__)
+
+    return app

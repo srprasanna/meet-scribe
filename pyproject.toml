@@ -1,0 +1,51 @@
+[project]
+name = "meet-scribe"
+version = "0.1.0"
+description = "Local-first meeting scribe for Windows and Linux"
+requires-python = ">=3.15,<3.16"
+dependencies = [
+    "fastapi>=0.165.2",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+scribe = "scribe.__main__:main"
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "pyright>=1.1.390",
+    "httpx2>=2.18.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "scribe"
+
+[tool.ruff]
+line-length = 100
+target-version = "py315"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.15"
+typeCheckingMode = "standard"
+strict = ["src/scribe/core", "src/scribe/providers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not hardware and not live'"
+markers = [
+    "hardware: needs real audio devices or a desktop session (skipped by default)",
+    "live: calls a real external service such as a calendar or provider API (skipped by default)",
+]

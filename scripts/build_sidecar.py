@@ -1,0 +1,51 @@
+"""Freeze the Python core with PyInstaller and place it where Tauri's externalBin expects it:
+src-tauri/binaries/scribe-core-<rust target triple>[.exe]
+
+Usage: uv run --group build python scripts/build_sidecar.py
+"""
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def target_triple() -> str:
+    out = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
+    return next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("host: "))
+
+
+def main() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--onefile",
+            "--noconfirm",
+            "--clean",
+            "--name",
+            "scribe-core",
+            "--distpath",
+            str(ROOT / "build" / "sidecar"),
+            "--workpath",
+            str(ROOT / "build" / "pyinstaller"),
+            "--specpath",
+            str(ROOT / "build"),
+            "--paths",
+            str(ROOT / "src"),
+            str(ROOT / "src" / "scribe" / "__main__.py"),
+        ],
+        check=True,
+    )
+    ext = ".exe" if sys.platform == "win32" else ""
+    dest = ROOT / "src-tauri" / "binaries" / f"scribe-core-{target_triple()}{ext}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "build" / "sidecar" / f"scribe-core{ext}", dest)
+    print(f"sidecar -> {dest.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

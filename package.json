@@ -1,0 +1,19 @@
+{
+  "name": "meet-scribe",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build:sidecar": "uv run --group build python scripts/build_sidecar.py",
+    "build": "pnpm build:sidecar && tauri build --config src-tauri/tauri.bundle.conf.json",
+    "gen:api": "uv run python -m scribe.server.openapi && pnpm --dir ui gen:api",
+    "check": "uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest && pnpm --dir ui typecheck && pnpm --dir ui lint && pnpm --dir ui test && cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
