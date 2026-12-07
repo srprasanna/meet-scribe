@@ -1,5 +1,13 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   LINUX_TAURI_DEPS: libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
@@ -21,7 +29,11 @@ jobs:
       - run: uv run pytest
 
   ui:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -30,6 +42,7 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - name: API types are up to date with the Python core
+        if: runner.os == 'Linux' # line-ending neutral check; one OS is enough
         run: pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts
       - run: pnpm --dir ui typecheck
       - run: pnpm --dir ui lint
@@ -56,6 +69,47 @@ jobs:
         shell: bash
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+
+  # Builds real installers (unsigned, no updater artifacts) so packaging breaks show up on main,
+  # not on release day. Skipped on PRs to keep them fast; run manually via workflow_dispatch.
+  bundle:
+    if: github.event_name != 'pull_request'
+    needs: [python, ui, shell]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: nsis
+          - os: ubuntu-22.04
+            bundles: deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_TAURI_DEPS
+      - uses: astral-sh/setup-uv@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:sidecar
+      - name: Frozen core starts and reports READY
+        shell: bash
+        run: |
+          bin=$(ls src-tauri/binaries/scribe-core-*)
+          line=$(SCRIBE_CORE_TOKEN=ci timeout 60 "$bin" < /dev/null | head -n 1)
+          echo "$line"
+          [[ "$line" == READY* ]]
+      - run: pnpm tauri build --config src-tauri/tauri.bundle.conf.json --bundles ${{ matrix.bundles }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.os }}
+          path: src-tauri/target/release/bundle/**
+          retention-days: 7
 
   openspec:
     runs-on: ubuntu-latest
