@@ -74,3 +74,13 @@ commit, then `git tag vX.Y.Z && git push --tags`.
 - Replace the default icons: `pnpm tauri icon path/to/icon.png`.
 - The core is frozen with PyInstaller `--onefile`, which unpacks on every start (~1–2 s) and is
   sometimes flagged by antivirus heuristics. Revisit before wide distribution.
+
+## License
+
+Source-available under the [PolyForm Shield License 1.0.0](LICENSE.md). You may use, modify and
+share meet-scribe for any purpose, including at work, **except** to provide a product that competes
+with it (for example a rebranded or forked meeting scribe, paid or free). For other terms, contact
+the copyright holder via https://github.com/srprasanna.
+
+Contributions: by submitting a pull request you agree that the copyright holder may license your
+contribution under these terms and under other terms of their choosing.
