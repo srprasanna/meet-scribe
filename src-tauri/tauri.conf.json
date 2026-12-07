@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Meet Scribe",
+  "productName": "Meeting Scribe",
   "version": "0.1.0",
-  "identifier": "com.example.meetscribe",
+  "identifier": "com.srprasanna.meetscribe",
   "build": {
     "frontendDist": "../ui/dist",
     "devUrl": "http://localhost:5173",

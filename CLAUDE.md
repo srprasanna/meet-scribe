@@ -9,13 +9,6 @@ OpenSpec and Superpowers both want to own "the spec". They must not.
 - Plans go to `docs/plans/YYYY-MM-DD-<change-id>.md` and must reference the change id and each requirement they satisfy.
 - A change is done when: all tasks checked, `openspec validate <id> --strict` passes, `superpowers:verification-before-completion` evidence is in the PR, then `openspec archive <id>`.
 
-## Change order
-1. `add-foundation`
-2. `add-calendar-and-reminders`
-3. `add-device-detection-and-capture`
-4. `add-transcription`
-5. `add-insights-pipeline`
-6. `add-meeting-bot-adapter` (deferred — proposal only, do not implement until 1–5 are archived)
 
 ## Architecture (fixed)
 Tauri 2 shell (Rust) + React/TypeScript UI + Python core running as a sidecar process.
