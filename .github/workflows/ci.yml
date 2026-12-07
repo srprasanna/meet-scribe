@@ -27,7 +27,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version: 24, cache: pnpm }
       - run: pnpm install --frozen-lockfile
       - name: API types are up to date with the Python core
         run: pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts
@@ -62,6 +62,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+        with: { node-version: 24 }
       - run: npm install -g @fission-ai/openspec@latest
       - run: openspec validate --all --strict

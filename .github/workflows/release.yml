@@ -1,31 +1,92 @@
-# Builds installers on a version tag. Unsigned for now: Windows SmartScreen will warn until you
-# add code signing (see README "Distribution").
+# Publishes a draft GitHub Release with installers + updater manifest (latest.json) when a
+# tag vX.Y.Z is pushed. The tag must equal "version" in src-tauri/tauri.conf.json.
+#
+# Secrets (Settings > Secrets and variables > Actions > Secrets):
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   updater signing (required)
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET            Windows code signing (optional)
+# Variables (same page > Variables) — Windows code signing is enabled only when all three are set:
+#   AZURE_SIGNING_ENDPOINT  e.g. https://eus.codesigning.azure.net
+#   AZURE_SIGNING_ACCOUNT   Artifact Signing account name
+#   AZURE_SIGNING_PROFILE   certificate profile name
 name: release
 on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write
+
 jobs:
-  bundle:
+  publish:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-          - os: ubuntu-22.04 # oldest glibc you intend to support; AppImage/deb built here run on newer distros
-    runs-on: ${{ matrix.os }}
+          - platform: windows-latest
+          - platform: ubuntu-22.04 # oldest glibc you support; the AppImage runs on newer distros
+    runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Tag matches app version
+        shell: bash
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version ${version}"; exit 1
+          fi
+
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
       - uses: astral-sh/setup-uv@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version: 24, cache: pnpm }
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - uses: actions/upload-artifact@v4
+      - run: pnpm build:sidecar
+
+      - name: Build config args (+ Windows code signing when configured)
+        id: cfg
+        shell: bash
+        env:
+          ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          args="--config src-tauri/tauri.bundle.conf.json --config src-tauri/tauri.release.conf.json"
+          if [ "$RUNNER_OS" = "Windows" ] && [ -n "$ENDPOINT" ] && [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ]; then
+            cargo install artifact-signing-cli --locked
+            node -e '
+              const [e, a, p] = process.argv.slice(1);
+              const cfg = { bundle: { windows: { signCommand:
+                `artifact-signing-cli -e ${e} -a ${a} -c ${p} -d "Meet Scribe" %1` } } };
+              require("fs").writeFileSync("src-tauri/tauri.windows-signing.conf.json", JSON.stringify(cfg, null, 2));
+            ' "$ENDPOINT" "$ACCOUNT" "$PROFILE"
+            args="$args --config src-tauri/tauri.windows-signing.conf.json"
+            echo "Windows code signing: enabled"
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            echo "::warning::Windows code signing not configured; installers will trigger SmartScreen"
+          fi
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         with:
-          name: bundles-${{ matrix.os }}
-          path: src-tauri/target/release/bundle/**
+          tagName: v__VERSION__
+          releaseName: Meet Scribe v__VERSION__
+          releaseDraft: true
+          updaterJsonPreferNsis: true
+          args: ${{ steps.cfg.outputs.args }}

@@ -16,6 +16,9 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_shell::init())
+        // Update checks and install are driven from the UI (ui/src/api/updates.ts).
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_log::Builder::default()
                 .level(log::LevelFilter::Info)

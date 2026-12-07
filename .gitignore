@@ -16,3 +16,4 @@ build/
 src-tauri/target/
 src-tauri/binaries/
 src-tauri/gen/
+src-tauri/tauri.windows-signing.conf.json
