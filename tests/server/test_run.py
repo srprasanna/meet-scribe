@@ -29,3 +29,22 @@ def test_sidecar_prints_ready_serves_health_and_exits_on_stdin_close() -> None:
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_sidecar_exits_when_stdin_is_null_device() -> None:
+    # Regression: on Windows, NUL reports isatty() == True, so an isatty-gated watchdog never
+    # started and the core ran forever (CI bundle job hit its 60 s timeout).
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "scribe"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "SCRIBE_CORE_TOKEN": "tok"},
+    )
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline().startswith("READY ")
+        assert proc.wait(timeout=15) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()

@@ -5,7 +5,9 @@ Protocol with the Tauri shell:
   a random token is generated and included in the READY line.
 - Binds 127.0.0.1 on a free port, then prints ONE line to stdout:
   READY {"port": <int>[, "token": "<str>"]}
-- Exits when stdin closes, so the sidecar never outlives the shell.
+- When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
+  sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
+  Deliberately not based on isatty(): Windows reports the NUL device as a TTY.
 """
 
 import json
@@ -47,7 +49,7 @@ def serve() -> int:
         ready["token"] = token
     print("READY " + json.dumps(ready), flush=True)
 
-    if not sys.stdin.isatty():
+    if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()
 
     server.run(sockets=[sock])
