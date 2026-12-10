@@ -41,7 +41,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 
 - [x] 6.1 Add zip backup with a database snapshot, temporary name and rename (D11); verify tests for contents without secrets, destination failure, missing file and a destination inside the data folder. (local-data: The user can back up their data)
 - [x] 6.2 Add restore with staging, checks, free-space test and migration (D19); verify tests for older, newer, invalid and path-escaping archives and the recording block, using a fake recording-state port. (local-data: The user can restore a backup)
-- [ ] 6.3 Add the restore swap and journal, keeping a damaged database; verify tests that interrupt at every step and find either the old data or the restored data, never a mix. (local-data: The user can restore a backup)
+- [x] 6.3 Add the restore swap and journal, keeping a damaged database; verify tests that interrupt at every step and find either the old data or the restored data, never a mix. (local-data: The user can restore a backup)
 - [ ] 6.4 Add delete all: close the database and log handlers, remove owned folders and credentials, report what remains and reinitialise without a core restart; verify tests for locked file, permission denied and unavailable store. (local-data: The user can delete all app data)
 - [ ] 6.5 Add the UI for backup, restore and delete with save and open dialogs and confirmations, turning off start at login after deletion (D8, D16); run `pnpm gen:api`; verify UI tests for confirm, cancel and failures. (local-data: The user can back up their data; local-data: The user can restore a backup; local-data: The user can delete all app data)
 

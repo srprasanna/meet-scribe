@@ -472,3 +472,27 @@ def test_older_backup_is_upgraded(env: Env, monkeypatch: pytest.MonkeyPatch) -> 
 def test_failing_upgrade(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(restore, "MIGRATIONS", (*MIGRATIONS[:1], ("nonsense",)))
     assert "upgraded" in env.refused()
+
+
+def test_names_survive_a_round_trip(env: Env, tmp_path: Path) -> None:
+    names = ["日本語.flac", "café.flac", " lead.flac", ".hidden", "no_ext", "empty.flac"]
+    contents = {name: b"" if name == "empty.flac" else name.encode() for name in names}
+    db, files = make_data(tmp_path / "odd")
+    for name, content in contents.items():
+        assert files.add("recording", name, io.BytesIO(content)).path == name
+    assert create_backup(db, files, tmp_path / "odd", env.backup).ok
+    db.close()
+    staging = env.stage()
+    assert {p.name: p.read_bytes() for p in (staging / "files").iterdir()} == contents
+
+
+@pytest.mark.parametrize("version", range(1, len(MIGRATIONS) + 1))
+def test_a_database_upgraded_a_version_at_a_time_matches_the_replay(
+    tmp_path: Path, version: int
+) -> None:
+    """Restore compares the two, so a step for which they differ would make backups unusable."""
+    for upto in range(1, version + 1):
+        db = opened(tmp_path, MIGRATIONS[:upto])
+        assert db.state is DataState.OK
+        db.close()
+    restore._check_schema(tmp_path / "scribe.db")  # pyright: ignore[reportPrivateUsage]

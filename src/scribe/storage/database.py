@@ -103,6 +103,11 @@ class Database:
             self.close()
             self.state, self.problem = DataState.UNWRITABLE, problem
 
+    def mark_damaged(self, problem: str) -> None:
+        with self._lock:
+            self.close()
+            self.state, self.problem = DataState.DAMAGED, problem
+
     @contextmanager
     def locked(self) -> Iterator[None]:
         """Keeps other threads out until the block ends, for work that must see one moment."""

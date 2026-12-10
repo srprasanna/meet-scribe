@@ -1,8 +1,16 @@
-"""Unpacking and checking a backup before it can replace the user's data (design D19).
+"""Replacing the user's data with a backup (design D19).
 
-The chosen file, and the database in it, are untrusted. Everything happens in a staging folder
-beside the current data, which is not touched here. Names in a backup say what a meeting was, so
-they are kept out of errors and logs.
+The chosen file, and the database in it, are untrusted: `stage_restore` unpacks and checks them in
+a staging folder beside the current data, which it does not touch. `swap_in` then moves the current
+`db/` and `files/` aside and the staged ones in, noting how far it got in a journal, from which
+`recover_restore` undoes or finishes what was interrupted:
+
+- no journal: the current data is in use;
+- "swapping": whatever has a `.old` copy is replaced by that copy, back to the old data;
+- "swapped": the restored data is in use, and only now may the old copy be deleted.
+
+The old data and the restored are never mixed. Names in a backup say what a meeting was, so they
+are kept out of errors and logs.
 """
 
 import json
@@ -12,21 +20,35 @@ import shutil
 import sqlite3
 import struct
 import zlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
+from datetime import UTC, datetime
+from itertools import count
 from pathlib import Path
 from typing import Any, cast
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile, ZipInfo
 
+from scribe.core.datadir import DataPaths
 from scribe.core.ports import RecordingState
 from scribe.storage.backup import FORMAT, is_inside
-from scribe.storage.database import Database, DataState
-from scribe.storage.files import check_name, sync_folder
+from scribe.storage.database import Database, DataState, present
+from scribe.storage.files import check_name, discard, sync_folder
 from scribe.storage.migrations import MIGRATIONS
 
 log = logging.getLogger(__name__)
 
 STAGING = "restore-staging"
+JOURNAL = "restore.journal"
+SWAP_STEPS = ("journal", "db-aside", "files-aside", "db-in", "files-in", "commit", "cleanup")
+
+# The folders that a restore replaces, and what is added to their names while it does.
+_PARTS = ("db", "files")
+_OLD = ".old"
+_DAMAGED_KEPT = "db.damaged-"
+# Old copies found with no journal to say what they are: kept, out of the way of a new swap.
+_LEFTOVERS = "restore-leftovers"
+_SWAPPING = "swapping"
+_SWAPPED = "swapped"
 
 _MANIFEST = "manifest.json"
 _DATABASE = "db/scribe.db"
@@ -54,6 +76,15 @@ _NOT_UNPACKED = (
     "The backup could not be unpacked. Check that the file can still be read and that there is "
     "enough free space on the disk that holds the app's data folder, then try again."
 )
+_UNFINISHED = (
+    "An earlier restore could not be finished, so another cannot be started yet. Close other "
+    "programs that may be using the app's data folder, then restart the app. Nothing has been "
+    "deleted."
+)
+NOT_SWAPPED = (
+    "The backup was not restored, because the app's data could not be replaced. Close other "
+    "programs that may be using the data folder, then try again. Nothing has been deleted."
+)
 # What reading a file that is not a sound zip, or not the manifest we wrote, can raise.
 _UNREADABLE = (
     BadZipFile,
@@ -70,32 +101,55 @@ class RestoreRefused(Exception):
     """The backup was not restored. The message is safe to show."""
 
 
+class RecoveryFailed(Exception):
+    """An unfinished restore could not be undone or tidied up, so the data must not be used.
+    Nothing is lost: it can be tried again. The message names no path.
+    """
+
+
+def refused(message: str) -> RestoreRefused:
+    """The refusal to raise, having logged why. `message` must be one that names nothing."""
+    log.warning("The backup was refused: %s", message)
+    return RestoreRefused(message)
+
+
+def refuse_if_recording(recording: RecordingState) -> None:
+    if recording.is_recording():
+        raise refused(_RECORDING)
+
+
+def refuse_if_inside(source: Path, root: Path) -> None:
+    """A backup in the data folder would be removed along with what it replaces."""
+    try:
+        inside = is_inside((source.resolve(),), (root,))
+    except OSError, ValueError:  # ValueError: a null in the path
+        raise refused(_INVALID) from None
+    if inside:
+        raise refused(_INSIDE)
+
+
 def stage_restore(source: Path, root: Path, db_state: DataState, recording: RecordingState) -> Path:
     """Unpacks `source` into `root / STAGING`, holding `db/` and `files/`, checked and upgraded.
 
     `db_state` is that of the current data. Raises `RestoreRefused`. Nothing is left behind unless
     all of it succeeds. Must not run twice at once.
     """
-    if recording.is_recording():
-        raise RestoreRefused(_RECORDING)
+    refuse_if_recording(recording)
     if db_state is DataState.NEWER:
-        raise RestoreRefused(_NEWER_DATA)
+        raise refused(_NEWER_DATA)
+    refuse_if_inside(source, root)
     staging = root / STAGING
-    # A backup in there would be removed along with what an earlier attempt left.
-    if is_inside((source.resolve(),), (staging,)):
-        raise RestoreRefused(_INSIDE)
     done = False
     try:
         _remove(staging)
         _stage(source, root, staging)
         done = True
-    except RestoreRefused:
-        log.warning("The backup was refused")
+    except RestoreRefused as refusal:
+        log.warning("The backup was refused: %s", refusal)
         raise
     except _UNREADABLE:
-        log.warning("The backup was refused: it is not a sound backup")
         log.debug("Why the backup was refused", exc_info=True)
-        raise RestoreRefused(_INVALID) from None
+        raise refused(_INVALID) from None
     except Exception as error:
         log.warning("The backup could not be unpacked: %s", type(error).__name__)
         log.debug("Why the backup could not be unpacked", exc_info=True)
@@ -104,6 +158,203 @@ def stage_restore(source: Path, root: Path, db_state: DataState, recording: Reco
         if not done:
             _discard(staging)
     return staging
+
+
+def private_folders(root: Path) -> tuple[Path, ...]:
+    """Where a restore can put meeting files, for the log redactor. A final "*" is a wildcard."""
+    names = (*(part + _OLD for part in _PARTS), STAGING, _LEFTOVERS, _DAMAGED_KEPT + "*")
+    return tuple(root / name for name in names)
+
+
+def swap_in(root: Path, keep_damaged: bool, step: Callable[[str], None] = lambda _: None) -> None:
+    """Replaces `db/` and `files/` in `root` with the staged ones. The database must be closed.
+
+    Returns once the restored data is in use. If it raises an `Exception`, the old data is back in
+    use, unless that failed too, which `recover_restore` then reports. `step` is called after each
+    of `SWAP_STEPS`. With `keep_damaged` the old `db/` is kept as `db.damaged-<time>`.
+    """
+    if present(root / JOURNAL):
+        raise RecoveryFailed("An earlier restore has not been finished.")
+    staging = root / STAGING
+    if not all((staging / part).is_dir() for part in _PARTS):
+        raise RecoveryFailed("There is no complete staged backup to restore.")
+    _set_aside_leftovers(root)  # or undoing this swap would take one for the current data
+    for part in _PARTS:
+        # So that undoing can tell: a part with no old copy has not been moved.
+        (root / part).mkdir(exist_ok=True)
+    try:
+        _write_journal(root, _SWAPPING, keep_damaged)
+        step("journal")
+        for part in _PARTS:
+            os.rename(root / part, root / (part + _OLD))
+            step(f"{part}-aside")
+        for part in _PARTS:
+            os.rename(staging / part, root / part)
+            step(f"{part}-in")
+        # The renames must be on disk before the journal says they happened.
+        sync_folder(staging)
+        sync_folder(root)
+        _write_journal(root, _SWAPPED, keep_damaged)
+        step("commit")
+    except Exception:
+        committed = False
+        try:
+            journal = _read_journal(root)
+            committed = journal is not None and journal[0] == _SWAPPED
+            recover_restore(root)
+        except Exception:
+            log.error("The restore could not be undone or finished yet")
+            log.debug("Why the restore could not be undone or finished", exc_info=True)
+        if not committed:
+            raise
+        log.warning("The restore met an error after it had taken effect")
+        return
+    _finish(root, keep_damaged)
+    step("cleanup")
+
+
+def recover_restore(root: Path) -> None:
+    """Undoes or finishes an interrupted restore. Run it before the database is opened and before
+    anything is staged. Raises only `RecoveryFailed`.
+    """
+    try:
+        _recover(root)
+    except RecoveryFailed:
+        raise
+    except Exception as error:
+        log.debug("Why the unfinished restore could not be dealt with", exc_info=True)
+        # Not `str(error)`, which can hold paths.
+        reason = getattr(error, "strerror", None) or type(error).__name__
+        raise RecoveryFailed(f"An unfinished restore could not be dealt with: {reason}") from error
+
+
+def finish_earlier_restore(root: Path) -> None:
+    """Raises `RestoreRefused` unless nothing of an earlier restore is left in the way."""
+    try:
+        recover_restore(root)
+        pending = present(root / JOURNAL)  # something is still holding the old data
+    except RecoveryFailed, OSError:
+        raise refused(_UNFINISHED) from None
+    if pending:
+        raise refused(_UNFINISHED)
+
+
+def _recover(root: Path) -> None:
+    try:
+        journal = _read_journal(root)
+    except NotADirectoryError:  # no data folder, so nothing in it
+        return
+    if journal is None:
+        _check_nothing_is_stranded(root)
+        _discard(root / STAGING)
+    elif journal[0] == _SWAPPING:
+        _undo(root)
+    elif all((root / part).is_dir() for part in _PARTS):
+        _finish(root, keep_damaged=journal[1])
+    else:
+        raise RecoveryFailed("A restore was completed, but the restored data is not all there.")
+    discard(root / (JOURNAL + ".new"))
+
+
+def _undo(root: Path) -> None:
+    """Can be interrupted and run again: a part with no old copy is already as it was."""
+    for part in _PARTS:
+        old = root / (part + _OLD)
+        if present(old):
+            _remove(root / part)  # the restored copy, which the backup still holds
+            os.rename(old, root / part)
+    sync_folder(root)
+    _discard(root / STAGING)
+    (root / JOURNAL).unlink()
+    log.warning("An unfinished restore was undone")
+
+
+def _finish(root: Path, keep_damaged: bool) -> None:
+    """Removes what the restore replaced. The journal says "swapped", and stays until it is done.
+
+    Failure is not raised: the restored data is complete and can be used.
+    """
+    try:
+        sync_folder(root)  # nothing goes until "swapped" is certainly on disk
+        old = root / ("db" + _OLD)
+        if keep_damaged and present(old):
+            os.rename(old, _free(root, _DAMAGED_KEPT + _timestamp()))
+        for part in _PARTS:
+            _remove(root / (part + _OLD))
+        _discard(root / STAGING)
+        (root / JOURNAL).unlink()
+    except OSError as error:
+        log.warning("Could not yet remove the data from before the restore: %s", error.strerror)
+        log.debug("Why the old data could not be removed", exc_info=True)
+
+
+def _check_nothing_is_stranded(root: Path) -> None:
+    """Old copies with no journal are left alone. But if current data is missing beside one, using
+    what is there could mix the two, or put an empty database in place of the user's.
+    """
+    if not any(_holds_anything(root / (part + _OLD)) for part in _PARTS):
+        return
+    paths = DataPaths(root)
+    if not (present(paths.database) and present(paths.files)):
+        raise RecoveryFailed(
+            "A restore left the earlier data aside and there is no record of how far it got."
+        )
+
+
+def _holds_anything(path: Path) -> bool:
+    if not present(path):
+        return False
+    return not path.is_dir() or any(path.iterdir())
+
+
+def _set_aside_leftovers(root: Path) -> None:
+    left = [root / (part + _OLD) for part in _PARTS if present(root / (part + _OLD))]
+    if not left:
+        return
+    (root / _LEFTOVERS).mkdir(exist_ok=True)
+    folder = _free(root / _LEFTOVERS, _timestamp())
+    folder.mkdir()
+    for old in left:
+        os.rename(old, folder / old.name)
+    log.warning("Data left by an earlier restore was moved to %s", _LEFTOVERS)
+
+
+def _free(folder: Path, name: str) -> Path:
+    """A path in `folder` that nothing has: `name`, or `name` with a number."""
+    for number in count():
+        path = folder / (f"{name}-{number}" if number else name)
+        if not present(path):
+            return path
+    raise AssertionError("unreachable")
+
+
+def _timestamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%d%H%M%S")
+
+
+def _write_journal(root: Path, phase: str, keep_damaged: bool) -> None:
+    new = root / (JOURNAL + ".new")
+    with new.open("wb") as file:
+        file.write(json.dumps({"phase": phase, "keep_damaged": keep_damaged}).encode())
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(new, root / JOURNAL)
+    sync_folder(root)
+
+
+def _read_journal(root: Path) -> tuple[str, bool] | None:
+    """The phase and `keep_damaged`, or None if there is certainly no journal. Raises otherwise."""
+    path = root / JOURNAL
+    if not present(path):
+        return None
+    with path.open("rb") as file:
+        parsed: object = json.loads(file.read(1024))
+    if isinstance(parsed, dict):
+        journal = cast("dict[str, object]", parsed)
+        phase, keep = journal.get("phase"), journal.get("keep_damaged")
+        if phase in (_SWAPPING, _SWAPPED) and isinstance(keep, bool):
+            return str(phase), keep
+    raise RecoveryFailed("The record of an unfinished restore cannot be understood.")
 
 
 def _stage(source: Path, root: Path, staging: Path) -> None:

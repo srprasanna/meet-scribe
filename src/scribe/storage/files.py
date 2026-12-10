@@ -12,7 +12,8 @@ import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import count
@@ -53,6 +54,27 @@ class FileStore:
         # For creating, renaming and removing partial files. Windows refuses to create a name that
         # another thread is just renaming or removing.
         self._names = threading.Lock()
+        # Many files can be saved at once, but none while `paused`.
+        self._gate = threading.Condition()
+        self._saving = 0
+        self._paused = False
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Waits for the files being saved, and keeps new ones waiting until the block ends. For
+        replacing the files folder. One caller at a time; take it before `Database.locked`.
+        """
+        with self._gate:
+            self._gate.wait_for(lambda: not self._paused)
+            self._paused = True
+        try:
+            with self._gate:
+                self._gate.wait_for(lambda: not self._saving)
+            yield
+        finally:
+            with self._gate:
+                self._paused = False
+                self._gate.notify_all()
 
     def add(
         self, kind: str, name: str, source: BinaryIO, details: Mapping[str, Any] = {}
@@ -63,10 +85,11 @@ class FileStore:
         """
         check_name(name)
         text = json.dumps(dict(details), allow_nan=False)
-        with self._db.transaction():
-            pass  # no files beside data that cannot be used
         try:
-            return self._save(kind, name, source, text)
+            with self._saving_now():
+                with self._db.transaction():
+                    pass  # no files beside data that cannot be used
+                return self._save(kind, name, source, text)
         except OSError as error:
             reason = error.strerror or type(error).__name__  # `str(error)` has the path
         except sqlite3.Error as error:
@@ -85,6 +108,18 @@ class FileStore:
             )
             for id, kind, path, size, created_at, details in rows
         ]
+
+    @contextmanager
+    def _saving_now(self) -> Iterator[None]:
+        with self._gate:
+            self._gate.wait_for(lambda: not self._paused)
+            self._saving += 1
+        try:
+            yield
+        finally:
+            with self._gate:
+                self._saving -= 1
+                self._gate.notify_all()
 
     def _save(self, kind: str, name: str, source: BinaryIO, details: str) -> StoredFile:
         with self._names:

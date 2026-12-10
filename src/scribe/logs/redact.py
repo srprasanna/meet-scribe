@@ -78,7 +78,11 @@ def _root_pattern(root: Path) -> str:
     separator = r"(?:[\\/]|%2[fF]|%5[cC])+"
     text = str(root)
     parts = [
-        "(?:" + "|".join(map(re.escape, _longest_first(_forms(part)))) + ")"
+        "(?:"
+        + "|".join(map(re.escape, _longest_first(_forms(part.removesuffix("*")))))
+        + ")"
+        # A final "*" stands for the rest of a name that the app makes.
+        + (r"[\w-]*" if part.endswith("*") else "")
         for part in re.split(r"[\\/]+", text)
         if part
     ]
@@ -103,9 +107,20 @@ class Redactor:
             # Longest first, so that no secret is cut up by a shorter one inside it.
             self._secrets = tuple(_longest_first(forms.union(self._secrets)))
 
-    def set_private_root(self, path: Path) -> None:
-        """The folder of meeting files: paths inside it are hidden at INFO and above."""
-        roots = {path, path.resolve()}
+    def set_private_root(self, *paths: Path) -> None:
+        """The folders of meeting files: paths inside them are hidden at INFO and above.
+
+        A name ending "*" stands for every folder whose name starts that way.
+        """
+        # A "*" cannot be resolved, so only what holds such a folder is.
+        roots = {
+            root
+            for path in paths
+            for root in (
+                path,
+                path.parent.resolve() / path.name if path.name.endswith("*") else path.resolve(),
+            )
+        }
         pattern = "|".join(_root_pattern(root) for root in roots)
         self._private_root = re.compile(pattern, re.IGNORECASE)
 

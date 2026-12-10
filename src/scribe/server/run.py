@@ -32,6 +32,7 @@ from scribe.logs.redact import REDACTOR
 from scribe.logs.setup import setup_logging
 from scribe.server.app import create_app
 from scribe.server.services import Services, build_services
+from scribe.storage.restore import private_folders
 
 log = logging.getLogger(__name__)
 
@@ -49,7 +50,8 @@ def _watch_stdin(server: uvicorn.Server) -> None:
 def serve() -> int:
     services = build_services(os.environ)
     if services.paths:
-        REDACTOR.set_private_root(services.paths.files)
+        paths = services.paths
+        REDACTOR.set_private_root(paths.files, *private_folders(paths.root))
     logs = setup_logging(services.paths.logs if services.paths else None)
     try:
         if services.data_problem:
