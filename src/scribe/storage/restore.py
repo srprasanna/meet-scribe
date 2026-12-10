@@ -44,11 +44,14 @@ SWAP_STEPS = ("journal", "db-aside", "files-aside", "db-in", "files-in", "commit
 # The folders that a restore replaces, and what is added to their names while it does.
 _PARTS = ("db", "files")
 _OLD = ".old"
-_DAMAGED_KEPT = "db.damaged-"
+DAMAGED_KEPT = "db.damaged-"
 # Old copies found with no journal to say what they are: kept, out of the way of a new swap.
 _LEFTOVERS = "restore-leftovers"
 _SWAPPING = "swapping"
 _SWAPPED = "swapped"
+# Every name a restore can leave in the data folder, besides the folders it replaces and
+# those starting `DAMAGED_KEPT`.
+LEFT_BY_RESTORE = (JOURNAL, JOURNAL + ".new", STAGING, _LEFTOVERS, "db" + _OLD, "files" + _OLD)
 
 _MANIFEST = "manifest.json"
 _DATABASE = "db/scribe.db"
@@ -162,7 +165,7 @@ def stage_restore(source: Path, root: Path, db_state: DataState, recording: Reco
 
 def private_folders(root: Path) -> tuple[Path, ...]:
     """Where a restore can put meeting files, for the log redactor. A final "*" is a wildcard."""
-    names = (*(part + _OLD for part in _PARTS), STAGING, _LEFTOVERS, _DAMAGED_KEPT + "*")
+    names = (*(part + _OLD for part in _PARTS), STAGING, _LEFTOVERS, DAMAGED_KEPT + "*")
     return tuple(root / name for name in names)
 
 
@@ -278,7 +281,7 @@ def _finish(root: Path, keep_damaged: bool) -> None:
         sync_folder(root)  # nothing goes until "swapped" is certainly on disk
         old = root / ("db" + _OLD)
         if keep_damaged and present(old):
-            os.rename(old, _free(root, _DAMAGED_KEPT + _timestamp()))
+            os.rename(old, _free(root, DAMAGED_KEPT + _timestamp()))
         for part in _PARTS:
             _remove(root / (part + _OLD))
         _discard(root / STAGING)

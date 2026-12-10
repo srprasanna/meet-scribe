@@ -10,8 +10,15 @@ from pathlib import Path
 from typing import get_args
 
 from scribe.core.datadir import DataPaths, InstallType
-from scribe.core.ports import CredentialBackend, NeverRecording, RecordingState, Vault
+from scribe.core.ports import (
+    CredentialBackend,
+    NeverRecording,
+    RecordingState,
+    StoreError,
+    Vault,
+)
 from scribe.core.tray import TrayMenu
+from scribe.logs.setup import LoggingHandle
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.database import Database, DataState
@@ -27,11 +34,18 @@ from scribe.storage.restore import (
     stage_restore,
     swap_in,
 )
+from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
 
 log = logging.getLogger(__name__)
 
 DATA_DIR_ENV = "SCRIBE_DATA_DIR"
 INSTALL_TYPE_ENV = "SCRIBE_INSTALL_TYPE"
+
+_DELETE_RECORDING = (
+    "Data cannot be deleted while a recording is in progress. Stop the recording, then try again."
+)
+_DELETE_NO_FOLDER = "There is no data folder, so nothing was deleted."
+_CREDENTIALS_KEPT = "The stored credentials could not be removed."
 
 
 @dataclass
@@ -45,6 +59,8 @@ class Services:
     files: FileStore | None
     """None when there is no data folder."""
     recording: RecordingState
+    logging: LoggingHandle | None = None
+    """None until logging is set up."""
 
 
 def _print_line(line: str) -> None:
@@ -139,3 +155,72 @@ def restore(services: Services, source: Path) -> None:
             if not swapped and state is DataState.DAMAGED and db.state is DataState.OK:
                 db.mark_damaged(problem or "The database is damaged.")
     log.info("Backup restored")
+
+
+def delete_all(services: Services) -> DeleteResult:
+    """Deletes the stored credentials, database, files and logs, and starts afresh.
+
+    Raises `DeleteRefused`, with nothing deleted. Waits for a backup, a restore or files being
+    saved. What cannot be removed is in the result.
+    """
+    paths, files, db = services.paths, services.files, services.db
+    if paths is None or files is None:
+        raise DeleteRefused(_DELETE_NO_FOLDER)
+    _refuse_delete_if_recording(services)  # a recording must not be waited for below
+    with files.paused(), db.locked():
+        _refuse_delete_if_recording(services)
+        credentials_problem = _remove_credentials(services.vault)
+        state, problem = db.state, db.problem
+        db.close()
+        if services.logging:
+            services.logging.close()
+        try:
+            remaining = remove_data(paths)
+        finally:
+            _start_afresh(services, paths, state, problem)
+    services.tray.set_update(None)
+    # Counts only: the names of what remains say what meetings were.
+    if remaining:
+        log.warning("Delete all: %d items could not be removed", len(remaining))
+    if credentials_problem:
+        log.warning("Delete all: %s", credentials_problem)
+    return DeleteResult(
+        ok=not remaining and credentials_problem is None,
+        remaining=remaining,
+        credentials_remain=credentials_problem is not None,
+        credentials_problem=credentials_problem,
+    )
+
+
+def _refuse_delete_if_recording(services: Services) -> None:
+    if services.recording.is_recording():
+        raise DeleteRefused(_DELETE_RECORDING)
+
+
+def _remove_credentials(vault: Vault) -> str | None:
+    """Why some stored credentials may remain, safe to show, or None."""
+    try:
+        vault.remove_all()
+    except StoreError as error:
+        return str(error)
+    except Exception as error:  # the rest must still be deleted
+        log.debug("Why the credentials could not be removed: %s", type(error).__name__)
+        return _CREDENTIALS_KEPT
+    return None
+
+
+def _start_afresh(
+    services: Services, paths: DataPaths, state: DataState, problem: str | None
+) -> None:
+    """Brings the log and database back after a deletion, complete or not."""
+    db = services.db
+    kept = os.path.lexists(paths.database)  # it could not be removed, so is not replaced
+    services.data_problem = paths.prepare()
+    if services.logging:
+        services.logging.reopen()
+    # Even if a folder is unusable: files left with no database would later read as lost data.
+    db.open(after_deletion=True)
+    if services.data_problem:
+        db.mark_unwritable(services.data_problem)
+    elif kept and state is DataState.DAMAGED and db.state is DataState.OK:
+        db.mark_damaged(problem or "The database is damaged.")

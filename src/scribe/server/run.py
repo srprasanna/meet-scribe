@@ -53,6 +53,7 @@ def serve() -> int:
         paths = services.paths
         REDACTOR.set_private_root(paths.files, *private_folders(paths.root))
     logs = setup_logging(services.paths.logs if services.paths else None)
+    services.logging = logs
     try:
         if services.data_problem:
             log.warning("%s", services.data_problem)

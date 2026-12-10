@@ -40,8 +40,12 @@ class Database:
         self.state = DataState.UNWRITABLE
         self.problem: str | None = "The database is not open."
 
-    def open(self) -> None:
-        """Creates or upgrades the database. Never raises: see `state` and `problem`."""
+    def open(self, after_deletion: bool = False) -> None:
+        """Creates or upgrades the database. Never raises: see `state` and `problem`.
+
+        With `after_deletion`, the user having deleted all data, a new database is made even if
+        some of the old files could not be removed.
+        """
         with self._lock:
             self.close()
             path = self.path
@@ -53,7 +57,7 @@ class Database:
             try:
                 if present(path):
                     refusal = _examine(path, len(self._migrations))
-                elif left := _leftover(path):
+                elif left := _leftover(path, after_deletion):
                     refusal = _damaged(path, f"it is missing, but {left.name} is still there")
                 else:
                     refusal = None
@@ -237,7 +241,7 @@ def _examine(path: Path, latest: int) -> tuple[DataState, str] | None:
     return None
 
 
-def _leftover(path: Path) -> Path | None:
+def _leftover(path: Path, after_deletion: bool) -> Path | None:
     """Something showing that the database now missing from `path` existed, or None.
 
     As with `present`, anything that cannot be examined raises.
@@ -246,6 +250,8 @@ def _leftover(path: Path) -> Path | None:
     for suffix in ("-journal", "-wal"):
         if present(other := path.with_name(path.name + suffix)):
             return other
+    if after_deletion:
+        return None
     for entry in path.parent.iterdir():  # not `glob()`, which hides errors
         if entry.name.startswith(f"{path.stem}.pre-v") and entry.suffix == ".db":
             return entry

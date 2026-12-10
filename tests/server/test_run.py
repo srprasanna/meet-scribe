@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from scribe.server import run
+from scribe.server.services import Services
+
 
 def test_sidecar_prints_ready_serves_health_and_exits_on_stdin_close() -> None:
     proc = subprocess.Popen(
@@ -152,3 +155,19 @@ def test_publishing_to_a_departed_reader_still_exits_cleanly() -> None:
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_services_can_close_and_reopen_the_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    served: list[Services] = []
+
+    def serve_nothing(services: Services) -> int:
+        served.append(services)
+        return 0
+
+    monkeypatch.setenv("SCRIBE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(run, "_run", serve_nothing)
+    monkeypatch.setattr(run.REDACTOR, "set_private_root", lambda *paths: None)
+    assert run.serve() == 0
+    assert served[0].logging is not None
