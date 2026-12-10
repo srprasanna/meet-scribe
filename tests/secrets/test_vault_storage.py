@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 
@@ -91,7 +92,9 @@ def test_rejected_not_truncated(bad: str) -> None:
     assert caught.value.__cause__ is None and caught.value.__context__ is None
 
 
-@pytest.mark.parametrize("name", ["", "a#b", "__index__"])
+@pytest.mark.parametrize(
+    "name", ["", "a#b", "__index__", "__INDEX__", "Provider/x", "a b", "a\n", "\u212a"]
+)
 def test_names_that_would_collide_with_other_entries_are_refused(name: str) -> None:
     v = KeyringVault(FakeBackend())
     with pytest.raises(ValueError):
@@ -125,7 +128,8 @@ def test_failure_at_every_write_keeps_old_value() -> None:
 
 
 def test_failure_at_every_write_of_a_first_save_leaves_it_absent() -> None:
-    for nth in range(1, 12):
+    # Empty index header, index chunk and header, 8 chunks, the header.
+    for nth in range(1, 13):
         backend = FakeBackend()
         v = KeyringVault(backend)
         backend.fail_next_write(nth)
@@ -133,6 +137,28 @@ def test_failure_at_every_write_of_a_first_save_leaves_it_absent() -> None:
             v.save("a", NEW)
         assert v.read("a") is None
         assert chunk_gens(backend, "a") == set()
+        v.save("a", NEW)
+        assert v.read("a") == NEW
+        assert len(stored_index(backend)["a"]) == 1
+
+
+def test_first_save_works_after_one_that_stopped_before_the_index_header() -> None:
+    class Dying(FakeBackend):
+        dead = False
+
+        def set(self, name: str, value: str) -> None:
+            super().set(name, value)
+            if self.dead and name.startswith("__index__#"):
+                raise KeyboardInterrupt  # as if the process stopped here
+
+    backend = Dying()
+    v = KeyringVault(backend)
+    backend.dead = True
+    with pytest.raises(KeyboardInterrupt):
+        v.save("a", NEW)
+    backend.dead = False
+    v.save("a", NEW)
+    assert v.read("a") == NEW
 
 
 def many_names(vault: KeyringVault) -> list[str]:
@@ -310,13 +336,89 @@ def test_damaged_index_refuses_the_save_and_keeps_the_secret() -> None:
     assert set(backend.items) < set(before)
 
 
-def test_replacing_after_the_index_was_removed_still_removes_the_old_secret() -> None:
+def test_replacing_after_the_index_header_was_removed_is_refused() -> None:
     backend = FakeBackend()
     v = KeyringVault(backend)
     v.save("a", OLD)
     del backend.items["__index__"]
+    before = dict(backend.items)
+    with pytest.raises(StoreAccessFailed, match="damaged"):
+        v.save("a", "new value")
+    assert backend.items == before
+    assert v.read("a") == OLD
+
+
+@pytest.mark.parametrize("saves", [1, 2])  # the current index is in one slot, then the other
+def test_other_names_are_not_forgotten_when_the_index_header_is_removed(saves: int) -> None:
+    backend = FakeBackend()
+    v = KeyringVault(backend)
+    for _ in range(saves):
+        v.save("a", "first")
+    v.save("b", "second")
+    del backend.items["__index__"]
+    before = dict(backend.items)
+    with pytest.raises(StoreAccessFailed):
+        v.save("a", "changed")
+    assert backend.items == before
+    assert any(k.startswith("__index__#") and '"b"' in v for k, v in backend.items.items())
+
+
+def test_replacing_after_the_whole_index_was_removed_removes_the_old_secret() -> None:
+    backend = FakeBackend()
+    v = KeyringVault(backend)
+    v.save("a", OLD)
+    for key in [k for k in backend.items if k.startswith("__index__")]:
+        del backend.items[key]
     v.save("a", "new value")
     assert len(chunk_gens(backend, "a")) == 1
+
+
+def header_for(backend: FakeBackend, name: str, gen: str, parts: list[str]) -> dict[str, object]:
+    for number, part in enumerate(parts):
+        backend.items[f"{name}#{gen}#{number}"] = part
+    digest = hashlib.sha256("".join(parts).encode()).hexdigest()
+    return {"gen": gen, "chunks": len(parts), "sha256": digest}
+
+
+@pytest.mark.parametrize(
+    ("gen", "parts", "override"),
+    [
+        ("ab", [], {}),
+        ("ab", ["x"] * 14, {}),
+        ("ab", ["x"], {"chunks": True}),
+        ("zz", ["x"], {}),
+        ("", ["x"], {}),
+    ],
+)
+def test_header_outside_its_bounds_is_unreadable(
+    gen: str, parts: list[str], override: dict[str, object]
+) -> None:
+    backend = FakeBackend()
+    backend.items["a"] = json.dumps(header_for(backend, "a", gen, parts) | override)
+    with pytest.raises(StoreAccessFailed):
+        KeyringVault(backend).read("a")
+
+
+def test_index_header_outside_its_bounds_is_damaged() -> None:
+    backend = FakeBackend()
+    parts = ["{", *[" "] * 63, "}"]
+    backend.items["__index__"] = json.dumps(header_for(backend, "__index__", "0", parts))
+    with pytest.raises(StoreAccessFailed, match="damaged"):
+        KeyringVault(backend).save("a", "secret")
+
+
+def test_an_index_too_long_to_be_read_back_is_never_written() -> None:
+    backend = FakeBackend()
+    v = KeyringVault(backend)
+    names = [f"{i:03}{'k' * 2000}" for i in range(60)]
+    saved = []
+    with pytest.raises(StoreAccessFailed, match="could not be saved"):
+        for name in names:
+            v.save(name, "secret")
+            saved.append(name)
+    assert json.loads(backend.items["__index__"])["chunks"] <= 64
+    assert sorted(stored_index(backend)) == saved
+    assert v.read(saved[0]) == "secret"
 
 
 def test_store_errors_pass_through() -> None:

@@ -5,7 +5,8 @@ Entries:
 - `<name>`: the header, `{"gen", "chunks", "sha256"}`, naming the current generation.
 - `<name>#<gen>#<i>`: the chunks of one generation.
 - `__index__` and `__index__#<slot>#<i>`: `{name: [gen, ...]}`, stored the same way. It does
-  not list itself; it alternates between two slots, so its chunks can always be found.
+  not list itself; it alternates between two slots, so its chunks can always be found. Its
+  header is written, empty, before its first chunk: chunks with no header mean it was removed.
 
 Writing the header is the only step that changes what `read` returns. A generation is listed in
 the index before its first chunk is written and dropped only after its chunks are deleted, so
@@ -15,6 +16,7 @@ no copy of a secret is left where it cannot be found again.
 import hashlib
 import json
 import logging
+import re
 import threading
 import uuid
 from collections.abc import Iterable
@@ -29,6 +31,13 @@ CHUNK_UNITS = 1280  # UTF-16 code units, the limit of one Windows credential
 # A chunk is one unit short when the next character is a surrogate pair.
 _MAX_CHUNKS = -(-MAX_SECRET_BYTES // (CHUNK_UNITS - 1))
 _INDEX = "__index__"
+_INDEX_SLOTS = ("0", "1")
+# How many chunks a header may name. An index with none is an empty one.
+_SECRET_CHUNKS = range(1, _MAX_CHUNKS + 1)
+_INDEX_CHUNKS = range(65)
+# Lower case only: Credential Manager ignores case.
+_NAME = re.compile(r"[a-z0-9._/-]+")
+_GEN = re.compile(r"[0-9a-f]+")
 _NOT_SAVED = "The stored credential could not be saved."
 _NOT_READ = "The stored credential could not be read."
 _INDEX_DAMAGED = "The list of stored credentials is damaged."
@@ -50,7 +59,11 @@ class _Header:
 
 
 class KeyringVault:
-    """Stores secrets whole or not at all. Operations raise `StoreError`."""
+    """Stores secrets whole or not at all. Operations raise `StoreError`.
+
+    The app must build exactly one vault per credential store: the lock that keeps operations
+    apart belongs to the instance.
+    """
 
     def __init__(self, backend: CredentialBackend, redactor: Redactor = REDACTOR) -> None:
         self._backend = backend
@@ -67,7 +80,7 @@ class KeyringVault:
         _check_secret(secret)
         self._redactor.add_secret(secret)
         with self._lock:
-            previous = _parse_header(self._backend.get(name))
+            previous = _parse_header(self._backend.get(name), _SECRET_CHUNKS)
             index = self._read_index()
             gens = index.get(name, [])
             if previous and previous.gen not in gens:
@@ -106,7 +119,7 @@ class KeyringVault:
             text = self._backend.get(name)
             if text is None:
                 return None
-            header = _parse_header(text)
+            header = _parse_header(text, _SECRET_CHUNKS)
             secret = None if header is None else self._join(name, header)
             if secret is None:
                 raise StoreAccessFailed(_NOT_READ)
@@ -162,20 +175,29 @@ class KeyringVault:
     def _read_index(self) -> _Index:
         text = self._backend.get(_INDEX)
         if text is None:
-            return {}
-        header = _parse_header(text)
+            firsts = (_chunk_name(_INDEX, slot, 0) for slot in _INDEX_SLOTS)
+            if all(self._backend.get(first) is None for first in firsts):
+                return {}
+        # With chunks but no header, the header was removed: damaged, like the cases below.
+        header = _parse_header(text, _INDEX_CHUNKS)
         value = None if header is None else self._join(_INDEX, header)
         if value is None:
             # Starting an empty one would forget which secrets are stored.
             raise StoreAccessFailed(_INDEX_DAMAGED)
-        return json.loads(value)
+        return json.loads(value or "{}")
 
     def _write_index(self, index: _Index) -> None:
         """Fill the unused slot, then switch to it, so a failure keeps the current index."""
-        previous = _parse_header(self._backend.get(_INDEX))
-        slot = "1" if previous and previous.gen == "0" else "0"
         value = _dump(index)
         chunks = _split(value)
+        if len(chunks) not in _INDEX_CHUNKS:
+            raise StoreAccessFailed(_NOT_SAVED)
+        text = self._backend.get(_INDEX)
+        if text is None:
+            text = _dump(asdict(_Header(_INDEX_SLOTS[1], 0, _digest(""))))
+            self._backend.set(_INDEX, text)
+        previous = _parse_header(text, _INDEX_CHUNKS)
+        slot = _INDEX_SLOTS[1 if previous and previous.gen == _INDEX_SLOTS[0] else 0]
         for number, chunk in enumerate(chunks):
             self._backend.set(_chunk_name(_INDEX, slot, number), chunk)
         self._backend.set(_INDEX, _dump(asdict(_Header(slot, len(chunks), _digest(value)))))
@@ -186,7 +208,7 @@ class KeyringVault:
 
 
 def _check_name(name: str) -> None:
-    if not name or "#" in name or name == _INDEX:
+    if name == _INDEX or not _NAME.fullmatch(name):
         raise ValueError("Invalid secret name.")
 
 
@@ -229,7 +251,7 @@ def _dump(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
-def _parse_header(text: str | None) -> _Header | None:
+def _parse_header(text: str | None, chunk_counts: range) -> _Header | None:
     """The header in `text`, or None if there is none to be had."""
     if text is None:
         return None
@@ -240,7 +262,9 @@ def _parse_header(text: str | None) -> _Header | None:
         return None
     valid = (
         isinstance(header.gen, str)
-        and isinstance(header.chunks, int)
+        and _GEN.fullmatch(header.gen) is not None
+        and type(header.chunks) is int  # not a bool
+        and header.chunks in chunk_counts
         and isinstance(header.sha256, str)
     )
     return header if valid else None
