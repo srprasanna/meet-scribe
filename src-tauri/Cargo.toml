@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Meet Scribe desktop shell"
 license-file = "../LICENSE.md"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.94"
 
 [lib]
 name = "meet_scribe_lib"
@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.13.0", features = [] }
+tauri = { version = "2.13.0", features = ["tray-icon"] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-single-instance = "2"
@@ -25,6 +25,8 @@ serde_json = "1.0"
 log = "0.4"
 getrandom = "0.3"
 tokio = { version = "1", features = ["sync", "time"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
 
 [lints.clippy]
 unwrap_used = "deny"
