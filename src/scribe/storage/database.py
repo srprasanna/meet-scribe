@@ -50,18 +50,20 @@ class Database:
             upgrading = False
             try:
                 if _present(path):
-                    # SQLite opens a read-only file and fails only at the first write. Checked
-                    # before connecting: closing any handle drops SQLite's locks on Linux.
-                    with path.open("r+b"):
-                        pass
+                    refusal = _examine(path, len(self._migrations))
+                elif left := _leftover(path):
+                    refusal = _damaged(path, f"it is missing, but {left.name} is still there")
                 else:
+                    refusal = None
                     self._create(path)
+                if refusal:
+                    self.state, self.problem = refusal
+                    return
                 conn = _connect(path)
                 version = _version(conn)
                 if version < len(self._migrations):
                     upgrading = True
-                    if version:
-                        _copy(conn, path.with_name(f"{path.stem}.pre-v{version}.db"))
+                    _copy(conn, path.with_name(f"{path.stem}.pre-v{version}.db"))
                     _migrate(conn, self._migrations)
             except Exception as error:
                 if conn:
@@ -80,6 +82,20 @@ class Database:
                 self._conn.close()
                 self._conn = None
 
+    def close_connection_cache(self) -> None:
+        """Reconnects without checking the file again, so the next read comes from disk."""
+        with self._lock:
+            conn = self._usable()
+            conn.close()
+            self._conn = None
+            if self.path:
+                try:
+                    self._conn = _connect(self.path)
+                except sqlite3.Error as error:
+                    raise DataUnavailable(
+                        f"Cannot use the database {self.path}: {error}"
+                    ) from error
+
     def mark_unwritable(self, problem: str) -> None:
         with self._lock:
             self.close()
@@ -88,8 +104,7 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Commits when the block ends, or rolls back if it raises. Cannot be nested."""
-        with self._lock:
-            conn = self._usable()
+        with self._lock, self._watching_for_damage() as conn:
             conn.execute("BEGIN")
             try:
                 yield conn
@@ -100,8 +115,7 @@ class Database:
 
     def snapshot(self, dest: Path) -> None:
         """Writes a consistent copy to `dest`, which appears only once it is complete."""
-        with self._lock:
-            conn = self._usable()
+        with self._lock, self._watching_for_damage() as conn:
             # SQLite would wait for ever for the transaction's own writes.
             if conn.in_transaction:
                 raise RuntimeError("A snapshot cannot be taken inside a transaction")
@@ -130,27 +144,102 @@ class Database:
             raise DataUnavailable(self.problem or "The database is not open.")
         return self._conn
 
+    @contextmanager
+    def _watching_for_damage(self) -> Iterator[sqlite3.Connection]:
+        """The connection. Damage met while using it stops all further use. Hold the lock."""
+        conn = self._usable()
+        try:
+            yield conn
+        except sqlite3.DatabaseError as error:
+            if not _is_damage(error) or self.path is None:
+                raise
+            self.close()
+            self.state, self.problem = _damaged(self.path, error)
+            raise DataUnavailable(self.problem) from error
+
     def _create(self, path: Path) -> None:
         # Built under another name, so an interrupted first run never leaves an empty database.
         new = path.with_name(path.name + ".new")
         _remove(new)
-        with closing(_connect(new)) as conn:
+        with closing(_connect(new, "rwc")) as conn:
             _migrate(conn, self._migrations)
         os.replace(new, path)
 
     def _report(self, path: Path, error: Exception, upgrading: bool) -> None:
-        if upgrading:
+        if _is_damage(error):
+            self.state, self.problem = _damaged(path, error)
+        elif upgrading:
             self.state = DataState.UPGRADE_FAILED
             self.problem = (
                 f"Could not upgrade the database {path}, which was left as it was: {error}"
             )
-        elif isinstance(error, sqlite3.DatabaseError) and not isinstance(
-            error, sqlite3.OperationalError
-        ):
-            self.state = DataState.DAMAGED
-            self.problem = f"The database {path} is damaged: {error}"
         else:
             self.mark_unwritable(f"Cannot use the database {path}: {error}")
+
+
+def _is_damage(error: Exception) -> bool:
+    """Not every `DatabaseError` is: a refused row, a lock or a full disk leaves the file sound."""
+    code: int = getattr(error, "sqlite_errorcode", 0)
+    return code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _damaged(path: Path, reason: object) -> tuple[DataState, str]:
+    return DataState.DAMAGED, f"The database {path} is damaged: {reason}"
+
+
+def _newer(path: Path) -> tuple[DataState, str]:
+    return DataState.NEWER, (
+        f"The data in {path} was written by a newer version of the app. Update the app to use it."
+    )
+
+
+def _examine(path: Path, latest: int) -> tuple[DataState, str] | None:
+    """Why the existing database must not be used, or None.
+
+    Writes nothing, except that SQLite undoes an interrupted write to data that is not newer.
+    """
+    # The header is read directly, so that newer data is never opened by SQLite. The handle is
+    # closed before SQLite opens the file: closing any handle drops SQLite's locks on Linux.
+    with path.open("rb") as file:
+        header = file.read(100)
+    # SQLite would take an empty file, or a nearly empty one, for a new database.
+    if len(header) < 100 or not header.startswith(b"SQLite format 3\0"):
+        return _damaged(path, "it is not a database")
+    if int.from_bytes(header[60:64], "big") > latest:  # `user_version`
+        return _newer(path)
+    # SQLite opens a read-only file and fails only at the first write.
+    with path.open("r+b"):
+        pass
+    if _present(path.with_name(path.name + "-journal")):
+        with closing(_connect(path)) as conn:
+            _version(conn)  # the first read undoes the interrupted write
+    with closing(_connect(path, "ro")) as conn:
+        version = _version(conn)
+        if version > latest:  # the header is behind when there is a write-ahead log
+            return _newer(path)
+        if version < 1:
+            return _damaged(path, "it has no schema version")
+        if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            return _damaged(path, "it failed its integrity check")
+    return None
+
+
+def _leftover(path: Path) -> Path | None:
+    """Something showing that the database now missing from `path` existed, or None.
+
+    As with `_present`, anything that cannot be examined raises.
+    """
+    # SQLite could replay these into a new database, or discard them.
+    for suffix in ("-journal", "-wal"):
+        if _present(other := path.with_name(path.name + suffix)):
+            return other
+    for entry in path.parent.iterdir():  # not `glob()`, which hides errors
+        if entry.name.startswith(f"{path.stem}.pre-v") and entry.suffix == ".db":
+            return entry
+    files = path.parent.parent / "files"
+    if _present(files) and next(files.iterdir(), None):
+        return files
+    return None
 
 
 def _present(path: Path) -> bool:
@@ -166,9 +255,15 @@ def _present(path: Path) -> bool:
     return True
 
 
-def _connect(path: Path) -> sqlite3.Connection:
+def _connect(path: Path, mode: str = "rw") -> sqlite3.Connection:
+    """Creates the file only with mode "rwc": a database that has gone is not replaced."""
+    uri = path.absolute().as_uri()
+    if not uri.startswith("file:///"):  # a network share, whose server SQLite wants in the path
+        uri = uri.replace("file://", "file:////", 1)
     # isolation_level=None: transactions are begun and ended only where this module says so.
-    return sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    return sqlite3.connect(
+        f"{uri}?mode={mode}", uri=True, isolation_level=None, check_same_thread=False
+    )
 
 
 def _version(conn: sqlite3.Connection) -> int:

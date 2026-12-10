@@ -24,7 +24,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 ## 4. Local data
 
 - [x] 4.1 Add the SQLite store with `user_version` migrations, pre-migration copy and single transaction (D10); verify tests for upgrade, failing step and interruption. (local-data: Upgrades migrate data automatically)
-- [ ] 4.2 Add the newer-data and damaged states (`quick_check`, and damage found while running) that stop all writes; verify tests that the files are byte-for-byte unchanged and first-run setup is not reported. (local-data: Data from a newer version is refused; local-data: A corrupt database is reported, never replaced)
+- [x] 4.2 Add the newer-data and damaged states (`quick_check`, and damage found while running) that stop all writes; verify tests that the files are byte-for-byte unchanged and first-run setup is not reported. (local-data: Data from a newer version is refused; local-data: A corrupt database is reported, never replaced)
 - [ ] 4.3 Add the large-file store: table, relative paths, complete-then-list writes and missing-file reporting; verify tests for disk full and a file removed outside the app. (local-data: Large files are kept beside the database)
 - [ ] 4.4 Expose data state and folder location over HTTP, run `pnpm gen:api`, and add the UI data page and error screens; verify UI tests for the unwritable, newer and damaged states. (local-data: App data lives in one place in the user's data folder; local-data: A corrupt database is reported, never replaced)
 
