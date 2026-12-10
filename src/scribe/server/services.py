@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import get_args
 
 from scribe.core.datadir import DataPaths, InstallType
+from scribe.core.ports import CredentialBackend, Vault
 from scribe.core.tray import TrayMenu
+from scribe.secrets.keyring_backend import KeyringBackend
+from scribe.secrets.vault import KeyringVault
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +26,7 @@ class Services:
     data_problem: str | None
     install_type: InstallType
     tray: TrayMenu
+    vault: Vault
 
 
 def _print_line(line: str) -> None:
@@ -36,15 +40,26 @@ def _print_line(line: str) -> None:
         raise
 
 
-def build_services(env: Mapping[str, str], emit: Callable[[str], None] = _print_line) -> Services:
-    """Never raises for an unusable data folder: the core still serves and reports it."""
+def build_services(
+    env: Mapping[str, str],
+    emit: Callable[[str], None] = _print_line,
+    backend: CredentialBackend | None = None,
+) -> Services:
+    """Never raises for an unusable data folder: the core still serves and reports it.
+
+    The only place a vault is built: its lock works only if there is exactly one.
+    """
     install_type: InstallType = next(
         (name for name in get_args(InstallType) if name == env.get(INSTALL_TYPE_ENV)), "unknown"
     )
     tray = TrayMenu(emit)
+    # Neither opens the credential store until it is used.
+    vault = KeyringVault(backend or KeyringBackend())
     root = env.get(DATA_DIR_ENV)
     if not root:
         # No fallback folder: data must never end up somewhere the user does not expect.
-        return Services(None, f"No data folder: {DATA_DIR_ENV} is not set", install_type, tray)
+        return Services(
+            None, f"No data folder: {DATA_DIR_ENV} is not set", install_type, tray, vault
+        )
     paths = DataPaths(Path(root))
-    return Services(paths, paths.prepare(), install_type, tray)
+    return Services(paths, paths.prepare(), install_type, tray, vault)

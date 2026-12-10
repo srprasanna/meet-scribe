@@ -11,6 +11,8 @@ Entries:
 Writing the header is the only step that changes what `read` returns. A generation is listed in
 the index before its first chunk is written and dropped only after its chunks are deleted, so
 no copy of a secret is left where it cannot be found again.
+
+Removal deletes chunks before headers, so that what is left after a failure is still listed.
 """
 
 import hashlib
@@ -23,7 +25,12 @@ from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 
-from scribe.core.ports import CredentialBackend, StoreAccessFailed
+from scribe.core.ports import (
+    CredentialBackend,
+    StoreAccessFailed,
+    StoreLocked,
+    StoreUnavailable,
+)
 from scribe.logs.redact import REDACTOR, Redactor
 
 MAX_SECRET_BYTES = 16 * 1024
@@ -41,6 +48,11 @@ _GEN = re.compile(r"[0-9a-f]+")
 _NOT_SAVED = "The stored credential could not be saved."
 _NOT_READ = "The stored credential could not be read."
 _INDEX_DAMAGED = "The list of stored credentials is damaged."
+_MAYBE_SAVED = "The stored credential may not have been saved. Try again."
+_MAYBE_SAVED_LOCKED = (
+    "The keyring is locked, so the credential may not have been saved. Unlock it and try again."
+)
+_MASK = "•" * 8
 
 _log = logging.getLogger(__name__)
 
@@ -51,11 +63,25 @@ class SecretRejected(ValueError):
     """The secret cannot be stored whole. The message is safe to show."""
 
 
+class _IndexDamaged(StoreAccessFailed):
+    def __init__(self) -> None:
+        super().__init__(_INDEX_DAMAGED)
+
+
+def mask(secret: str) -> str:
+    """What may be shown of a secret: its last 4 characters, and none if shorter than 12."""
+    return _MASK + secret[-4:] if len(secret) >= 12 else _MASK
+
+
 @dataclass(frozen=True)
 class _Header:
     gen: str
     chunks: int
     sha256: str
+
+
+# An index with no chunks. The slot it names is the one not filled next.
+_EMPTY_INDEX = _Header(_INDEX_SLOTS[1], 0, hashlib.sha256(b"").hexdigest())
 
 
 class KeyringVault:
@@ -70,16 +96,21 @@ class KeyringVault:
         self._redactor = redactor
         self._lock = threading.RLock()
 
+    def problem(self) -> str | None:
+        """Say why the store cannot be used, or None when it can. Never prompts."""
+        return self._backend.problem()
+
     def save(self, name: str, secret: str) -> None:
         """Store or replace a secret. If this raises, the previous one is still stored.
 
         Except when the store fails the header write and then cannot be read: which of the
-        two is current is then unknown, and both are kept.
+        two is current is then unknown, both are kept and the error says to try again.
         """
         _check_name(name)
         _check_secret(secret)
         self._redactor.add_secret(secret)
         with self._lock:
+            self._require_store()
             previous = _parse_header(self._backend.get(name), _SECRET_CHUNKS)
             index = self._read_index()
             gens = index.get(name, [])
@@ -100,15 +131,7 @@ class KeyringVault:
             except Exception:
                 self._discard(name, [gen])
                 raise
-            try:
-                self._backend.set(name, text)
-            except Exception:
-                # A store may report a failure after having made the change.
-                switched = self._holds(name, text)
-                if switched is False:
-                    self._discard(name, [gen])
-                if not switched:
-                    raise
+            self._switch(name, gen, text)
             # The new secret is in place: nothing from here on may fail the save.
             self._discard(name, gens)
 
@@ -116,6 +139,7 @@ class KeyringVault:
         """The secret, or None if none is stored. A damaged one raises `StoreAccessFailed`."""
         _check_name(name)
         with self._lock:
+            self._require_store()
             text = self._backend.get(name)
             if text is None:
                 return None
@@ -125,6 +149,98 @@ class KeyringVault:
                 raise StoreAccessFailed(_NOT_READ)
             self._redactor.add_secret(secret)
             return secret
+
+    def masked(self, name: str) -> str | None:
+        """The stored secret as it may be shown, or None if none is stored."""
+        secret = self.read(name)
+        return None if secret is None else mask(secret)
+
+    def remove(self, name: str) -> None:
+        """Delete a secret and every older copy of it. If this raises, run it again.
+
+        With a damaged index only the current copy can be found. It is removed, and the index
+        is left as it is.
+        """
+        _check_name(name)
+        with self._lock:
+            self._require_store()
+            header = _parse_header(self._backend.get(name), _SECRET_CHUNKS)
+            damaged = False
+            try:
+                gens = self._read_index().get(name, [])
+            except _IndexDamaged:
+                # Without a header that names its chunks there is nothing safe to delete.
+                if header is None:
+                    raise
+                gens, damaged = [], True
+            self._delete_secret(name, gens, header)
+            if damaged:
+                _log.warning("A stored credential was removed, but the list of them is damaged.")
+            elif gens:
+                self._unlist(name, gens)
+
+    def remove_all(self) -> None:
+        """Delete every stored secret and the index. If this raises, run it again.
+
+        A damaged index raises: what it listed can then not all be found.
+        """
+        with self._lock:
+            self._require_store()
+            # The index is not changed until every secret it lists is gone.
+            for name, gens in self._read_index().items():
+                header = _parse_header(self._backend.get(name), _SECRET_CHUNKS)
+                self._delete_secret(name, gens, header)
+            # Emptied in one write first: a half-deleted index would read as damaged.
+            if self._backend.get(_INDEX) is not None:
+                self._backend.set(_INDEX, _dump(asdict(_EMPTY_INDEX)))
+            for slot in _INDEX_SLOTS:
+                # Chunk 0 last: it is what shows that a header has gone missing.
+                for number in reversed(range(_INDEX_CHUNKS.stop - 1)):
+                    self._backend.delete(_chunk_name(_INDEX, slot, number))
+            self._backend.delete(_INDEX)
+
+    def _require_store(self) -> None:
+        """Without this, a store that is missing may only report that a call failed."""
+        problem = self._backend.problem()
+        if problem is not None:
+            raise StoreUnavailable(problem)
+
+    def _delete_secret(self, name: str, gens: list[str], header: _Header | None) -> None:
+        """Delete older generations, then the current one, then the header."""
+        if header:
+            gens = [*(gen for gen in gens if gen != header.gen), header.gen]
+        for gen in gens:
+            self._delete_chunks(name, gen)
+        self._backend.delete(name)
+
+    def _delete_chunks(self, name: str, gen: str) -> None:
+        # Every possible chunk, so that a gap does not hide the ones after it.
+        for number in range(_MAX_CHUNKS):
+            self._backend.delete(_chunk_name(name, gen, number))
+
+    def _switch(self, name: str, gen: str, text: str) -> None:
+        """Write the header that makes generation `gen` the current secret."""
+        failure: Exception
+        try:
+            self._backend.set(name, text)
+            return
+        except Exception as error:
+            failure = error
+        # A store may report a failure after having made the change.
+        try:
+            switched = self._backend.get(name) == text
+        except Exception as error:
+            # Neither generation may be deleted; the index lists both.
+            locked = isinstance(failure, StoreLocked) or isinstance(error, StoreLocked)
+        else:
+            if switched:
+                return
+            self._discard(name, [gen])
+            raise failure
+        # Raised outside the `except` block, so that no earlier error is kept as its context.
+        if locked:
+            raise StoreLocked(_MAYBE_SAVED_LOCKED)
+        raise StoreAccessFailed(_MAYBE_SAVED)
 
     def _join(self, name: str, header: _Header) -> str | None:
         """The chunks of a generation, or None if they are not what the header describes."""
@@ -137,16 +253,6 @@ class KeyringVault:
         value = "".join(parts)
         return value if _digest(value) == header.sha256 else None
 
-    def _holds(self, name: str, text: str) -> bool | None:
-        """Whether the entry is `text`, or None if it cannot be read.
-
-        Then neither generation may be deleted; the index lists both.
-        """
-        try:
-            return self._backend.get(name) == text
-        except Exception:
-            return None
-
     def _discard(self, name: str, gens: Iterable[str]) -> None:
         """Delete generations that are not current. Never raises.
 
@@ -155,14 +261,15 @@ class KeyringVault:
         removed: set[str] = set()
         try:
             for gen in gens:
-                # Every possible chunk, so that a gap does not hide the ones after it.
-                for number in range(_MAX_CHUNKS):
-                    self._backend.delete(_chunk_name(name, gen, number))
+                self._delete_chunks(name, gen)
                 removed.add(gen)
         except Exception:
             _log.warning("An unused copy of a stored credential could not be deleted.")
-        if not removed:
-            return
+        if removed:
+            self._unlist(name, removed)
+
+    def _unlist(self, name: str, removed: Iterable[str]) -> None:
+        """Drop deleted generations from the index. Never raises."""
         try:
             index = self._read_index()
             left = [gen for gen in index.pop(name, []) if gen not in removed]
@@ -183,7 +290,7 @@ class KeyringVault:
         value = None if header is None else self._join(_INDEX, header)
         if value is None:
             # Starting an empty one would forget which secrets are stored.
-            raise StoreAccessFailed(_INDEX_DAMAGED)
+            raise _IndexDamaged
         return json.loads(value or "{}")
 
     def _write_index(self, index: _Index) -> None:
@@ -194,7 +301,7 @@ class KeyringVault:
             raise StoreAccessFailed(_NOT_SAVED)
         text = self._backend.get(_INDEX)
         if text is None:
-            text = _dump(asdict(_Header(_INDEX_SLOTS[1], 0, _digest(""))))
+            text = _dump(asdict(_EMPTY_INDEX))
             self._backend.set(_INDEX, text)
         previous = _parse_header(text, _INDEX_CHUNKS)
         slot = _INDEX_SLOTS[1 if previous and previous.gen == _INDEX_SLOTS[0] else 0]

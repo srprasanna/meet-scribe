@@ -37,3 +37,27 @@ class CredentialBackend(Protocol):
     def delete(self, name: str) -> None:
         """Remove an entry. An absent entry is not an error."""
         ...
+
+
+class Vault(Protocol):
+    """Secrets by name. Operations raise `StoreError`."""
+
+    def problem(self) -> str | None:
+        """Say why the store cannot be used, or None when it can. Never prompts."""
+        ...
+
+    def save(self, name: str, secret: str) -> None: ...
+
+    def read(self, name: str) -> str | None:
+        """The secret, or None if none is stored."""
+        ...
+
+    def remove(self, name: str) -> None:
+        """Delete a secret. An absent one is not an error."""
+        ...
+
+    def remove_all(self) -> None: ...
+
+    def masked(self, name: str) -> str | None:
+        """The stored secret as it may be shown, or None if none is stored."""
+        ...

@@ -263,7 +263,7 @@ def test_nothing_is_deleted_when_the_header_cannot_be_checked(
     v = KeyringVault(backend)
     v.save("a", OLD)
     backend.armed, backend.stores_first, backend.reads_fail = True, stores_first, True
-    with pytest.raises(StoreAccessFailed):
+    with pytest.raises(StoreLocked, match="try again"):
         v.save("a", NEW)
     backend.header_unreadable = False
     assert v.read("a") == expected
