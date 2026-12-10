@@ -31,13 +31,18 @@ pub struct CoreEndpoint {
     token: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum CoreStatus {
+    #[default]
     Starting,
     Ready,
-    Restarting { attempt: u32 },
-    Failed { reason: String },
+    Restarting {
+        attempt: u32,
+    },
+    Failed {
+        reason: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -48,8 +53,9 @@ struct ReadyLine {
 pub struct CoreState {
     endpoint: watch::Sender<Option<CoreEndpoint>>,
     child: Mutex<Option<CommandChild>>,
-    /// The latest menu the core sent, for the tray to render (task 5.2).
-    tray: Mutex<Option<TrayModel>>,
+    status: Mutex<CoreStatus>,
+    /// The latest menu the running core sent.
+    menu: Mutex<Option<TrayModel>>,
 }
 
 impl Default for CoreState {
@@ -57,8 +63,37 @@ impl Default for CoreState {
         Self {
             endpoint: watch::channel(None).0,
             child: Mutex::new(None),
-            tray: Mutex::new(None),
+            status: Mutex::default(),
+            menu: Mutex::new(None),
         }
+    }
+}
+
+impl CoreState {
+    fn set_status(&self, status: CoreStatus) {
+        if let Ok(mut slot) = self.status.lock() {
+            *slot = status;
+        }
+    }
+
+    fn set_menu(&self, menu: TrayModel) {
+        if let Ok(mut slot) = self.menu.lock() {
+            *slot = Some(menu);
+        }
+    }
+
+    /// A menu belongs to the core that sent it, not to the next one.
+    fn forget_menu(&self) {
+        if let Ok(mut slot) = self.menu.lock() {
+            *slot = None;
+        }
+    }
+
+    /// What the tray should show now.
+    pub fn tray_model(&self) -> TrayModel {
+        let status = self.status.lock().map(|s| s.clone()).unwrap_or_default();
+        let menu = self.menu.lock().ok().and_then(|m| m.clone());
+        tray::menu_for(&status, menu.as_ref())
     }
 }
 
@@ -76,17 +111,16 @@ pub async fn core_endpoint(state: tauri::State<'_, CoreState>) -> Result<CoreEnd
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut attempt = 0;
+        emit_status(&app, CoreStatus::Starting);
         loop {
-            emit_status(
-                &app,
-                if attempt == 0 {
-                    CoreStatus::Starting
-                } else {
-                    CoreStatus::Restarting { attempt }
-                },
-            );
-            match run_once(&app).await {
-                Ok(()) => return, // clean exit requested by the shell
+            let result = run_once(&app).await;
+            app.state::<CoreState>().forget_menu();
+            match result {
+                Ok(()) => {
+                    // clean exit requested by the shell
+                    tray::refresh(&app);
+                    return;
+                }
                 Err(reason) => {
                     log::warn!("core exited: {reason}");
                     clear_endpoint(&app);
@@ -95,11 +129,18 @@ pub fn start(app: AppHandle) {
                         emit_status(&app, CoreStatus::Failed { reason });
                         return;
                     }
+                    // Before the delay: the core is already gone.
+                    emit_status(&app, CoreStatus::Restarting { attempt });
                     tokio::time::sleep(Duration::from_secs(1 << attempt.min(4))).await;
                 }
             }
         }
     });
+}
+
+/// The tray's "Try again". Supervision (task 5.3) fills this in.
+pub fn retry_core(_app: &AppHandle) {
+    log::warn!("retrying the core is not available yet");
 }
 
 pub fn stop(app: &AppHandle) {
@@ -145,10 +186,9 @@ async fn run_once(app: &AppHandle) -> Result<(), String> {
                         );
                         log::info!("core ready");
                         emit_status(app, CoreStatus::Ready);
-                    } else if let Some(menu) = tray::parse_menu(&line)
-                        && let Ok(mut slot) = app.state::<CoreState>().tray.lock()
-                    {
-                        *slot = Some(menu);
+                    } else if let Some(menu) = tray::parse_menu(&line) {
+                        app.state::<CoreState>().set_menu(menu);
+                        tray::refresh(app);
                     }
                 }
             }
@@ -229,6 +269,8 @@ fn clear_endpoint(app: &AppHandle) {
 }
 
 fn emit_status(app: &AppHandle, status: CoreStatus) {
+    app.state::<CoreState>().set_status(status.clone());
+    tray::refresh(app);
     let _ = app.emit("core://status", status);
 }
 
@@ -244,5 +286,22 @@ mod tests {
         assert_eq!(install_type_name(Some(BundleType::Deb)), "deb");
         assert_eq!(install_type_name(Some(BundleType::Rpm)), "unknown");
         assert_eq!(install_type_name(None), "unknown");
+    }
+
+    #[test]
+    fn a_dead_cores_menu_is_not_shown() {
+        let line = r#"TRAY {"items":[{"id":"q","label":"Core quit","action":"quit"}]}"#;
+        let menu = tray::parse_menu(line).expect("a valid TRAY line");
+        let state = CoreState::default();
+        state.set_menu(menu.clone());
+        assert_ne!(state.tray_model(), menu);
+        state.set_status(CoreStatus::Ready);
+        assert_eq!(state.tray_model(), menu);
+        state.set_status(CoreStatus::Restarting { attempt: 1 });
+        assert_ne!(state.tray_model(), menu);
+        // The next core is ready before it has sent its own menu.
+        state.forget_menu();
+        state.set_status(CoreStatus::Ready);
+        assert_ne!(state.tray_model(), menu);
     }
 }

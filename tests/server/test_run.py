@@ -108,7 +108,11 @@ def test_sidecar_logs_to_a_file_and_keeps_stdout_for_the_protocol(
         with urllib.request.urlopen(req, timeout=10) as resp:
             assert json.load(resp)["status"] == "ok"
         proc.stdin.close()
-        assert all(line.startswith("TRAY ") for line in proc.stdout.read().splitlines())
+        # The default menu follows READY without anything having to change first.
+        lines = proc.stdout.read().splitlines()
+        assert lines and all(line.startswith("TRAY ") for line in lines)
+        items = json.loads(lines[0].removeprefix("TRAY "))["items"]
+        assert [i["label"] for i in items] == ["Open", "Settings", "Quit"]
         assert proc.wait(timeout=10) == 0
         if log_writable:
             assert " INFO scribe.server.run " in log_file.read_text("utf-8")

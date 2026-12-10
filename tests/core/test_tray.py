@@ -16,6 +16,17 @@ def test_default_menu() -> None:
     }
 
 
+def test_default_menu_items_do_what_their_labels_say() -> None:
+    out: list[str] = []
+    TrayMenu(out.append).publish()
+    items = json.loads(out[0].removeprefix("TRAY "))["items"]
+    assert [(i["id"], i["action"]) for i in items] == [
+        ("open", "open"),
+        ("settings", "navigate"),
+        ("quit", "quit"),
+    ]
+
+
 def test_update_adds_item_pointing_at_updates() -> None:
     out: list[str] = []
     TrayMenu(out.append).set_update("0.2.0")

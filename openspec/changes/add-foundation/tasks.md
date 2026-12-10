@@ -31,7 +31,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 ## 5. App shell
 
 - [ ] 5.1 Hide on close, add Quit from the window and tray that stops the core, and keep the single-instance focus behaviour; verify unit tests for the close and quit decisions and a manual run of `pnpm dev`. (app-shell: Closing the window keeps the app running; app-shell: Single running instance)
-- [ ] 5.2 Render the tray from the core's menu with the fixed fallback menu, and add the core's default menu (D4); verify tests of menu parsing, actions and fallback selection. (app-shell: Tray icon and menu)
+- [x] 5.2 Render the tray from the core's menu with the fixed fallback menu, and add the core's default menu (D4); verify tests of menu parsing, actions and fallback selection. (app-shell: Tray icon and menu)
 - [ ] 5.3 Fix supervision: kill a core not ready in 20 seconds, treat unrequested exit 0 as failure, reset the count after 10 minutes ready, and add retry; verify Rust tests of the restart policy with a fake clock. (app-shell: The core is restarted automatically; app-shell: Persistent core failure is clear)
 - [ ] 5.4 Add a status query beside the status event and the UI starting, restarting and failed views with log path, retry and quit, refetching the endpoint after a restart; verify UI tests for each state. (app-shell: Core status is visible; app-shell: Persistent core failure is clear)
 - [ ] 5.5 Add start at login: hidden-start flag, settings toggle reading the OS state, error on failure, and re-registration for a moved AppImage; verify UI tests with the plugin mocked. (app-shell: Optional start at login)

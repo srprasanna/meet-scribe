@@ -1,4 +1,4 @@
-//! Thin desktop shell: window, single instance, and supervision of the Python core sidecar.
+//! Thin desktop shell: window, tray, single instance, and supervision of the Python core sidecar.
 //! No business logic lives here — it belongs in the Python core (src/scribe).
 
 mod core_process;
@@ -66,6 +66,7 @@ pub fn run() {
             if !window::start_hidden(&args) {
                 window::show_main(app.handle());
             }
+            tray::create(app.handle());
             core_process::start(app.handle().clone());
             Ok(())
         })
