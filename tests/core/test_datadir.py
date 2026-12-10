@@ -122,3 +122,11 @@ def test_build_services_keeps_a_backend_that_is_falsy() -> None:
     backend = EmptyBackend()
     build_services({}, backend=backend).vault.save("name", "secret-value")
     assert backend.items
+
+
+def test_build_services_stores_files_in_the_data_folder(tmp_path: Path) -> None:
+    services = build_services({"SCRIBE_DATA_DIR": str(tmp_path)})
+    assert services.files is not None and services.files.files_dir == tmp_path / "files"
+    assert services.files.list_files() == []
+    services.db.close()
+    assert build_services({}).files is None

@@ -14,6 +14,7 @@ from scribe.core.tray import TrayMenu
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.database import Database
+from scribe.storage.files import FileStore
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,8 @@ class Services:
     tray: TrayMenu
     vault: Vault
     db: Database
+    files: FileStore | None
+    """None when there is no data folder."""
 
 
 def _print_line(line: str) -> None:
@@ -66,4 +69,5 @@ def build_services(
         db.mark_unwritable(data_problem)
     else:
         db.open()
-    return Services(paths, data_problem, install_type, tray, vault, db)
+    files = FileStore(db, paths.files) if paths else None
+    return Services(paths, data_problem, install_type, tray, vault, db, files)

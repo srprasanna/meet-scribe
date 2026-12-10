@@ -51,7 +51,7 @@ class Database:
             conn = None
             upgrading = False
             try:
-                if _present(path):
+                if present(path):
                     refusal = _examine(path, len(self._migrations))
                 elif left := _leftover(path):
                     refusal = _damaged(path, f"it is missing, but {left.name} is still there")
@@ -212,7 +212,7 @@ def _examine(path: Path, latest: int) -> tuple[DataState, str] | None:
     # SQLite opens a read-only file and fails only at the first write.
     with path.open("r+b"):
         pass
-    if _present(path.with_name(path.name + "-journal")):
+    if present(path.with_name(path.name + "-journal")):
         with closing(_connect(path)) as conn:
             _version(conn)  # the first read undoes the interrupted write
     with closing(_connect(path, "ro")) as conn:
@@ -229,17 +229,17 @@ def _examine(path: Path, latest: int) -> tuple[DataState, str] | None:
 def _leftover(path: Path) -> Path | None:
     """Something showing that the database now missing from `path` existed, or None.
 
-    As with `_present`, anything that cannot be examined raises.
+    As with `present`, anything that cannot be examined raises.
     """
     # SQLite could replay these into a new database, or discard them.
     for suffix in ("-journal", "-wal"):
-        if _present(other := path.with_name(path.name + suffix)):
+        if present(other := path.with_name(path.name + suffix)):
             return other
     for entry in path.parent.iterdir():  # not `glob()`, which hides errors
         if entry.name.startswith(f"{path.stem}.pre-v") and entry.suffix == ".db":
             return entry
     files = path.parent.parent / "files"
-    if _present(files) and not all(_is_stray(entry.name) for entry in files.iterdir()):
+    if present(files) and not all(_is_stray(entry.name) for entry in files.iterdir()):
         return files
     return None
 
@@ -252,7 +252,7 @@ def _is_stray(name: str) -> bool:
     return name.startswith(".probe-") or name in _FILE_MANAGER_FILES
 
 
-def _present(path: Path) -> bool:
+def present(path: Path) -> bool:
     """False only when there is certainly nothing at `path`; otherwise an error is raised.
 
     Not `exists()`, which is also False when the file cannot be examined or is a dangling link:
