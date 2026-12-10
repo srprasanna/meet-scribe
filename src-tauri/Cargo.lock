@@ -2172,6 +2172,7 @@ name = "meet-scribe"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "libc",
  "log",
  "serde",
  "serde_json",
@@ -2185,6 +2186,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

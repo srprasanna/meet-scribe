@@ -3,6 +3,8 @@
 
 use tauri::{AppHandle, Manager, Window, WindowEvent};
 
+use crate::core_process;
+
 const MAIN_WINDOW: &str = "main";
 
 /// Passed by the start-at-login entry, which must open no window.
@@ -38,10 +40,17 @@ pub fn on_event(window: &Window, event: &WindowEvent) {
     }
 }
 
-/// Ends the app; the exit handler stops the core, whether or not the window is showing.
+/// Ends the app once the core has had its chance to shut down, whether or not the window is
+/// showing. Returns at once, so the main thread is never held up.
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
-    app.exit(0);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.hide();
+    }
+    tauri::async_runtime::spawn(async move {
+        core_process::quit(&app).await;
+        app.exit(0);
+    });
 }
 
 #[cfg(test)]

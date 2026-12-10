@@ -2,7 +2,8 @@
 //! endpoint (base URL + per-launch token) to the UI via the `core_endpoint` command.
 //!
 //! One supervision loop runs at a time and owns one core at a time. It ends when stopped,
-//! or when `RestartPolicy` gives up.
+//! or when `RestartPolicy` gives up. A stop closes the core's stdin and gives it time to
+//! shut down; a core that has failed is killed at once.
 //!
 //! Dev builds run `uv run python -m scribe` from the repo root; release builds run the
 //! bundled `scribe-core` sidecar (see scripts/build_sidecar.py and tauri.bundle.conf.json).
@@ -17,10 +18,10 @@ use tauri::utils::config::BundleType;
 use tauri::utils::platform::bundle_type;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::ShellExt;
-use tauri_plugin_shell::process::CommandEvent;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
+use crate::process_tree::{self, CoreEvent, ProcessTree};
 use crate::restart::RestartPolicy;
 use crate::tray::{self, TrayModel};
 
@@ -28,8 +29,12 @@ const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
 const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
 const INSTALL_TYPE_ENV: &str = "SCRIBE_INSTALL_TYPE";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a core may take to shut down once its stdin is closed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 /// How long a killed core may take to close its output before it is given up on.
 const KILL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest Quit waits for the core before the app exits anyway.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,7 +64,16 @@ struct ReadyLine {
 }
 
 /// A running core. Dropping it kills the process and everything it started.
-type Process = Box<dyn Send>;
+trait Process: Send {
+    /// Asks the core to shut down.
+    fn close_stdin(&mut self);
+}
+
+impl Process for ProcessTree {
+    fn close_stdin(&mut self) {
+        ProcessTree::close_stdin(self);
+    }
+}
 
 #[derive(Default)]
 struct Supervision {
@@ -67,7 +81,7 @@ struct Supervision {
     /// closed exactly when that loop has ended.
     stop: Option<watch::Sender<bool>>,
     /// The core now running. Kept here so that quitting can kill it without the loop.
-    process: Option<Process>,
+    process: Option<Box<dyn Process>>,
 }
 
 pub struct CoreState {
@@ -147,6 +161,9 @@ pub fn retry_core(app: AppHandle) {
 }
 
 /// Stops the core. Resolves once supervision has ended, so `retry_core` then restarts it.
+///
+/// Only for use right before `retry_core` or before the app exits: there is no "stopped"
+/// status, so the window shows the core as starting until one of those happens.
 #[tauri::command]
 pub async fn stop_core(app: AppHandle) {
     stop_and_wait(&app.state::<CoreState>()).await;
@@ -165,9 +182,14 @@ pub fn retry_from_tray(app: &AppHandle) {
     }
 }
 
-/// Kills the core without waiting, for when the app is exiting.
+/// Lets the core shut down before Quit ends the app.
+pub async fn quit(app: &AppHandle) {
+    shut_down(&app.state::<CoreState>()).await;
+}
+
+/// The backstop for an app that is exiting now: it cannot wait.
 pub fn stop(app: &AppHandle) {
-    let _ = request_stop(&app.state::<CoreState>());
+    kill_now(&app.state::<CoreState>());
 }
 
 /// What supervision needs from the app around it.
@@ -182,8 +204,8 @@ trait Host: Send + Sync + 'static {
 }
 
 struct Launched {
-    events: mpsc::Receiver<CommandEvent>,
-    process: Process,
+    events: mpsc::Receiver<CoreEvent>,
+    process: Box<dyn Process>,
     token: String,
 }
 
@@ -202,19 +224,16 @@ impl Host for AppHost {
             log::warn!("{e}");
             PathBuf::new()
         });
-        // The core is a child of `uv` or of the PyInstaller bootloader, so only killing the
-        // whole tree is sure to end it.
-        let (events, child) = core_command(app)?
+        let command = core_command(app)?
             .env(TOKEN_ENV, &token)
             .env(DATA_DIR_ENV, data_dir)
-            .env(INSTALL_TYPE_ENV, install_type_name(bundle_type()))
-            .set_process_group(true)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("spawn failed: {e}"))?;
+            .env(INSTALL_TYPE_ENV, install_type_name(bundle_type()));
+        // The core is a child of `uv` or of the PyInstaller bootloader, so only killing the
+        // whole tree is sure to end it.
+        let (events, tree) = process_tree::spawn(command.into()).map_err(|e| format!("spawn failed: {e}"))?;
         Ok(Launched {
             events,
-            process: Box::new(child),
+            process: Box::new(tree),
             token,
         })
     }
@@ -257,24 +276,36 @@ fn tray_retry<H: Host>(host: H) -> Option<impl Future<Output = ()> + Send + 'sta
     supervision(host)
 }
 
-/// Tells the current loop to stop and kills its core. Returns that loop's stop channel,
-/// which closes when the loop has ended.
+/// Tells the current loop to stop and asks its core to shut down. Returns that loop's stop
+/// channel, which closes when the loop has ended.
 fn request_stop(state: &CoreState) -> Option<watch::Sender<bool>> {
-    let (stop, process) = {
-        let mut slot = lock(&state.supervision);
-        if let Some(stop) = &slot.stop {
-            stop.send_replace(true);
-        }
-        (slot.stop.clone(), slot.process.take())
-    };
-    drop(process);
-    stop
+    let mut slot = lock(&state.supervision);
+    if let Some(stop) = &slot.stop {
+        stop.send_replace(true);
+    }
+    if let Some(process) = &mut slot.process {
+        process.close_stdin();
+    }
+    slot.stop.clone()
 }
 
 async fn stop_and_wait(state: &CoreState) {
     if let Some(stop) = request_stop(state) {
         stop.closed().await;
     }
+}
+
+async fn shut_down(state: &CoreState) {
+    if timeout(QUIT_TIMEOUT, stop_and_wait(state)).await.is_err() {
+        log::warn!("the core did not stop in time");
+        kill_now(state);
+    }
+}
+
+fn kill_now(state: &CoreState) {
+    let _ = request_stop(state);
+    let process = lock(&state.supervision).process.take();
+    drop(process);
 }
 
 async fn supervise<H: Host>(host: H, mut stop: watch::Receiver<bool>) {
@@ -323,6 +354,23 @@ fn publish<H: Host>(host: &H, status: CoreStatus) {
     host.status_changed();
 }
 
+/// Publishes where to reach the core, unless it has meanwhile been told to stop.
+fn publish_ready<H: Host>(host: &H, endpoint: CoreEndpoint) {
+    let state = host.state();
+    let _publishing = lock(&state.publishing);
+    {
+        // Held while publishing the endpoint, so no stop can come between.
+        let slot = lock(&state.supervision);
+        if slot.stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return;
+        }
+        state.endpoint.send_replace(Some(endpoint));
+        state.set_status(CoreStatus::Ready);
+    }
+    log::info!("core ready");
+    host.status_changed();
+}
+
 struct Failure {
     reason: String,
     ready_for: Option<Duration>,
@@ -355,21 +403,46 @@ async fn run_once<H: Host>(host: &H, stop: &mut watch::Receiver<bool>) -> Option
         _ = stop.wait_for(|stop| *stop) => None,
     };
     let ready_for = ready_at.map(|at: Instant| at.elapsed());
+    if *stop.borrow() {
+        // Its stdin is already closed.
+        match timeout(STOP_GRACE, drain(&mut events)).await {
+            Ok(Some(code)) => log::info!("core stopped with exit code {code}"),
+            Ok(None) => log::info!("core stopped"),
+            Err(_) => log::warn!("the core did not exit when asked; killing it"),
+        }
+    }
     let process = lock(&host.state().supervision).process.take();
     drop(process);
     // The output closes only once every process holding it has gone.
-    let drain = async { while events.recv().await.is_some() {} };
-    if timeout(KILL_TIMEOUT, drain).await.is_err() {
-        log::warn!("the core did not close its output after being stopped");
+    if timeout(KILL_TIMEOUT, drain(&mut events)).await.is_err() {
+        log::warn!("the core did not close its output after being killed");
     }
     reason.map(|reason| Failure { reason, ready_for })
+}
+
+/// Reads a core's output to its end, returning the exit code if it came with one.
+async fn drain(events: &mut mpsc::Receiver<CoreEvent>) -> Option<i32> {
+    let mut exit_code = None;
+    while let Some(event) = events.recv().await {
+        match event {
+            CoreEvent::Exited { code, .. } => exit_code = code,
+            CoreEvent::Stderr(bytes) => log_core_stderr(&bytes),
+            _ => {}
+        }
+    }
+    exit_code
+}
+
+/// Core logs go to stderr; never forward them at INFO (they may name meetings).
+fn log_core_stderr(bytes: &[u8]) {
+    log::debug!("core: {}", String::from_utf8_lossy(bytes).trim_end());
 }
 
 /// Follows a core's output until it has failed, and says why. The reason is shown to the
 /// user and logged, so it never quotes anything the core wrote.
 async fn watch_core<H: Host>(
     host: &H,
-    events: &mut mpsc::Receiver<CommandEvent>,
+    events: &mut mpsc::Receiver<CoreEvent>,
     token: &str,
     ready_at: &mut Option<Instant>,
 ) -> String {
@@ -387,40 +460,41 @@ async fn watch_core<H: Host>(
             }
         };
         match event {
-            Some(CommandEvent::Stdout(bytes)) => {
+            Some(CoreEvent::Stdout(bytes)) => {
                 stdout_buf.push_str(&String::from_utf8_lossy(&bytes));
                 while let Some(pos) = stdout_buf.find('\n') {
                     let line: String = stdout_buf.drain(..=pos).collect();
                     if let Some(json) = line.trim().strip_prefix("READY ") {
+                        // Only the first counts.
+                        if ready_at.is_some() {
+                            continue;
+                        }
                         let Ok(ready) = serde_json::from_str::<ReadyLine>(json) else {
                             return "the core sent a bad READY line".into();
                         };
-                        host.state().endpoint.send_replace(Some(CoreEndpoint {
-                            base_url: format!("http://127.0.0.1:{}", ready.port),
-                            token: token.to_owned(),
-                        }));
                         *ready_at = Some(Instant::now());
-                        log::info!("core ready");
-                        publish(host, CoreStatus::Ready);
+                        publish_ready(
+                            host,
+                            CoreEndpoint {
+                                base_url: format!("http://127.0.0.1:{}", ready.port),
+                                token: token.to_owned(),
+                            },
+                        );
                     } else if let Some(menu) = tray::parse_menu(&line) {
                         host.state().set_menu(menu);
                         host.menu_changed();
                     }
                 }
             }
-            // Core logs go to stderr; never forward them at INFO (they may name meetings).
-            Some(CommandEvent::Stderr(bytes)) => {
-                log::debug!("core: {}", String::from_utf8_lossy(&bytes).trim_end())
-            }
-            Some(CommandEvent::Error(e)) => log::warn!("core error: {e}"),
-            Some(CommandEvent::Terminated(payload)) => {
-                return match (payload.code, payload.signal) {
+            Some(CoreEvent::Stderr(bytes)) => log_core_stderr(&bytes),
+            Some(CoreEvent::Error(e)) => log::warn!("core error: {e}"),
+            Some(CoreEvent::Exited { code, signal }) => {
+                return match (code, signal) {
                     (Some(code), _) => format!("the core stopped with exit code {code}"),
                     (None, Some(signal)) => format!("the core was ended by signal {signal}"),
                     (None, None) => "the core stopped".into(),
                 };
             }
-            Some(_) => {}
             None => return "the core's output closed".into(),
         }
     }
@@ -507,27 +581,29 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use tauri_plugin_shell::process::TerminatedPayload;
     use tokio::sync::mpsc;
     use tokio::time::{Instant, sleep};
 
-    type EventTx = Arc<Mutex<Option<mpsc::Sender<CommandEvent>>>>;
+    type EventTx = Arc<Mutex<Option<mpsc::Sender<CoreEvent>>>>;
 
-    /// One launched core. Dropping its `Process` guard kills it, as the real one does.
+    /// One launched core. Like the real one it exits when its stdin closes, unless told
+    /// not to, and is killed when its `Process` is dropped.
     #[derive(Clone)]
     struct FakeCore {
         events: EventTx,
         alive: Arc<AtomicBool>,
+        /// What the shell did to it, in order.
+        done_to: Arc<Mutex<Vec<&'static str>>>,
     }
 
     impl FakeCore {
-        async fn send(&self, event: CommandEvent) {
+        async fn send(&self, event: CoreEvent) {
             let tx = self.events.lock().expect("lock").clone();
             tx.expect("an open core").send(event).await.expect("send");
         }
 
         async fn say(&self, line: &str) {
-            self.send(CommandEvent::Stdout(format!("{line}\n").into_bytes()))
+            self.send(CoreEvent::Stdout(format!("{line}\n").into_bytes()))
                 .await;
         }
 
@@ -538,11 +614,7 @@ mod tests {
 
         async fn exit(&self, code: i32) {
             self.alive.store(false, Ordering::SeqCst);
-            self.send(CommandEvent::Terminated(TerminatedPayload {
-                code: Some(code),
-                signal: None,
-            }))
-            .await;
+            self.send(exited(code)).await;
             self.close();
             settle().await;
         }
@@ -554,17 +626,46 @@ mod tests {
         fn alive(&self) -> bool {
             self.alive.load(Ordering::SeqCst)
         }
+
+        fn done_to(&self) -> Vec<&'static str> {
+            self.done_to.lock().expect("lock").clone()
+        }
     }
 
-    struct Guard {
+    fn exited(code: i32) -> CoreEvent {
+        CoreEvent::Exited {
+            code: Some(code),
+            signal: None,
+        }
+    }
+
+    struct FakeProcess {
         core: FakeCore,
-        /// Whether the output pipes stay open after the kill, until the test closes them.
+        /// Whether the output pipes stay open after the core ends, until the test closes them.
         linger: bool,
+        ignores_stdin: bool,
     }
 
-    impl Drop for Guard {
+    impl Process for FakeProcess {
+        fn close_stdin(&mut self) {
+            self.core.done_to.lock().expect("lock").push("stdin closed");
+            if self.ignores_stdin || !self.core.alive.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(tx) = self.core.events.lock().expect("lock").as_ref() {
+                tx.try_send(exited(0)).expect("room for the exit");
+            }
+            if !self.linger {
+                self.core.close();
+            }
+        }
+    }
+
+    impl Drop for FakeProcess {
         fn drop(&mut self) {
-            self.core.alive.store(false, Ordering::SeqCst);
+            if self.core.alive.swap(false, Ordering::SeqCst) {
+                self.core.done_to.lock().expect("lock").push("killed");
+            }
             if !self.linger {
                 self.core.close();
             }
@@ -577,6 +678,7 @@ mod tests {
         cores: Arc<Mutex<Vec<FakeCore>>>,
         statuses: Arc<Mutex<Vec<CoreStatus>>>,
         linger: Arc<AtomicBool>,
+        ignores_stdin: Arc<AtomicBool>,
         broken: Arc<AtomicBool>,
     }
 
@@ -595,13 +697,15 @@ mod tests {
             let core = FakeCore {
                 events: Arc::new(Mutex::new(Some(tx))),
                 alive: Arc::new(AtomicBool::new(true)),
+                done_to: Arc::default(),
             };
             cores.push(core.clone());
             Ok(Launched {
                 events: rx,
-                process: Box::new(Guard {
+                process: Box::new(FakeProcess {
                     core,
                     linger: self.linger.load(Ordering::SeqCst),
+                    ignores_stdin: self.ignores_stdin.load(Ordering::SeqCst),
                 }),
                 token: "secret-token".into(),
             })
@@ -861,15 +965,116 @@ mod tests {
         assert_eq!(host.launched(), 0);
     }
 
+    /// A running host whose cores do not react to a closed stdin.
+    async fn deaf_host() -> FakeHost {
+        let host = FakeHost::default();
+        host.ignores_stdin.store(true, Ordering::SeqCst);
+        tokio::spawn(supervision(host.clone()).expect("no loop yet"));
+        settle().await;
+        host
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn quit_kills_the_core_before_it_returns() {
-        let host = running().await;
+    async fn the_exit_backstop_closes_stdin_then_kills_before_it_returns() {
+        let host = deaf_host().await;
         host.core().ready().await;
         // The exit handler cannot wait for the loop.
-        let _ = request_stop(&host.state);
+        kill_now(&host.state);
         assert!(!host.core().alive());
+        assert_eq!(host.core().done_to(), ["stdin closed", "killed"]);
         settle().await;
         assert_eq!(host.launched(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_requested_stop_lets_the_core_exit_by_itself() {
+        for ready in [true, false] {
+            let host = running().await;
+            if ready {
+                host.core().ready().await;
+            }
+            let began = Instant::now();
+            stop_and_wait(&host.state).await;
+            assert!(began.elapsed() < Duration::from_secs(1));
+            assert_eq!(host.core().done_to(), ["stdin closed"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_core_that_does_not_exit_when_asked_is_killed_after_5_seconds() {
+        let host = deaf_host().await;
+        host.core().ready().await;
+        let state = host.state.clone();
+        let stopping = tokio::spawn(async move { stop_and_wait(&state).await });
+        sleep(Duration::from_millis(4900)).await;
+        assert!(host.core().alive());
+        assert!(!stopping.is_finished());
+        sleep(Duration::from_millis(200)).await;
+        assert!(stopping.is_finished());
+        assert_eq!(host.core().done_to(), ["stdin closed", "killed"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_core_is_killed_at_once() {
+        let host = deaf_host().await;
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(host.core().done_to(), ["killed"]);
+        sleep(Duration::from_secs(2)).await;
+        host.core().say("READY nonsense").await;
+        settle().await;
+        assert_eq!(host.core().done_to(), ["killed"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_first_ready_counts() {
+        let host = running().await;
+        host.core().ready().await;
+        let published = host.statuses.lock().expect("lock").len();
+        host.core().say(r#"READY {"port": 9}"#).await;
+        host.core().say("READY nonsense").await;
+        settle().await;
+        assert!(host.core().alive());
+        assert_eq!(
+            host.endpoint().map(|e| e.base_url),
+            Some("http://127.0.0.1:4321".into())
+        );
+        assert_eq!(host.statuses.lock().expect("lock").len(), published);
+    }
+
+    #[tokio::test]
+    async fn a_ready_after_a_stop_request_is_not_published() {
+        let host = FakeHost::default();
+        host.ignores_stdin.store(true, Ordering::SeqCst);
+        let run = supervision(host.clone()).expect("no loop yet");
+        let (tx, mut events) = mpsc::channel(4);
+        let ready = CoreEvent::Stdout(b"READY {\"port\": 4321}\n".to_vec());
+        tx.send(ready).await.expect("send");
+        drop(tx);
+        let _ = request_stop(&host.state);
+        // The line was already on its way when the stop was asked for.
+        let mut ready_at = None;
+        watch_core(&host, &mut events, "token", &mut ready_at).await;
+        assert!(host.endpoint().is_none());
+        assert!(host.statuses.lock().expect("lock").is_empty());
+        drop(run);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quitting_waits_for_the_core_but_not_for_ever() {
+        let host = running().await;
+        host.core().ready().await;
+        shut_down(&host.state).await;
+        assert_eq!(host.core().done_to(), ["stdin closed"]);
+
+        let stuck = deaf_host().await;
+        stuck.linger.store(true, Ordering::SeqCst);
+        stuck.core().exit(1).await;
+        sleep(Duration::from_secs(2)).await;
+        // The second core ignores stdin and its output never closes.
+        let began = Instant::now();
+        shut_down(&stuck.state).await;
+        assert!(began.elapsed() <= QUIT_TIMEOUT);
+        assert!(!stuck.core().alive());
     }
 
     #[tokio::test(start_paused = true)]
