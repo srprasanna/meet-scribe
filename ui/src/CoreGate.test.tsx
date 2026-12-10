@@ -1,0 +1,134 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { vi } from 'vitest'
+import CoreGate from './CoreGate'
+import { useCore, type CoreClient } from './api/client'
+import { createCoreClient, getCoreEndpoint } from './api/core'
+import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
+import { fakeShell } from './test-shell'
+
+vi.mock('./api/shell')
+vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn() }))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(getCoreEndpoint).mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
+  vi.mocked(createCoreClient).mockReturnValue({} as CoreClient)
+})
+
+function Child() {
+  useCore()
+  return <p>child</p>
+}
+
+const gate = (
+  <CoreGate>
+    <Child />
+  </CoreGate>
+)
+
+/** Renders and lets the subscription and the status query finish. */
+async function show(ui = gate) {
+  return await act(async () => render(ui))
+}
+
+test.each([
+  [{ state: 'starting' }, 'Starting Meet Scribe'],
+  [{ state: 'restarting', attempt: 3 }, 'Restarting the core (attempt 3)'],
+] as [CoreStatus, string][])('says so and shows nothing else while %o', async (status, text) => {
+  fakeShell(status)
+  await show()
+  expect(screen.getByText(text, { exact: false })).toBeInTheDocument()
+  expect(screen.queryByText('child')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  expect(getCoreEndpoint).not.toHaveBeenCalled()
+})
+
+test('shows the children once the core is ready', async () => {
+  const shell = fakeShell({ state: 'starting' })
+  await show()
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(screen.getByText('child')).toBeInTheDocument()
+})
+
+test('shows where the logs are and offers to try again or quit when the core has failed', async () => {
+  fakeShell({ state: 'failed', reason: 'the core stopped', logDir: '/home/u/logs' })
+  await show()
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent('the core stopped')
+  expect(alert).toHaveTextContent('/home/u/logs')
+  expect(screen.queryByText('child')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(retryCore).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
+  expect(quitApp).toHaveBeenCalledTimes(1)
+})
+
+test('names no log folder when there is none', async () => {
+  fakeShell({ state: 'failed', reason: 'boom', logDir: '' })
+  await show()
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Logs')
+})
+
+test('asks for the endpoint again after a restart', async () => {
+  const shell = fakeShell()
+  await show()
+  await act(async () => shell.status({ state: 'restarting', attempt: 1 }))
+  expect(screen.queryByText('child')).not.toBeInTheDocument()
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(screen.getByText('child')).toBeInTheDocument()
+  expect(getCoreEndpoint).toHaveBeenCalledTimes(2)
+})
+
+test('asks again even when a restart is over before it was ever shown', async () => {
+  const shell = fakeShell()
+  await show()
+  await act(async () => {
+    shell.status({ state: 'restarting', attempt: 1 })
+    shell.status({ state: 'ready' })
+  })
+  expect(getCoreEndpoint).toHaveBeenCalledTimes(2)
+})
+
+test('listens before asking for the status', async () => {
+  fakeShell()
+  let listening!: () => void
+  vi.mocked(onCoreStatus).mockReturnValue(new Promise((resolve) => (listening = () => resolve(() => {}))))
+  await show()
+  expect(getCoreStatus).not.toHaveBeenCalled()
+  await act(async () => listening())
+  expect(getCoreStatus).toHaveBeenCalled()
+})
+
+test('does not let a late answer overwrite a newer event', async () => {
+  const shell = fakeShell()
+  let answer!: (status: CoreStatus) => void
+  vi.mocked(getCoreStatus).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+  await show()
+  await act(async () => shell.status({ state: 'ready' }))
+  await act(async () => answer({ state: 'starting' }))
+  expect(screen.getByText('child')).toBeInTheDocument()
+})
+
+test('stops listening when it goes away, also in strict mode', async () => {
+  const shell = fakeShell()
+  const view = await show(<StrictMode>{gate}</StrictMode>)
+  expect(shell.statusListeners.size).toBe(1)
+  await act(async () => view.unmount())
+  expect(shell.statusListeners.size).toBe(0)
+})
+
+test('says the core is unavailable without a shell to ask', async () => {
+  fakeShell()
+  vi.mocked(onCoreStatus).mockRejectedValue(new Error('no shell'))
+  await show()
+  expect(screen.getByRole('alert')).toHaveTextContent('Core unavailable: no shell')
+})
+
+test('says the core is unavailable when its endpoint cannot be had', async () => {
+  fakeShell()
+  vi.mocked(getCoreEndpoint).mockRejectedValue('core did not become ready in time')
+  await show()
+  expect(screen.getByRole('alert')).toHaveTextContent('Core unavailable: core did not become ready in time')
+  expect(screen.queryByText('child')).not.toBeInTheDocument()
+})

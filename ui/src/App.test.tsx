@@ -1,45 +1,162 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import createClient from 'openapi-fetch'
+import { StrictMode } from 'react'
 import { vi } from 'vitest'
 import App from './App'
-import { createCoreClient } from './api/core'
 import type { CoreClient } from './api/client'
-import type { components } from './api/schema'
+import { createCoreClient, getCoreEndpoint } from './api/core'
+import type { components, paths } from './api/schema'
+import { quitApp } from './api/shell'
+import { fakeShell } from './test-shell'
 
 type DataInfo = components['schemas']['DataInfo']
+type ApiError = components['schemas']['ApiError']
 
-vi.mock('./api/core', () => ({
-  getCoreEndpoint: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:1', token: 't' })),
-  createCoreClient: vi.fn(),
-}))
+vi.mock('./api/shell')
+vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn() }))
 
 const folder = 'C:\\Users\\u\\AppData\\Local\\meet-scribe'
+const usable: DataInfo = { state: 'ok', problem: null, folder }
+const damaged: DataInfo = { state: 'damaged', problem: 'The database is damaged.', folder }
 
-function core(data: DataInfo | undefined) {
-  const GET = vi.fn(async (path: string) =>
-    path === '/health'
-      ? { data: { status: 'ok', version: '0.1.0' }, error: undefined }
-      : { data, error: data ? undefined : {} },
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(getCoreEndpoint).mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
+})
+
+/** A real client over a fake core, whose answers the test can change. */
+function fakeCore(data: DataInfo | undefined) {
+  const core = {
+    data,
+    /** When set, `/health` answers 409 with this. */
+    conflict: undefined as ApiError | undefined,
+    client: undefined as unknown as CoreClient,
+  }
+  const answer = async (request: Request) => {
+    const path = new URL(request.url).pathname
+    if (path === '/data') return core.data ? Response.json(core.data) : Response.json({}, { status: 503 })
+    if (core.conflict) return Response.json(core.conflict, { status: 409 })
+    return Response.json({ status: 'ok', version: '0.1.0' })
+  }
+  vi.mocked(createCoreClient).mockImplementation(
+    () => (core.client = createClient<paths>({ baseUrl: 'http://127.0.0.1:1', fetch: answer })),
   )
-  vi.mocked(createCoreClient).mockReturnValue({ GET } as unknown as CoreClient)
+  return core
 }
 
+const connected = () => screen.findByText('Core 0.1.0 connected')
+
 test('shows core version and the data folder once connected', async () => {
-  core({ state: 'ok', problem: null, folder })
+  fakeShell()
+  fakeCore(usable)
   render(<App />)
-  expect(await screen.findByText('Core 0.1.0 connected')).toBeInTheDocument()
+  expect(await connected()).toBeInTheDocument()
   expect(await screen.findByText(folder)).toBeInTheDocument()
 })
 
-test('shows only the data alert when the data cannot be used', async () => {
-  core({ state: 'damaged', problem: 'The database is damaged.', folder })
+test('shows only the data alert, and a way out, when the data cannot be used', async () => {
+  fakeShell()
+  fakeCore(damaged)
   render(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('The database is damaged.')
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
+  expect(quitApp).toHaveBeenCalled()
 })
 
 test('does not carry on when the data state cannot be read', async () => {
-  core(undefined)
+  fakeShell()
+  fakeCore(undefined)
   render(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Core unavailable')
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
+})
+
+test('shows Settings, with Quit, when the shell asks for it', async () => {
+  const shell = fakeShell()
+  fakeCore(usable)
+  render(<App />)
+  await connected()
+  await act(async () => shell.navigate('/settings'))
+  expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
+  expect(quitApp).toHaveBeenCalledTimes(1)
+})
+
+test('remembers a page asked for while the core was starting', async () => {
+  const shell = fakeShell({ state: 'starting' })
+  fakeCore(usable)
+  render(<App />)
+  await act(async () => shell.navigate('/settings/updates'))
+  expect(screen.queryByRole('heading', { name: 'Updates' })).not.toBeInTheDocument()
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(await screen.findByRole('heading', { name: 'Updates' })).toBeInTheDocument()
+})
+
+test('reaches every page from inside the window', async () => {
+  fakeShell()
+  fakeCore(usable)
+  render(<App />)
+  await connected()
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  for (const name of ['Providers', 'Updates', 'Diagnostics', 'Data']) {
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByRole('heading', { name })).toBeInTheDocument()
+  }
+  expect(await screen.findByText(folder)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Home' }))
+  expect(await connected()).toBeInTheDocument()
+})
+
+test('stops listening for pages when it goes away, also in strict mode', async () => {
+  const shell = fakeShell()
+  fakeCore(usable)
+  const view = await act(async () =>
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    ),
+  )
+  expect(shell.navigateListeners.size).toBe(1)
+  await act(async () => view.unmount())
+  expect(shell.navigateListeners.size).toBe(0)
+})
+
+test('switches to the data alert when a request finds the data unusable', async () => {
+  const shell = fakeShell()
+  const core = fakeCore(usable)
+  render(<App />)
+  await connected()
+  await act(async () => shell.navigate('/settings'))
+  core.data = damaged
+  core.conflict = { code: 'data-unavailable', detail: 'Damaged.', missing: [] }
+  const result = await act(() => core.client.GET('/health'))
+  expect(await screen.findByRole('alert')).toHaveTextContent('The database is damaged.')
+  expect(screen.queryByRole('heading', { name: 'Settings' })).not.toBeInTheDocument()
+  // The caller can still read the error itself.
+  expect(result.error).toEqual(core.conflict)
+})
+
+test('does not re-read the data for another kind of conflict', async () => {
+  fakeShell()
+  const core = fakeCore(usable)
+  render(<App />)
+  await connected()
+  core.data = damaged
+  core.conflict = { code: 'recording', detail: 'Busy.', missing: [] }
+  await act(() => core.client.GET('/health'))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+test('checks the data again after the core restarts', async () => {
+  const shell = fakeShell()
+  const core = fakeCore(usable)
+  render(<App />)
+  await connected()
+  core.data = damaged
+  await act(async () => shell.status({ state: 'restarting', attempt: 1 }))
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('The database is damaged.')
 })

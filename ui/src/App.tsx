@@ -1,48 +1,104 @@
 import { useEffect, useState } from 'react'
-import { CoreContext, type CoreClient } from './api/client'
-import { createCoreClient, getCoreEndpoint } from './api/core'
+import CoreGate from './CoreGate'
+import { useCore, watchDataUnavailable } from './api/client'
+import type { components } from './api/schema'
+import { onNavigate, quitApp } from './api/shell'
 import DataPage from './pages/DataPage'
+import SettingsPage from './pages/SettingsPage'
 
-type Status =
-  | { kind: 'connecting' }
-  | { kind: 'ok'; client: CoreClient; version: string; dataUsable: boolean }
-  | { kind: 'error'; message: string }
+type DataState = components['schemas']['DataState']
 
-export default function App() {
-  const [status, setStatus] = useState<Status>({ kind: 'connecting' })
+type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'error'; message: string }
+
+/** Everything that needs a running core. Mounted again for each core, so it checks again. */
+function Pages({ page, onPage }: { page: string; onPage: (page: string) => void }) {
+  const core = useCore()
+  const [check, setCheck] = useState<Check>({ kind: 'checking' })
+  const [dataState, setDataState] = useState<DataState>()
 
   useEffect(() => {
     let cancelled = false
+    const readData = async () => {
+      const { data } = await core.GET('/data')
+      if (!data) throw new Error('data check failed')
+      if (!cancelled) setDataState(data.state)
+    }
+    // Should the re-read fail, the request that met the problem still reports it.
+    const unwatch = watchDataUnavailable(core, () => void readData().catch(() => {}))
     ;(async () => {
       try {
-        const client = createCoreClient(await getCoreEndpoint())
         // Asked first: nothing else may be offered while the data cannot be used.
-        const data = await client.GET('/data')
-        if (!data.data) throw new Error('data check failed')
-        const health = await client.GET('/health')
+        await readData()
+        const health = await core.GET('/health')
         if (!health.data) throw new Error('health check failed')
-        if (cancelled) return
-        setStatus({ kind: 'ok', client, version: health.data.version, dataUsable: data.data.state === 'ok' })
+        if (!cancelled) setCheck({ kind: 'ok', version: health.data.version })
       } catch (e) {
-        if (!cancelled) setStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+        if (!cancelled) setCheck({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
       }
     })()
     return () => {
       cancelled = true
+      unwatch()
+    }
+  }, [core])
+
+  if (check.kind === 'checking') return <p>Connecting to core…</p>
+  if (check.kind === 'error') return <p role="alert">Core unavailable: {check.message}</p>
+  if (dataState !== 'ok') {
+    return (
+      <>
+        <DataPage key="alert" />
+        {/* A desktop without a tray has no other way to quit. */}
+        <button type="button" onClick={() => void quitApp()}>
+          Quit
+        </button>
+      </>
+    )
+  }
+  const inSettings = page.startsWith('/settings')
+  return (
+    <>
+      <nav aria-label="Main">
+        <button type="button" aria-current={inSettings ? undefined : 'page'} onClick={() => onPage('/')}>
+          Home
+        </button>
+        <button type="button" aria-current={inSettings ? 'page' : undefined} onClick={() => onPage('/settings')}>
+          Settings
+        </button>
+      </nav>
+      {inSettings ? (
+        <SettingsPage page={page} onNavigate={onPage} />
+      ) : (
+        <>
+          <p>Core {check.version} connected</p>
+          <DataPage />
+        </>
+      )}
+    </>
+  )
+}
+
+export default function App() {
+  // Held above the core gate, so a page asked for while the core is not ready is not lost.
+  const [page, setPage] = useState('/')
+
+  useEffect(() => {
+    const subscription = onNavigate(setPage)
+    return () => {
+      // A failure to listen means there is no shell, which CoreGate reports.
+      subscription.then(
+        (unlisten) => unlisten(),
+        () => {},
+      )
     }
   }, [])
 
   return (
     <main>
       <h1>Meet Scribe</h1>
-      {status.kind === 'connecting' && <p>Connecting to core…</p>}
-      {status.kind === 'ok' && (
-        <CoreContext value={status.client}>
-          {status.dataUsable && <p>Core {status.version} connected</p>}
-          <DataPage />
-        </CoreContext>
-      )}
-      {status.kind === 'error' && <p role="alert">Core unavailable: {status.message}</p>}
+      <CoreGate>
+        <Pages page={page} onPage={setPage} />
+      </CoreGate>
     </main>
   )
 }
