@@ -1,12 +1,15 @@
 import errno
 import logging
+import os
 import re
+import time
 from collections.abc import Iterator
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import pytest
 
+from scribe.logs import setup
 from scribe.logs.setup import setup_logging
 
 
@@ -85,3 +88,58 @@ def test_without_a_data_folder_no_file_is_written() -> None:
     assert logging.getLogger().handlers == before
     h.reopen()
     h.close()
+
+
+DAY = 86400
+
+
+def _old_log(path: Path) -> Path:
+    path.write_text("old\n", "utf-8")
+    then = time.time() - 15 * DAY
+    os.utime(path, (then, then))
+    return path
+
+
+def _log_at(when: float, message: str) -> None:
+    record = logging.makeLogRecord({"msg": message, "levelno": logging.INFO})
+    record.created = when
+    logging.getLogger().handle(record)
+
+
+def test_old_logs_are_pruned_at_startup(tmp_path: Path) -> None:
+    old = _old_log(tmp_path / "shell_old.log")
+    h = setup_logging(tmp_path)
+    assert not old.exists()
+    h.close()
+
+
+def test_logs_are_pruned_after_a_rollover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(setup, "MAX_BYTES", 100)
+    h = setup_logging(tmp_path)
+    old = _old_log(tmp_path / "shell_old.log")
+    log = logging.getLogger("scribe.t")
+    log.info("a" * 60)
+    assert old.exists()
+    log.info("b" * 60)
+    assert (tmp_path / "core.log.1").exists() and not old.exists()
+    h.close()
+
+
+def test_a_long_session_prunes_daily(tmp_path: Path) -> None:
+    h = setup_logging(tmp_path)
+    old = _old_log(tmp_path / "shell_old.log")
+    start = time.time()
+    _log_at(start + DAY - 60, "same day")
+    assert old.exists()
+    _log_at(start + DAY + 60, "next day")
+    assert not old.exists()
+    h.close()
+
+
+def test_an_expired_open_core_log_is_replaced(tmp_path: Path) -> None:
+    h = setup_logging(tmp_path)
+    _log_at(time.time(), "stale")
+    _log_at(time.time() + 15 * DAY, "fresh")
+    h.close()
+    text = (tmp_path / "core.log").read_text("utf-8")
+    assert "fresh" in text and "stale" not in text
