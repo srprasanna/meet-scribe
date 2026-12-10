@@ -57,32 +57,37 @@ context: |
 rules:
   proposal:
     - State what is out of scope.
-    - If the change records audio, stores meeting content, or sends anything to a third party,
-      say what leaves the machine, to whom, and how the user controls it.
+    - If the change records audio, stores meeting content, or sends anything to
+      a third party, say what leaves the machine, to whom, and how the user
+      controls it.
   specs:
-    - Requirements describe behaviour the user or another component can observe, not internal
-      implementation.
-    - Where behaviour differs by OS, give a separate scenario for Windows and for Linux.
+    - Requirements describe behaviour the user or another component can observe,
+      not internal implementation.
+    - Where behaviour differs by OS, give a separate scenario for Windows and
+      for Linux.
     - Name vendors only as examples of a provider kind.
-    - Include at least one failure scenario per requirement that depends on the network, a
-      device, a provider or an OS permission.
+    - Include at least one failure scenario per requirement that depends on the
+      network, a device, a provider or an OS permission.
   design:
-    - For each piece of behaviour, state which layer owns it (Rust shell, UI, or Python core)
-      and justify anything placed in the Rust shell.
-    - Name the third-party libraries chosen and the main alternative rejected, with the reason.
+    - For each piece of behaviour, state which layer owns it (Rust shell, UI, or
+      Python core) and justify anything placed in the Rust shell.
+    - Name the third-party libraries chosen and the main alternative rejected,
+      with the reason.
     - List risks and how each is mitigated or accepted.
   tasks:
     - Each task names the requirement(s) it satisfies.
     - Each task is completable in under half a day.
-    - Tests for OS, device, network or vendor behaviour use fakes; tests that need real hardware
-      or live services are separate tasks marked as such.
+    - Tests for OS, device, network or vendor behaviour use fakes; tests that
+      need real hardware or live services are separate tasks marked as such.
 
 operations:
   apply:
     guidance:
-      - Implement through superpowers:writing-plans and subagent-driven development as described
-        in CLAUDE.md; do not start coding straight from tasks.md.
+      - Implement through superpowers:writing-plans and subagent-driven
+        development as described in CLAUDE.md; do not start coding straight from
+        tasks.md.
   archive:
     guidance:
-      - Archive only after every task is checked, openspec validate --strict passes, and
-        verification evidence is linked in the PR.
+      - Archive only after every task is checked, openspec validate --strict
+        passes, and verification evidence is linked in the PR.
+skillsScope: project

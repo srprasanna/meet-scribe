@@ -7,23 +7,23 @@ Every later change (calendars, capture, transcription, insights) needs the same 
 ## What Changes
 
 - **App shell:** tray icon with a menu (open, settings, quit; later changes add items), main window, a single running instance, optional start at login (off by default), and a visible status for the core, including automatic restart and a clear failed state.
-- **Local data:** the app's data (settings, setup progress, provider configuration, and later meetings) lives in one local database in the user's data folder, separate from secrets. Upgrades migrate it automatically; the app refuses to open data written by a newer version instead of damaging it; a corrupt database is reported, not silently replaced with an empty one. The user can back up their data and delete all of it.
+- **Local data:** the app's data (settings, setup progress, provider configuration, and later meetings) lives in one local database in the user's data folder, separate from secrets. Upgrades migrate it automatically; the app refuses to open data written by a newer version instead of damaging it; a corrupt database is reported, not silently replaced with an empty one. Recordings and other large files are kept as files beside the database, which stores only their details and location. The user can back up their data, restore a backup, and delete all of it; each covers the database and these files.
 - **Credential vault:** API keys and OAuth tokens are stored only in the OS credential store (Windows Credential Manager; Secret Service on Linux). If no credential store is available the app refuses to store secrets and says what is missing. Stored secrets are shown masked and can be replaced or removed.
 - **Provider registry:** provider kinds (transcription, LLM) whose vendors declare their capabilities and the credentials they need. The user adds a key, tests the connection and removes it. This change ships no real vendor; the first real vendors arrive with the transcription and insights changes.
 - **Onboarding:** a first-run setup flow that later changes add steps to; the user can skip it and resume where they left off.
-- **Diagnostics:** local log files with redaction. Secrets, tokens, transcript text and meeting file paths never appear at INFO level or above. The user can open the log folder and export a redacted diagnostics bundle.
-- **App updates:** the app checks for new versions periodically and on demand, shows what changed, and installs only when the user agrees. It never installs or restarts while a recording is in progress.
+- **Diagnostics:** local log files with redaction. Secrets, tokens, transcript text and meeting file paths never appear at INFO level or above. The user can open the log folder and export a redacted diagnostics bundle. The app collects no telemetry or usage analytics.
+- **App updates:** the app checks for new versions periodically and on demand, shows what changed, and installs only when the user agrees. It never installs or restarts while a recording is in progress. Windows installers and the Linux AppImage update themselves; `.deb` installs are told a new version exists and how to get it.
 
 ## Capabilities
 
 ### New Capabilities
 - `app-shell`: tray presence and menu, main window, single instance, start at login, and the visible lifecycle and status of the core.
-- `local-data`: where the app's data lives, upgrades and downgrades between app versions, corruption handling, backup, and deleting all app data.
+- `local-data`: where the app's data lives, upgrades and downgrades between app versions, corruption handling, backup and restore, and deleting all app data.
 - `credential-vault`: storing, masking, replacing and removing the user's API keys and OAuth tokens in the OS credential store, and refusing insecure fallbacks.
 - `provider-registry`: provider kinds, how a vendor declares capabilities and required credentials, adding and removing a vendor's credentials, and testing a connection.
 - `onboarding`: the first-run setup flow, how later changes contribute steps, and skip/resume behaviour.
-- `diagnostics`: what is logged, what is never logged, log retention, and the user-initiated diagnostics export.
-- `app-updates`: when the app checks for updates, how the user is told, consent to install, and when installing is blocked.
+- `diagnostics`: what is logged, what is never logged, log retention, the user-initiated diagnostics export, and no telemetry or usage analytics.
+- `app-updates`: when the app checks for updates, how the user is told, consent to install, when installing is blocked, and which install types update themselves (Windows installers, Linux AppImage) versus only being told how to get the new version (`.deb`).
 
 ### Modified Capabilities
 - None (no existing specs).
@@ -50,6 +50,6 @@ Diagnostics bundles are written locally; sharing one is the user's decision.
 
 - **Python core:** local SQLite database with versioned migrations, credential vault, provider registry, onboarding state and logging configuration; new HTTP endpoints for them in `scribe.server`, with regenerated UI types.
 - **UI:** settings pages (providers, updates, diagnostics), the onboarding flow, and core status display.
-- **Rust shell:** tray icon and menu wiring driven by the core, autostart registration, and update installation through the existing updater plugin.
-- **Dependencies:** `keyring` (Python); `tauri-plugin-autostart` (Rust).
+- **Rust shell:** stays limited to what Tauri does natively: tray icon and menu wiring, autostart registration, and update installation through the existing updater plugin. The core decides the tray menu's contents.
+- **Dependencies:** `keyring` (Python); `tauri-plugin-autostart` and `tauri-plugin-dialog` (Rust).
 - **New runtime requirement on Linux:** a Secret Service provider (GNOME Keyring or KWallet).
