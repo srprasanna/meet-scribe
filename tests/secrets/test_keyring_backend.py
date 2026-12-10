@@ -43,6 +43,52 @@ class Stub:
         del self.items[(service, username)]
 
 
+class WinError(Exception):
+    def __init__(self, winerror: int, funcname: str) -> None:
+        super().__init__(winerror, funcname)
+        self.winerror = winerror
+        self.funcname = funcname
+
+
+class FakeWin32Cred:
+    """The Win32 calls underneath keyring's Windows backend, held in memory."""
+
+    CRED_TYPE_GENERIC = 1
+    CRED_PERSIST_ENTERPRISE = 3
+
+    def __init__(self) -> None:
+        self.entries: dict[str, dict[str, object]] = {}
+        self.read_error: int | None = None
+        self.write_error: int | None = None
+
+    def CredRead(self, Type: int, TargetName: str) -> dict[str, object]:
+        if self.read_error:
+            raise WinError(self.read_error, "CredRead")
+        if TargetName not in self.entries:
+            raise WinError(1168, "CredRead")
+        return self.entries[TargetName]
+
+    def CredWrite(self, credential: dict[str, str], flags: int) -> None:
+        if self.write_error:
+            raise WinError(self.write_error, "CredWrite")
+        blob = credential["CredentialBlob"].encode("utf-16-le")
+        self.entries[credential["TargetName"]] = {**credential, "CredentialBlob": blob}
+
+    def CredDelete(self, Type: int, TargetName: str) -> None:
+        if self.entries.pop(TargetName, None) is None:
+            raise WinError(1168, "CredDelete")
+
+
+@pytest.fixture(autouse=True)
+def win32cred(monkeypatch: pytest.MonkeyPatch) -> FakeWin32Cred:
+    """Replaced for every test, so none can reach the real Credential Manager."""
+    fake = FakeWin32Cred()
+    monkeypatch.setattr(Windows, "win32cred", fake, raising=False)
+    monkeypatch.setattr(Windows, "pywintypes", SimpleNamespace(error=WinError), raising=False)
+    monkeypatch.setattr(Windows, "missing_deps", False)
+    return fake
+
+
 def no_store():
     raise RuntimeError("no D-Bus service")
 
@@ -122,6 +168,25 @@ def test_secret_service_lock_errors_are_locked(name: str):
 
 
 @pytest.mark.parametrize(
+    ("cause", "expected"),
+    [
+        ("PromptDismissedException", StoreLocked),
+        ("LockedException", StoreLocked),
+        ("SecretServiceNotAvailableException", StoreAccessFailed),
+    ],
+)
+def test_init_error_is_judged_by_its_cause(cause: str, expected: type[Exception]):
+    # keyring wraps what fails while opening the collection, e.g. a dismissed
+    # "create default keyring" prompt, in InitError.
+    error = keyring.errors.InitError("Failed to create the collection")
+    error.__cause__ = type(cause, (Exception,), {})(SECRET)
+    stub = Stub(set_raises=error)
+    with pytest.raises(expected) as e:
+        KeyringBackend("linux", lambda: stub).set("n", SECRET)
+    assert e.value.__cause__ is None and e.value.__context__ is None
+
+
+@pytest.mark.parametrize(
     ("operation", "message"),
     [
         ("get", "could not be read"),
@@ -197,6 +262,42 @@ def test_default_windows_store_needs_its_library(monkeypatch: pytest.MonkeyPatch
     assert "unavailable" in (KeyringBackend("win32").problem() or "")
     monkeypatch.setattr(Windows, "missing_deps", False)
     assert KeyringBackend("win32").problem() is None
+
+
+def test_unusable_credential_manager_is_a_problem(win32cred: FakeWin32Cred):
+    win32cred.read_error = win32cred.write_error = 1312  # ERROR_NO_SUCH_LOGON_SESSION
+    backend = KeyringBackend("win32")
+    assert backend.problem() == "Windows Credential Manager is unavailable."
+    win32cred.read_error = win32cred.write_error = None
+    assert backend.problem() is None
+    assert win32cred.entries == {}
+
+
+def test_replacing_on_windows_leaves_no_copy_of_the_old_secret(win32cred: FakeWin32Cred):
+    backend = KeyringBackend("win32")
+    backend.set("openai", "old-secret")
+    backend.set("openai", "new-secret")
+    assert list(win32cred.entries) == ["MeetScribe/openai"]
+    assert backend.get("openai") == "new-secret"
+    del win32cred.entries["MeetScribe/openai"]  # removed with the OS's own tools
+    assert backend.get("openai") is None
+
+
+def test_failed_replacement_on_windows_keeps_the_old_secret(win32cred: FakeWin32Cred):
+    backend = KeyringBackend("win32")
+    backend.set("openai", "old-secret")
+    win32cred.write_error = 1312
+    with pytest.raises(StoreAccessFailed):
+        backend.set("openai", "new-secret")
+    assert backend.get("openai") == "old-secret"
+
+
+def test_delete_on_windows(win32cred: FakeWin32Cred):
+    backend = KeyringBackend("win32")
+    backend.set("openai", "old-secret")
+    backend.delete("openai")
+    backend.delete("openai")
+    assert win32cred.entries == {}
 
 
 # The fake used by later tasks.
