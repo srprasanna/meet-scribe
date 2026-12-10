@@ -7,8 +7,10 @@ copied. The zip is built under another name and renamed only when complete.
 import json
 import logging
 import os
+import sqlite3
 import uuid
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -28,6 +30,11 @@ FORMAT = 1
 _INSIDE = "A backup cannot be saved inside the app's data folder. Choose another place."
 _MISSING = "The backup was not made, because some files are missing or cannot be read."
 _NO_DATA = "The backup was not made, because the app's data cannot be used."
+_DAMAGED = "The backup was not made, because the app's data is damaged."
+_NOT_COPIED = (
+    "The backup was not made, because the app's data could not be copied. Check that there is "
+    "enough free space on the disk that holds the app's data folder, then try again."
+)
 _NOT_SAVED = (
     "The backup could not be saved. Check that there is enough free space and that the place you "
     "chose can be written to, then try again."
@@ -44,9 +51,13 @@ class BackupResult:
 
 
 class _Unreadable(Exception):
-    def __init__(self, name: str) -> None:
+    def __init__(self, names: list[str]) -> None:
         super().__init__()
-        self.name = name
+        self.names = names
+
+
+class _Refused(Exception):
+    """The database cannot go into a backup. The message is safe to show."""
 
 
 def create_backup(db: Database, files: FileStore, root: Path, destination: Path) -> BackupResult:
@@ -70,8 +81,12 @@ def create_backup(db: Database, files: FileStore, root: Path, destination: Path)
                 db, files.files_dir, version, [f.path for f in listed], folder / destination.name
             )
     except _Unreadable as error:
-        log.warning("The backup failed: a file could not be read")
-        return BackupResult(False, _MISSING, [error.name])
+        log.warning("The backup failed: %d files could not be read", len(error.names))
+        return BackupResult(False, _MISSING, error.names)
+    except _Refused as error:
+        log.warning("The backup failed: the database could not be copied soundly")
+        log.debug("Why the database could not be copied", exc_info=True)
+        return BackupResult(False, str(error))
     except DataUnavailable:
         log.warning("The backup failed: the data cannot be used")
         return BackupResult(False, _NO_DATA)
@@ -97,15 +112,14 @@ def _write(
     }
     partial: Path | None = None
     try:
-        db.snapshot(snapshot)
+        _snapshot(db, snapshot)
         partial, out = _create_partial(destination)
         with out:
             # Files are stored as they are: audio hardly compresses.
             with ZipFile(out, "w", strict_timestamps=False) as archive:
                 archive.writestr("manifest.json", json.dumps(manifest), ZIP_DEFLATED)
                 archive.write(snapshot, "db/scribe.db", ZIP_DEFLATED)
-                for name in names:
-                    _add(archive, files_dir / name, name)
+                _add_files(archive, files_dir, names)
             out.flush()
             os.fsync(out.fileno())  # or a power cut could leave an incomplete backup in place
         os.replace(partial, destination)
@@ -120,14 +134,37 @@ def _write(
         log.debug("Could not sync the folder of the backup: %s", error.strerror)
 
 
-def _add(archive: ZipFile, source: Path, name: str) -> None:
+def _snapshot(db: Database, dest: Path) -> None:
+    """Copies the database to `dest` and checks the copy: restore would refuse a damaged one,
+    which must not take the place of an earlier backup.
+    """
     try:
-        archive.write(source, f"files/{name}")
-    except OSError:
-        # The error does not say which side failed.
-        if _can_read(source):
-            raise
-        raise _Unreadable(name) from None
+        db.snapshot(dest)
+    except (OSError, sqlite3.Error) as error:
+        raise _Refused(_NOT_COPIED) from error
+    try:
+        with closing(sqlite3.connect(dest)) as conn:
+            sound = conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+    except sqlite3.DatabaseError as error:
+        raise _Refused(_DAMAGED) from error
+    if not sound:
+        raise _Refused(_DAMAGED)
+
+
+def _add_files(archive: ZipFile, files_dir: Path, names: Sequence[str]) -> None:
+    for position, name in enumerate(names):
+        source = files_dir / name
+        try:
+            # `write` would store a folder as an empty entry.
+            if source.is_file():
+                archive.write(source, f"files/{name}")
+                continue
+        except OSError:
+            # The error does not say which side failed.
+            if _can_read(source):
+                raise
+        later = (other for other in names[position + 1 :] if not _can_read(files_dir / other))
+        raise _Unreadable([name, *later])
 
 
 def _can_read(path: Path) -> bool:

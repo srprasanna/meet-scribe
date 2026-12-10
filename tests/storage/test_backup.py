@@ -320,3 +320,77 @@ def test_logs_say_nothing_about_files_or_places(
     assert caplog.records
     for word in ("board-meeting", "private-name", str(env.root)):
         assert word not in caplog.text
+
+
+def damage_settings_page(env: Env) -> None:
+    """Overwrites a page that a backup does not otherwise read, with the database open."""
+    env.db.set("theme", "dark")
+    with env.db.transaction() as conn:
+        (page,) = conn.execute(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'settings'"
+        ).fetchone()
+        (size,) = conn.execute("PRAGMA page_size").fetchone()
+    assert env.db.path
+    with env.db.path.open("r+b") as file:
+        file.seek((page - 1) * size)
+        file.write(b"\xa5" * size)
+    env.db.close_connection_cache()
+
+
+def test_damaged_database_is_not_backed_up(env: Env) -> None:
+    env.add_file("a.flac", b"abc")
+    (env.out / "b.zip").write_bytes(b"the old backup")
+    damage_settings_page(env)
+    r = env.backup(env.out / "b.zip")
+    assert (r.ok, r.missing) == (False, [])
+    assert r.error and "damaged" in r.error
+    assert (env.out / "b.zip").read_bytes() == b"the old backup"
+    assert names_in(env.out) == ["b.zip"]
+    assert names_in(env.root / "db") == ["scribe.db"]
+
+
+@pytest.mark.parametrize(
+    "error", [sqlite3.OperationalError("database or disk is full"), full_disk()]
+)
+def test_failure_to_copy_the_database_points_at_the_data_folder(
+    env: Env, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def snapshot(self: Database, dest: Path) -> None:
+        raise error
+
+    monkeypatch.setattr(Database, "snapshot", snapshot)
+    r = env.backup(env.out / "b.zip")
+    assert not r.ok and r.error and "data folder" in r.error
+    assert "chose" not in r.error and "disk is full" not in r.error
+    assert names_in(env.out) == []
+
+
+@pytest.mark.parametrize("folder_instead", [False, True])
+def test_all_files_lost_during_the_backup_are_named(
+    env: Env, monkeypatch: pytest.MonkeyPatch, folder_instead: bool
+) -> None:
+    for name in ("a.flac", "b.flac", "c.flac"):
+        env.add_file(name, b"abc")
+    write = ZipFile.write
+
+    def write_then_lose(self: ZipFile, filename: Path, *args: object, **kwargs: object) -> None:
+        write(self, filename, *args, **kwargs)  # type: ignore[arg-type]
+        if filename.suffix == ".tmp":  # the database, which goes in before the files
+            for name in ("a.flac", "c.flac"):
+                (env.root / "files" / name).unlink()
+                if folder_instead:
+                    (env.root / "files" / name).mkdir()
+
+    monkeypatch.setattr(ZipFile, "write", write_then_lose)
+    r = env.backup(env.out / "b.zip")
+    assert (r.ok, r.missing) == (False, ["a.flac", "c.flac"])
+    assert names_in(env.out) == []
+
+
+def test_non_ascii_file_name(env: Env) -> None:
+    name = "réunion-会議.flac"
+    env.add_file(name, b"abc")
+    assert env.backup(env.out / "sauvegarde-é.zip").ok
+    with ZipFile(env.out / "sauvegarde-é.zip") as archive:
+        assert archive.read(f"files/{name}") == b"abc"
+        assert json.loads(archive.read("manifest.json"))["files"] == [name]
