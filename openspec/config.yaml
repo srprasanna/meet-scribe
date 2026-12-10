@@ -1,32 +1,88 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+# Fed into every proposal, spec, design and task list OpenSpec helps write.
+# Only constraints an agent can't infer from the code. Engineering rules for writing code live
+# in CLAUDE.md; this file is about what the product must and must not do.
+#
+# DECIDE before your first proposal. These lines in `context` came from planning
+# suggestions, not decisions you've stated. Keep, reword or delete each one:
+#   - "Microphone and meeting audio are recorded as separate tracks."
+#   - "A local-only mode exists in which no meeting content leaves the machine."
+#   - "The user is reminded to tell participants they are being recorded."
+#   - "No voiceprints or other biometric identifiers of participants are stored."
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+context: |
+  Meet Scribe is a single-user desktop app that reminds the user about upcoming meetings, records
+  them on the user's own computer, transcribes them, and produces meeting insights with LLMs.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+  Platforms: Windows 10 (2004+) and Windows 11; Linux desktops running PipeWire. No macOS in v1.
+  Every requirement that touches the OS states its Windows and Linux behaviour separately.
+
+  Architecture (fixed; see CLAUDE.md): Tauri 2 shell in Rust, React UI, Python core as a sidecar.
+  The Rust shell only does what Tauri does natively: window, tray icon, single instance,
+  autostart registration, starting and supervising the core. All product behaviour lives in the
+  Python core. The UI talks only to the core.
+
+  Calendars: Microsoft 365 and Google, read-only. A user may connect several accounts at once.
+  Reminders are native desktop notifications shortly before each meeting.
+
+  Recording: from the local machine only in v1: the user's microphone and the meeting's audio
+  output, with several possible input and output devices. Devices are detected automatically
+  where the OS allows, confirmed during onboarding, and can always be overridden by the user.
+  Meeting apps do not expose their selected devices to other programs; detection works from
+  what the OS reports about each app's active audio.
+  Microphone and meeting audio are recorded as separate tracks.
+
+  Bring your own keys: the user supplies their own API keys for transcription/diarization
+  providers (AssemblyAI first, others later) and for multiple LLM vendors. No backend, no
+  shared keys, no Meet Scribe account. Vendors are examples of a provider kind, never hard-wired.
+  Insights use multiple LLMs in defined stages, each stage with its own model choice.
+
+  Privacy and consent (hard constraints):
+  - Secrets (API keys, OAuth tokens) live only in the OS credential store.
+  - Recording never starts without a visible indicator and either an explicit user action or a
+    rule the user created.
+  - Meeting audio, transcripts and insights stay on the user's machine except when sent to a
+    provider the user chose for that meeting.
+  - A local-only mode exists in which no meeting content leaves the machine.
+  - The user is reminded to tell participants they are being recorded.
+  - No voiceprints or other biometric identifiers of participants are stored.
+
+  Distribution: installers for Windows (NSIS/MSI) and Linux (AppImage, deb) with in-app updates.
+  Unsigned on Windows for now. Source-available under PolyForm Shield 1.0.0.
+
+  Not in v1: joining meetings as a bot participant (deferred change add-meeting-bot-adapter),
+  continuous video recording, live captions during the meeting, multi-user or server use, macOS.
+
+rules:
+  proposal:
+    - State what is out of scope.
+    - If the change records audio, stores meeting content, or sends anything to a third party,
+      say what leaves the machine, to whom, and how the user controls it.
+  specs:
+    - Requirements describe behaviour the user or another component can observe, not internal
+      implementation.
+    - Where behaviour differs by OS, give a separate scenario for Windows and for Linux.
+    - Name vendors only as examples of a provider kind.
+    - Include at least one failure scenario per requirement that depends on the network, a
+      device, a provider or an OS permission.
+  design:
+    - For each piece of behaviour, state which layer owns it (Rust shell, UI, or Python core)
+      and justify anything placed in the Rust shell.
+    - Name the third-party libraries chosen and the main alternative rejected, with the reason.
+    - List risks and how each is mitigated or accepted.
+  tasks:
+    - Each task names the requirement(s) it satisfies.
+    - Each task is completable in under half a day.
+    - Tests for OS, device, network or vendor behaviour use fakes; tests that need real hardware
+      or live services are separate tasks marked as such.
+
+operations:
+  apply:
+    guidance:
+      - Implement through superpowers:writing-plans and subagent-driven development as described
+        in CLAUDE.md; do not start coding straight from tasks.md.
+  archive:
+    guidance:
+      - Archive only after every task is checked, openspec validate --strict passes, and
+        verification evidence is linked in the PR.
