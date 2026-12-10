@@ -1,6 +1,7 @@
 //! Thin desktop shell: window, tray, single instance, and supervision of the Python core sidecar.
 //! No business logic lives here — it belongs in the Python core (src/scribe).
 
+mod autostart;
 mod core_process;
 mod process_tree;
 mod restart;
@@ -53,13 +54,15 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(autostart::plugin())
         .manage(core_process::CoreState::default())
         .invoke_handler(tauri::generate_handler![
             core_process::core_endpoint,
             core_process::core_status,
             core_process::retry_core,
             core_process::stop_core,
-            window::quit_app
+            window::quit_app,
+            autostart::autostart_blocked
         ])
         .on_window_event(window::on_event)
         .setup(|app| {
@@ -71,6 +74,7 @@ pub fn run() {
             if !window::start_hidden(&args) {
                 window::show_main(app.handle());
             }
+            autostart::refresh_entry(app.handle());
             tray::create(app.handle());
             core_process::start(app.handle().clone());
             Ok(())

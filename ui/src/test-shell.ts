@@ -16,6 +16,7 @@ export function fakeShell(initial: shell.CoreStatus = { state: 'ready' }) {
   vi.mocked(shell.getCoreStatus).mockResolvedValue(initial)
   vi.mocked(shell.retryCore).mockResolvedValue()
   vi.mocked(shell.quitApp).mockResolvedValue()
+  vi.mocked(shell.autostart.isEnabled).mockResolvedValue(false)
   return {
     statusListeners,
     navigateListeners,

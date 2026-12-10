@@ -1,3 +1,4 @@
+import StartAtLogin from '../StartAtLogin'
 import DataPage from './DataPage'
 
 const sections = [
@@ -24,7 +25,7 @@ export default function SettingsPage({ page, onNavigate }: { page: string; onNav
           </button>
         ))}
       </nav>
-      {section && <h3>{section.name}</h3>}
+      {section ? <h3>{section.name}</h3> : <StartAtLogin />}
       {page === '/settings/data' && <DataPage heading="h4" />}
     </>
   )

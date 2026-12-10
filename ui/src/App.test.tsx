@@ -91,6 +91,7 @@ test('shows Settings, with Quit, when the shell asks for it', async () => {
   await connected()
   await act(async () => shell.navigate('/settings'))
   expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+  expect(await screen.findByRole('checkbox', { name: /when you sign in/ })).not.toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
   expect(quitApp).toHaveBeenCalledTimes(1)
 })
