@@ -54,11 +54,15 @@ def serve() -> int:
     try:
         if services.data_problem:
             log.warning("%s", services.data_problem)
+        elif services.db.problem:
+            # Opened before logging was set up, so it is reported here.
+            log.warning("%s", services.db.problem)
         return _run(services)
     except Exception:
         log.critical("The core stopped unexpectedly", exc_info=True)
         raise
     finally:
+        services.db.close()
         logs.close()
 
 

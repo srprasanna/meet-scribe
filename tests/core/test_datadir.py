@@ -4,6 +4,8 @@ import pytest
 
 from scribe.core.datadir import DataPaths
 from scribe.server.services import build_services
+from scribe.storage.database import DataState
+from tests.fakes.credentials import FakeBackend
 
 
 def test_paths_are_laid_out_under_the_root(tmp_path: Path) -> None:
@@ -86,3 +88,37 @@ def test_logs_folder_is_made_even_when_another_folder_is_unusable(
     paths = DataPaths(tmp_path)
     assert paths.prepare() is not None
     assert paths.logs.is_dir()
+
+
+def test_build_services_opens_the_database(tmp_path: Path) -> None:
+    services = build_services({"SCRIBE_DATA_DIR": str(tmp_path)})
+    assert services.db.state is DataState.OK
+    assert (tmp_path / "db" / "scribe.db").is_file()
+    services.db.close()
+
+
+def test_build_services_without_a_usable_folder_has_no_database(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    for env in ({}, {"SCRIBE_DATA_DIR": str(blocker / "data")}):
+        services = build_services(env)
+        assert services.db.state is DataState.UNWRITABLE
+        assert services.db.problem == services.data_problem
+
+
+def test_build_services_survives_a_bad_database(tmp_path: Path) -> None:
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "scribe.db").write_bytes(b"garbage" * 100)
+    services = build_services({"SCRIBE_DATA_DIR": str(tmp_path)})
+    assert services.data_problem is None
+    assert services.db.state is DataState.DAMAGED
+
+
+def test_build_services_keeps_a_backend_that_is_falsy() -> None:
+    class EmptyBackend(FakeBackend):
+        def __len__(self) -> int:
+            return len(self.items)
+
+    backend = EmptyBackend()
+    build_services({}, backend=backend).vault.save("name", "secret-value")
+    assert backend.items

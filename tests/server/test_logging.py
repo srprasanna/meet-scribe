@@ -65,3 +65,12 @@ def test_data_folder_problem_is_logged(tmp_path: Path, monkeypatch: pytest.Monke
     assert run.serve() == 0
     text = (tmp_path / "logs" / "core.log").read_text("utf-8")
     assert "WARNING scribe.server.run Cannot use the data folder" in text
+
+
+def test_database_problem_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "db").mkdir()
+    (tmp_path / "db" / "scribe.db").write_bytes(b"garbage" * 100)
+    monkeypatch.setattr(uvicorn.Server, "run", lambda *_args, **_kwargs: None)
+    assert run.serve() == 0
+    text = (tmp_path / "logs" / "core.log").read_text("utf-8")
+    assert "WARNING scribe.server.run The database" in text

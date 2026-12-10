@@ -4,7 +4,7 @@ Each adapter implements one of these; tests use fakes from tests/fakes.
 Add ports here as your OpenSpec changes introduce them.
 """
 
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class StoreError(Exception):
@@ -60,4 +60,22 @@ class Vault(Protocol):
 
     def masked(self, name: str) -> str | None:
         """The stored secret as it may be shown, or None if none is stored."""
+        ...
+
+
+class DataUnavailable(Exception):
+    """The app's data cannot be used. The message is safe to show."""
+
+
+class SettingsStore(Protocol):
+    """Settings by key, with JSON values. Operations raise `DataUnavailable`."""
+
+    def get(self, key: str) -> Any | None:
+        """The value, or None if none is stored."""
+        ...
+
+    def set(self, key: str, value: Any) -> None: ...
+
+    def delete(self, key: str) -> None:
+        """Remove a setting. An absent one is not an error."""
         ...
