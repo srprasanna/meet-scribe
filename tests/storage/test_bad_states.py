@@ -178,6 +178,38 @@ def test_a_first_run_beside_an_empty_files_folder(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    "stray",
+    [
+        ".probe-0f3a",
+        ".PROBE-0F3A",
+        "desktop.ini",
+        "Desktop.INI",
+        ".directory",
+        "thumbs.db",
+        ".ds_store",
+    ],
+)
+def test_stray_files_do_not_turn_a_first_run_into_damage(tmp_path: Path, stray: str) -> None:
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / stray).write_bytes(b"x")
+    assert opened(db_dir).state is DataState.OK
+
+
+@pytest.mark.parametrize("name", ["probe-1", "desktop.ini.flac", "recordings"])
+def test_anything_else_beside_stray_files_still_counts(tmp_path: Path, name: str) -> None:
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    (tmp_path / "files").mkdir()
+    for stray in (".probe-1", "desktop.ini", ".DS_Store"):
+        (tmp_path / "files" / stray).write_bytes(b"x")
+    (tmp_path / "files" / name).mkdir()
+    assert_refused(opened(db_dir), DataState.DAMAGED)
+    assert not (db_dir / "scribe.db").exists()
+
+
+@pytest.mark.parametrize(
     ("method", "target"),
     [
         ("lstat", "db/scribe.db-journal"),

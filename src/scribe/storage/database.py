@@ -17,6 +17,8 @@ from typing import Any
 from scribe.core.ports import DataUnavailable
 from scribe.storage.migrations import MIGRATIONS
 
+_FILE_MANAGER_FILES = frozenset({"desktop.ini", ".directory", "thumbs.db", ".ds_store"})
+
 
 class DataState(StrEnum):
     OK = "ok"
@@ -237,9 +239,17 @@ def _leftover(path: Path) -> Path | None:
         if entry.name.startswith(f"{path.stem}.pre-v") and entry.suffix == ".db":
             return entry
     files = path.parent.parent / "files"
-    if _present(files) and next(files.iterdir(), None):
+    if _present(files) and not all(_is_stray(entry.name) for entry in files.iterdir()):
         return files
     return None
+
+
+def _is_stray(name: str) -> bool:
+    """Whether a file in `files/` is no sign of lost data: our own write probe, which can be left
+    behind, or what a file manager adds.
+    """
+    name = name.lower()
+    return name.startswith(".probe-") or name in _FILE_MANAGER_FILES
 
 
 def _present(path: Path) -> bool:
