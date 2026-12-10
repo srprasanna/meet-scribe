@@ -238,3 +238,40 @@ def test_open_does_not_raise_for_a_file_that_is_no_database(tmp_path: Path) -> N
     db = opened(tmp_path)
     assert db.state is DataState.DAMAGED and db.problem
     assert (tmp_path / "scribe.db").read_bytes() == b"garbage" * 100
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "denied"), OSError(5, "I/O error")])
+def test_a_database_that_cannot_be_seen_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    db = opened(tmp_path)
+    db.set("k", 1)
+    db.close()
+    database = tmp_path / "scribe.db"
+    before = database.read_bytes()
+    lstat = Path.lstat
+
+    def failing_lstat(path: Path) -> os.stat_result:
+        if path == database:
+            raise error
+        return lstat(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", failing_lstat)
+        patch.setattr(Path, "exists", lambda *_args, **_kwargs: False)  # as it does on any OSError
+        unseen = opened(tmp_path)
+    assert unseen.state is DataState.UNWRITABLE and unseen.problem
+    assert database.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["scribe.db"]
+
+
+def test_a_dangling_link_is_reported_not_replaced(tmp_path: Path) -> None:
+    database = tmp_path / "scribe.db"
+    try:
+        database.symlink_to(tmp_path / "elsewhere.db")
+    except OSError as error:
+        pytest.skip(f"cannot create a symbolic link: {error}")
+    db = opened(tmp_path)
+    assert db.state is DataState.UNWRITABLE and db.problem
+    assert database.is_symlink()
+    assert [p.name for p in tmp_path.iterdir()] == ["scribe.db"]

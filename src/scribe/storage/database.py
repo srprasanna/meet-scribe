@@ -49,7 +49,7 @@ class Database:
             conn = None
             upgrading = False
             try:
-                if path.exists():
+                if _present(path):
                     # SQLite opens a read-only file and fails only at the first write. Checked
                     # before connecting: closing any handle drops SQLite's locks on Linux.
                     with path.open("r+b"):
@@ -72,6 +72,9 @@ class Database:
             self.state, self.problem = DataState.OK, None
 
     def close(self) -> None:
+        """Lets go of the file. `state` and `problem` still say what `open` found, so a closed
+        database can read OK; every operation raises `DataUnavailable` until it is opened again.
+        """
         with self._lock:
             if self._conn:
                 self._conn.close()
@@ -148,6 +151,19 @@ class Database:
             self.problem = f"The database {path} is damaged: {error}"
         else:
             self.mark_unwritable(f"Cannot use the database {path}: {error}")
+
+
+def _present(path: Path) -> bool:
+    """False only when there is certainly nothing at `path`; otherwise an error is raised.
+
+    Not `exists()`, which is also False when the file cannot be examined or is a dangling link:
+    a new database would then replace the user's data.
+    """
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _connect(path: Path) -> sqlite3.Connection:
