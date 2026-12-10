@@ -76,3 +76,13 @@ def test_known_install_types_are_kept(name: str) -> None:
 def test_unknown_install_type() -> None:
     assert build_services({"SCRIBE_INSTALL_TYPE": "rpm"}).install_type == "unknown"
     assert build_services({}).install_type == "unknown"
+
+
+@pytest.mark.parametrize("blocked", ["db", "files"])
+def test_logs_folder_is_made_even_when_another_folder_is_unusable(
+    tmp_path: Path, blocked: str
+) -> None:
+    (tmp_path / blocked).write_text("not a folder")
+    paths = DataPaths(tmp_path)
+    assert paths.prepare() is not None
+    assert paths.logs.is_dir()

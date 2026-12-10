@@ -28,6 +28,7 @@ import threading
 
 import uvicorn
 
+from scribe.logs.redact import REDACTOR
 from scribe.logs.setup import setup_logging
 from scribe.server.app import create_app
 from scribe.server.services import Services, build_services
@@ -47,8 +48,12 @@ def _watch_stdin(server: uvicorn.Server) -> None:
 
 def serve() -> int:
     services = build_services(os.environ)
+    if services.paths:
+        REDACTOR.set_private_root(services.paths.files)
     logs = setup_logging(services.paths.logs if services.paths else None)
     try:
+        if services.data_problem:
+            log.warning("%s", services.data_problem)
         return _run(services)
     except Exception:
         log.critical("The core stopped unexpectedly", exc_info=True)
@@ -60,6 +65,7 @@ def serve() -> int:
 def _run(services: Services) -> int:
     env_token = os.environ.get(TOKEN_ENV)
     token = env_token or secrets.token_urlsafe(32)
+    REDACTOR.add_secret(token)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))

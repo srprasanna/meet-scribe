@@ -11,7 +11,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 ## 2. Logging
 
 - [x] 2.1 Write core logs to `logs/` at INFO and above and point the shell's log plugin at the same folder; verify a test shows an unwritable log file does not stop the core. (diagnostics: Problems are logged locally)
-- [ ] 2.2 Add the redacting formatter (D15) covering registered secret values, the core token, key-like patterns and tracebacks; verify tests find no secret in output at any level and no meeting path or transcript text at INFO and above. (diagnostics: Secrets and meeting content stay out of logs; credential-vault: Stored secrets are only ever shown masked)
+- [x] 2.2 Add the redacting formatter (D15) covering registered secret values, the core token, key-like patterns and tracebacks; verify tests find no secret in output at any level and no meeting path or transcript text at INFO and above. (diagnostics: Secrets and meeting content stay out of logs; credential-vault: Stored secrets are only ever shown masked)
 - [ ] 2.3 Prune the log folder to 14 days and 50 MB at startup and on rotation, including shell files; verify with a fake clock and temporary files. (diagnostics: Logs are limited in age and size)
 
 ## 3. Credential vault

@@ -35,7 +35,8 @@ class DataPaths:
     def prepare(self) -> str | None:
         """Creates the folders and checks they can be used. Returns the problem, if any."""
         try:
-            for folder in (self.root, self.db_dir, self.files, self.logs):
+            # logs comes early, so that an unusable db or files folder still leaves a log.
+            for folder in (self.root, self.logs, self.db_dir, self.files):
                 folder.mkdir(parents=True, exist_ok=True)
                 next(folder.iterdir(), None)
                 # Not tempfile: on Windows it retries almost endlessly when access is denied.

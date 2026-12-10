@@ -8,6 +8,8 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from scribe.logs.redact import REDACTOR, RedactingFormatter, Redactor
+
 LOG_FILE = "core.log"
 MAX_BYTES = 5_000_000
 BACKUPS = 7
@@ -20,8 +22,9 @@ class _QuietFileHandler(RotatingFileHandler):
 
 
 class LoggingHandle:
-    def __init__(self, logs_dir: Path | None) -> None:
+    def __init__(self, logs_dir: Path | None, redactor: Redactor) -> None:
         self._logs_dir = logs_dir
+        self._redactor = redactor
         self._handler: logging.Handler | None = None
         self.reopen()
 
@@ -37,7 +40,7 @@ class LoggingHandle:
             encoding="utf-8",
             delay=True,
         )
-        handler.setFormatter(logging.Formatter(FORMAT))
+        handler.setFormatter(RedactingFormatter(FORMAT, self._redactor))
         logging.getLogger().addHandler(handler)
         self._handler = handler
 
@@ -52,8 +55,8 @@ class LoggingHandle:
             handler.close()
 
 
-def setup_logging(logs_dir: Path | None) -> LoggingHandle:
+def setup_logging(logs_dir: Path | None, redactor: Redactor = REDACTOR) -> LoggingHandle:
     """Logs INFO and above to `logs_dir`; with None (no data folder) there is no file."""
     logging.raiseExceptions = False
     logging.getLogger().setLevel(logging.INFO)
-    return LoggingHandle(logs_dir)
+    return LoggingHandle(logs_dir, redactor)

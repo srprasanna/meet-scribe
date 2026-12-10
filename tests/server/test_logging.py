@@ -40,3 +40,28 @@ def test_unexpected_failure_is_logged_and_raised(
         run.serve()
     text = (tmp_path / "logs" / "core.log").read_text("utf-8")
     assert "CRITICAL scribe.server.run" in text and "RuntimeError: kaboom" in text
+
+
+def test_the_token_and_meeting_paths_are_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_run(*_args: object, **_kwargs: object) -> None:
+        log = logging.getLogger("uvicorn.error")
+        log.error("rejected core-token-for-this-test")
+        log.error("lost %s", tmp_path / "files" / "standup.flac")
+
+    monkeypatch.setenv("SCRIBE_CORE_TOKEN", "core-token-for-this-test")
+    monkeypatch.setattr(run, "_watch_stdin", lambda _server: None)
+    monkeypatch.setattr(uvicorn.Server, "run", fake_run)
+    assert run.serve() == 0
+    text = (tmp_path / "logs" / "core.log").read_text("utf-8")
+    assert "ERROR uvicorn.error rejected" in text and "ERROR uvicorn.error lost" in text
+    assert "core-token-for-this-test" not in text and "standup" not in text
+
+
+def test_data_folder_problem_is_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "db").write_text("not a folder")
+    monkeypatch.setattr(uvicorn.Server, "run", lambda *_args, **_kwargs: None)
+    assert run.serve() == 0
+    text = (tmp_path / "logs" / "core.log").read_text("utf-8")
+    assert "WARNING scribe.server.run Cannot use the data folder" in text
