@@ -15,7 +15,7 @@ Tauri 2 shell (Rust) + React/TypeScript UI + Python core running as a sidecar pr
 - `src-tauri/` — Rust shell: window, tray, single instance, starting/supervising the core. **No business logic in Rust.**
 - `ui/` — React + Vite + TypeScript. Talks to the core over HTTP on 127.0.0.1 using the endpoint + token from the `core_endpoint` Tauri command. Never calls vendor APIs directly.
 - `src/scribe/` — Python core: all domain logic, OS integration, providers, storage. `scribe.server` is a thin HTTP layer over `scribe.core`.
-- Core protocol: the shell sets `SCRIBE_CORE_TOKEN`; the core binds 127.0.0.1:0, prints `READY {"port": N}` on stdout, requires `Authorization: Bearer <token>` on every request, and exits when stdin closes. Do not change this without changing both sides and their tests.
+- Core protocol: the shell sets `SCRIBE_CORE_TOKEN`, `SCRIBE_DATA_DIR` (per-user data folder) and `SCRIBE_INSTALL_TYPE` (`nsis`, `msi`, `appimage`, `deb` or `unknown`); the core binds 127.0.0.1:0, prints `READY {"port": N}` on stdout, then `TRAY {"items": [...]}` (the whole tray menu, again on every change; item: `id`, `label`, `action` of `open`/`navigate`/`quit`/`retry`, optional `page`; the shell ignores malformed lines), requires `Authorization: Bearer <token>` on every request, and exits when stdin closes. Do not change this without changing both sides and their tests.
 - API types: pydantic models in `scribe.server` are the source of truth. After changing them run `pnpm gen:api` and commit `ui/src/api/schema.d.ts`; CI fails if it is stale. Never hand-write request/response types in the UI.
 - Long-running or crash-prone work (audio capture, local models) runs in a supervised child process of the core, not in the HTTP process.
 

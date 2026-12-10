@@ -3,8 +3,15 @@
 Protocol with the Tauri shell:
 - Token: read from env SCRIBE_CORE_TOKEN (set by the shell). If absent (running by hand),
   a random token is generated and included in the READY line.
+- Data: env SCRIBE_DATA_DIR is the per-user data folder and SCRIBE_INSTALL_TYPE is one of
+  nsis, msi, appimage, deb or unknown (both set by the shell). Without a usable data folder
+  the core still serves.
 - Binds 127.0.0.1 on a free port, then prints ONE line to stdout:
   READY {"port": <int>[, "token": "<str>"]}
+- After READY, prints the whole tray menu on one line, and again whenever it changes:
+  TRAY {"items": [{"id": "<str>", "label": "<str>",
+                   "action": "open"|"navigate"|"quit"|"retry"[, "page": "<str>"]}]}
+  The shell ignores lines it cannot parse.
 - When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
   sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
   Deliberately not based on isatty(): Windows reports the NUL device as a TTY.
@@ -42,7 +49,8 @@ def serve() -> int:
     sock.listen(64)
     port = sock.getsockname()[1]
 
-    app = create_app(token, build_services(os.environ))
+    services = build_services(os.environ)
+    app = create_app(token, services)
     config = uvicorn.Config(app, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
 
@@ -50,6 +58,7 @@ def serve() -> int:
     if env_token is None:
         ready["token"] = token
     print("READY " + json.dumps(ready), flush=True)
+    services.tray.publish()
 
     if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()

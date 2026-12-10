@@ -28,6 +28,8 @@ def test_sidecar_prints_ready_serves_health_and_exits_on_stdin_close() -> None:
         with urllib.request.urlopen(req, timeout=10) as resp:
             assert json.load(resp)["status"] == "ok"
         proc.stdin.close()
+        # The second line. Read after closing stdin, so a missing one is EOF, not a hang.
+        assert proc.stdout.readline().startswith("TRAY ")
         assert proc.wait(timeout=10) == 0
     finally:
         if proc.poll() is None:
@@ -78,6 +80,32 @@ def test_sidecar_prepares_data_folder_and_serves_even_when_it_cannot(
         assert (root / "logs").is_dir() is writable
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+def test_publishing_to_a_departed_reader_still_exits_cleanly() -> None:
+    # Unsent bytes left in stdout's buffer would fail again at exit (code 120), which fails
+    # CI's `scribe-core | head -n 1` under pipefail.
+    child = (
+        "import sys\n"
+        "from scribe.server.services import build_services\n"
+        "services = build_services({})\n"
+        "print('READY', flush=True)\n"
+        "sys.stdin.readline()\n"
+        "services.tray.publish()\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert proc.stdout is not None and proc.stdin is not None
+        proc.stdout.readline()
+        proc.stdout.close()
+        proc.stdin.write("go\n")
+        proc.stdin.close()
+        assert proc.wait(timeout=15) == 0
     finally:
         if proc.poll() is None:
             proc.kill()

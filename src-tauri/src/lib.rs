@@ -2,6 +2,7 @@
 //! No business logic lives here — it belongs in the Python core (src/scribe).
 
 mod core_process;
+mod tray;
 
 use tauri::{Manager, RunEvent};
 

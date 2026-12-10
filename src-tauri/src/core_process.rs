@@ -16,6 +16,8 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tokio::sync::watch;
 
+use crate::tray::{self, TrayModel};
+
 const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
 const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
 const INSTALL_TYPE_ENV: &str = "SCRIBE_INSTALL_TYPE";
@@ -46,6 +48,8 @@ struct ReadyLine {
 pub struct CoreState {
     endpoint: watch::Sender<Option<CoreEndpoint>>,
     child: Mutex<Option<CommandChild>>,
+    /// The latest menu the core sent, for the tray to render (task 5.2).
+    tray: Mutex<Option<TrayModel>>,
 }
 
 impl Default for CoreState {
@@ -53,6 +57,7 @@ impl Default for CoreState {
         Self {
             endpoint: watch::channel(None).0,
             child: Mutex::new(None),
+            tray: Mutex::new(None),
         }
     }
 }
@@ -140,6 +145,10 @@ async fn run_once(app: &AppHandle) -> Result<(), String> {
                         );
                         log::info!("core ready");
                         emit_status(app, CoreStatus::Ready);
+                    } else if let Some(menu) = tray::parse_menu(&line)
+                        && let Ok(mut slot) = app.state::<CoreState>().tray.lock()
+                    {
+                        *slot = Some(menu);
                     }
                 }
             }
