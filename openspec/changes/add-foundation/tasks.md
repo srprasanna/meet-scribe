@@ -5,7 +5,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 ## 1. Dependencies and core protocol
 
 - [x] 1.1 Add `keyring` to the core, `tauri-plugin-autostart` and `tauri-plugin-dialog` to the shell and UI, enable the tray feature and grant the plugin permissions; verify `pnpm check` passes. (credential-vault: Secrets are kept only in the OS credential store; app-shell: Optional start at login; local-data: The user can back up their data)
-- [ ] 1.2 Pass `SCRIBE_DATA_DIR` and the install type from the shell to the core (D9, D17), with the core creating `db/`, `files/` and `logs/`; verify tests on both sides, including an unwritable folder reported as a state while the core still serves. (local-data: App data lives in one place in the user's data folder; app-updates: Debian package installs are guided, not updated)
+- [x] 1.2 Pass `SCRIBE_DATA_DIR` and the install type from the shell to the core (D9, D17), with the core creating `db/`, `files/` and `logs/`; verify tests on both sides, including an unwritable folder reported as a state while the core still serves. (local-data: App data lives in one place in the user's data folder; app-updates: Debian package installs are guided, not updated)
 - [ ] 1.3 Add `TRAY {json}` lines to the protocol (D7): core emitter and shell parser, ignoring malformed lines; verify tests on both sides and update the protocol text in `CLAUDE.md` and `scribe/server/run.py`, including 1.2's variables. (app-shell: Tray icon and menu)
 
 ## 2. Logging

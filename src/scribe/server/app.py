@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import scribe
+from scribe.server.services import Services
 
 # Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
 # plus the Vite dev server.
@@ -23,8 +24,14 @@ class Health(BaseModel):
     version: str
 
 
-def create_app(token: str, allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIGINS) -> FastAPI:
+def create_app(
+    token: str,
+    services: Services | None = None,
+    allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIGINS,
+) -> FastAPI:
+    """`services` is None only for OpenAPI generation; routes that need them answer 503."""
     app = FastAPI(title="Meet Scribe Core", version=scribe.__version__)
+    app.state.services = services
 
     @app.middleware("http")
     async def require_token(  # pyright: ignore[reportUnusedFunction]

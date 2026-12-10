@@ -20,6 +20,7 @@ import threading
 import uvicorn
 
 from scribe.server.app import create_app
+from scribe.server.services import build_services
 
 TOKEN_ENV = "SCRIBE_CORE_TOKEN"
 
@@ -41,7 +42,8 @@ def serve() -> int:
     sock.listen(64)
     port = sock.getsockname()[1]
 
-    config = uvicorn.Config(create_app(token), log_level="warning", access_log=False)
+    app = create_app(token, build_services(os.environ))
+    config = uvicorn.Config(app, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
 
     ready: dict[str, object] = {"port": port}

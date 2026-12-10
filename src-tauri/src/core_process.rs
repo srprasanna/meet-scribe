@@ -4,16 +4,21 @@
 //! Dev builds run `uv run python -m scribe` from the repo root; release builds run the
 //! bundled `scribe-core` sidecar (see scripts/build_sidecar.py and tauri.bundle.conf.json).
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::utils::config::BundleType;
+use tauri::utils::platform::bundle_type;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tokio::sync::watch;
 
 const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
+const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
+const INSTALL_TYPE_ENV: &str = "SCRIBE_INSTALL_TYPE";
 const MAX_RESTARTS: u32 = 5;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -102,7 +107,15 @@ pub fn stop(app: &AppHandle) {
 
 async fn run_once(app: &AppHandle) -> Result<(), String> {
     let token = new_token()?;
-    let command = core_command(app)?.env(TOKEN_ENV, &token);
+    // Empty means "no data folder": the core reports that instead of storing data elsewhere.
+    let data_dir = data_dir(app).unwrap_or_else(|e| {
+        log::warn!("{e}");
+        PathBuf::new()
+    });
+    let command = core_command(app)?
+        .env(TOKEN_ENV, &token)
+        .env(DATA_DIR_ENV, data_dir)
+        .env(INSTALL_TYPE_ENV, install_type_name(bundle_type()));
     let (mut events, child) = command.spawn().map_err(|e| format!("spawn failed: {e}"))?;
     if let Ok(mut slot) = app.state::<CoreState>().child.lock() {
         *slot = Some(child);
@@ -168,6 +181,30 @@ fn core_command(app: &AppHandle) -> Result<tauri_plugin_shell::process::Command,
         .map_err(|e| format!("sidecar not found: {e}"))
 }
 
+/// The app's data folder (design D9). Debug builds use a `dev` subfolder so development
+/// never touches installed data.
+pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("no local data folder: {e}"))?;
+    Ok(if cfg!(debug_assertions) {
+        dir.join("dev")
+    } else {
+        dir
+    })
+}
+
+fn install_type_name(bundle: Option<BundleType>) -> &'static str {
+    match bundle {
+        Some(BundleType::Nsis) => "nsis",
+        Some(BundleType::Msi) => "msi",
+        Some(BundleType::AppImage) => "appimage",
+        Some(BundleType::Deb) => "deb",
+        _ => "unknown",
+    }
+}
+
 fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -184,4 +221,19 @@ fn clear_endpoint(app: &AppHandle) {
 
 fn emit_status(app: &AppHandle, status: CoreStatus) {
     let _ = app.emit("core://status", status);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_type_name_covers_every_arm() {
+        assert_eq!(install_type_name(Some(BundleType::Nsis)), "nsis");
+        assert_eq!(install_type_name(Some(BundleType::Msi)), "msi");
+        assert_eq!(install_type_name(Some(BundleType::AppImage)), "appimage");
+        assert_eq!(install_type_name(Some(BundleType::Deb)), "deb");
+        assert_eq!(install_type_name(Some(BundleType::Rpm)), "unknown");
+        assert_eq!(install_type_name(None), "unknown");
+    }
 }
