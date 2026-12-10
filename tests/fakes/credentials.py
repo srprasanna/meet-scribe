@@ -28,9 +28,12 @@ class FakeBackend:
             if not self._writes_until_failure:
                 raise StoreAccessFailed("The stored credential could not be saved.")
         self._check()
-        if len(value) > self.limit:
+        if self.size(value) > self.limit:
             raise StoreAccessFailed("The stored credential could not be saved.")
         self.items[name] = value
+
+    def size(self, value: str) -> int:
+        return len(value)
 
     def delete(self, name: str) -> None:
         self._check()
@@ -41,3 +44,10 @@ class FakeBackend:
             raise StoreUnavailable(self.unavailable)
         if self.error is not None:
             raise self.error
+
+
+class FakeUtf16Backend(FakeBackend):
+    """Counts the limit in UTF-16 code units, as Credential Manager does."""
+
+    def size(self, value: str) -> int:
+        return len(value.encode("utf-16-le")) // 2
