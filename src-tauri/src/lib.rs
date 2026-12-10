@@ -3,8 +3,9 @@
 
 mod core_process;
 mod tray;
+mod window;
 
-use tauri::{AppHandle, Manager, RunEvent};
+use tauri::{AppHandle, RunEvent};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 /// Logs to stdout and to `shell.log` beside the core's log. A log file that cannot be used
@@ -39,11 +40,10 @@ fn init_logging(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
+        // First, so a second launch ends before it can start a core.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !window::start_hidden(&args) {
+                window::show_main(app);
             }
         }))
         .plugin(tauri_plugin_shell::init())
@@ -52,9 +52,20 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(core_process::CoreState::default())
-        .invoke_handler(tauri::generate_handler![core_process::core_endpoint])
+        .invoke_handler(tauri::generate_handler![
+            core_process::core_endpoint,
+            window::quit_app
+        ])
+        .on_window_event(window::on_event)
         .setup(|app| {
             init_logging(app.handle());
+            // The window is configured hidden so a start at login never flashes it.
+            let args: Vec<String> = std::env::args_os()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            if !window::start_hidden(&args) {
+                window::show_main(app.handle());
+            }
             core_process::start(app.handle().clone());
             Ok(())
         })

@@ -17,6 +17,7 @@
         "height": 760,
         "resizable": true,
         "fullscreen": false,
+        "visible": false,
         "label": "main"
       }
     ],
