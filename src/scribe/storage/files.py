@@ -4,12 +4,14 @@ database holds their details and location.
 Names and paths of files say what a meeting was, so they are kept out of errors and logs.
 """
 
+import errno
 import json
 import logging
 import ntpath
 import os
 import shutil
 import sqlite3
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -48,6 +50,9 @@ class FileStore:
     def __init__(self, db: Database, files_dir: Path) -> None:
         self._db = db
         self.files_dir = files_dir
+        # For creating, renaming and removing partial files. Windows refuses to create a name that
+        # another thread is just renaming or removing.
+        self._names = threading.Lock()
 
     def add(
         self, kind: str, name: str, source: BinaryIO, details: Mapping[str, Any] = {}
@@ -82,7 +87,8 @@ class FileStore:
         ]
 
     def _save(self, kind: str, name: str, source: BinaryIO, details: str) -> StoredFile:
-        path, partial, file = self._reserve(name)
+        with self._names:
+            path, partial, file = self._reserve(name)
         target = self.files_dir / path
         unlisted: Path | None = partial  # what to remove if this does not finish
         try:
@@ -91,8 +97,10 @@ class FileStore:
                 file.flush()
                 os.fsync(file.fileno())
                 size = file.tell()
-            os.rename(partial, target)
+            with self._names:
+                _publish(partial, target)
             unlisted = target
+            _sync_folder(self.files_dir)
             created_at = datetime.now(UTC).isoformat()
             with self._db.transaction() as conn:
                 row = conn.execute(
@@ -103,13 +111,14 @@ class FileStore:
             unlisted = None
         finally:
             if unlisted:
-                _discard(unlisted)
+                with self._names:
+                    _discard(unlisted)
         return StoredFile(row[0], kind, path, size, created_at, json.loads(details), False)
 
     def _reserve(self, name: str) -> tuple[str, Path, BinaryIO]:
         """A free name, its partial file and that file open for writing.
 
-        Only one caller can create a partial file, so holding it holds the name.
+        Only one caller can create a partial file, so holding it holds the name. Hold `_names`.
         """
         stem, suffix = PurePath(name).stem, PurePath(name).suffix
         for number in count():
@@ -150,12 +159,50 @@ class FileStore:
 def _check(name: str) -> None:
     """Refuses, on every system, what is not a plain file name on Windows or Linux."""
     if (
-        name in ("", ".", "..")
+        not _is_text(name)
+        or name in ("", ".", "..")
         or any(character in name for character in "/\\:")
         or ntpath.isreserved(name)  # device names, odd characters, a final dot or space
         or name.lower().endswith(_PARTIAL)  # ours, for a file still being written
     ):
         raise ValueError("Not a usable file name")
+
+
+def _is_text(name: str) -> bool:
+    """False for a name with bytes that were never text, which the database cannot hold."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _publish(partial: Path, target: Path) -> None:
+    """Gives the finished file its name, never replacing another file."""
+    try:
+        os.link(partial, target)  # unlike renaming on POSIX, fails if the name is taken
+    except FileExistsError:
+        raise
+    except OSError:  # no hard links here
+        if present(target):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST)) from None
+        os.rename(partial, target)
+    else:
+        _discard(partial)
+
+
+def _sync_folder(folder: Path) -> None:
+    """Makes a new name in `folder` survive a power cut. Windows cannot open a folder to do so."""
+    if os.name == "nt":
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    except OSError as error:
+        if error.errno != errno.EINVAL:  # a file system that cannot sync folders
+            raise
+    finally:
+        os.close(descriptor)
 
 
 def _discard(path: Path) -> None:

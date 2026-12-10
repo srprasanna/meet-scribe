@@ -1,6 +1,7 @@
 import errno
 import io
 import logging
+import os
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -142,6 +143,17 @@ def test_concurrent_adds_of_one_name(store: FileStore) -> None:
     assert [(store.files_dir / f.path).read_bytes() for f in added] == contents
 
 
+def test_repeated_concurrent_adds_of_a_taken_name(store: FileStore) -> None:
+    # Each add tries the taken names, creating and removing partial files that the others want.
+    with ThreadPoolExecutor(8) as pool:
+        for round_ in range(40):
+            name = f"{round_}.flac"
+            add(store, name)
+            added = list(pool.map(lambda _, name=name: add(store, name), range(8)))
+            assert len({f.path for f in added}) == 8
+    assert len(on_disk(store)) == len(store.list_files()) == 40 * 9
+
+
 def test_disk_full_lists_nothing(store: FileStore) -> None:
     with pytest.raises(FileSaveFailed):
         store.add("recording", "a.flac", FullDisk())
@@ -157,17 +169,60 @@ def test_a_failed_insert_removes_only_what_was_written(store: FileStore) -> None
     assert len(store.list_files()) == 1
 
 
+def no_hard_links(*args: object) -> None:
+    raise PermissionError(errno.EPERM, "Operation not permitted")
+
+
+@pytest.mark.parametrize("hard_links", [True, False])
 def test_a_file_that_appears_while_writing_is_left_alone(
+    store: FileStore, monkeypatch: pytest.MonkeyPatch, hard_links: bool
+) -> None:
+    monkeypatch.setattr("os.rename", os.replace)  # as on POSIX, where renaming overwrites
+    if not hard_links:
+        monkeypatch.setattr("os.link", no_hard_links)
+
+    class Intruding(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            (store.files_dir / "a.flac").write_bytes(b"other")
+            return super().read(size)
+
+    with pytest.raises(FileSaveFailed):
+        store.add("recording", "a.flac", Intruding(b"abc"))
+    assert on_disk(store) == {"a.flac": b"other"}
+    assert store.list_files() == []
+
+
+def test_saves_where_hard_links_are_unsupported(
     store: FileStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def taken(source: object, dest: Path) -> None:
-        dest.write_bytes(b"other")
-        raise FileExistsError(errno.EEXIST, "File exists", str(source), None, str(dest))
+    monkeypatch.setattr("os.link", no_hard_links)
+    assert add(store).path == "a.flac"
+    assert on_disk(store) == {"a.flac": b"abc"}
 
-    monkeypatch.setattr("os.rename", taken)
+
+def test_the_folder_is_synced_before_the_file_is_listed(
+    store: FileStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[Path, dict[str, bytes], int]] = []
+
+    def sync(folder: Path) -> None:
+        seen.append((folder, on_disk(store), len(store.list_files())))
+
+    monkeypatch.setattr("scribe.storage.files._sync_folder", sync)
+    add(store)
+    assert seen == [(store.files_dir, {"a.flac": b"abc"}, 0)]
+
+
+def test_a_failed_folder_sync_lists_nothing(
+    store: FileStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(folder: Path) -> None:
+        raise OSError(errno.EIO, "Input/output error", str(folder))
+
+    monkeypatch.setattr("scribe.storage.files._sync_folder", failing)
     with pytest.raises(FileSaveFailed):
         add(store)
-    assert on_disk(store) == {"a.flac": b"other"}
+    assert on_disk(store) == {} and store.list_files() == []
 
 
 @pytest.mark.parametrize("failure", ["read", "insert", "folder"])
@@ -262,6 +317,14 @@ def test_unsafe_names_rejected(store: FileStore, name: str) -> None:
     with pytest.raises(ValueError):
         add(store, name)
     assert on_disk(store) == {} and store.list_files() == []
+
+
+def test_a_name_that_is_not_text_is_rejected(store: FileStore) -> None:
+    source = io.BytesIO(b"abc")
+    with pytest.raises(ValueError, match="Not a usable file name") as raised:
+        store.add("recording", "a\udcff.flac", source)
+    assert type(raised.value) is ValueError and raised.value.__context__ is None
+    assert source.tell() == 0
 
 
 @pytest.mark.parametrize(
