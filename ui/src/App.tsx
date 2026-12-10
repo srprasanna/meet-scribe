@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import CoreGate from './CoreGate'
 import { useCore, watchDataUnavailable } from './api/client'
 import type { components } from './api/schema'
-import { onNavigate, quitApp } from './api/shell'
+import { onNavigate } from './api/shell'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
 
@@ -44,17 +44,7 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
 
   if (check.kind === 'checking') return <p>Connecting to core…</p>
   if (check.kind === 'error') return <p role="alert">Core unavailable: {check.message}</p>
-  if (dataState !== 'ok') {
-    return (
-      <>
-        <DataPage key="alert" />
-        {/* A desktop without a tray has no other way to quit. */}
-        <button type="button" onClick={() => void quitApp()}>
-          Quit
-        </button>
-      </>
-    )
-  }
+  if (dataState !== 'ok') return <DataPage key="alert" />
   const inSettings = page.startsWith('/settings')
   return (
     <>

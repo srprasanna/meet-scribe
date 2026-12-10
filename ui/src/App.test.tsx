@@ -65,12 +65,23 @@ test('shows only the data alert, and a way out, when the data cannot be used', a
   expect(quitApp).toHaveBeenCalled()
 })
 
+test('offers Quit while the data is being checked', async () => {
+  fakeShell()
+  vi.mocked(createCoreClient).mockReturnValue(
+    createClient<paths>({ baseUrl: 'http://127.0.0.1:1', fetch: () => new Promise<Response>(() => {}) }),
+  )
+  await act(async () => render(<App />))
+  expect(screen.getByRole('button', { name: 'Quit' })).toBeInTheDocument()
+})
+
 test('does not carry on when the data state cannot be read', async () => {
   fakeShell()
   fakeCore(undefined)
   render(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Core unavailable')
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
+  expect(quitApp).toHaveBeenCalled()
 })
 
 test('shows Settings, with Quit, when the shell asks for it', async () => {
@@ -105,6 +116,7 @@ test('reaches every page from inside the window', async () => {
     expect(screen.getByRole('heading', { name })).toBeInTheDocument()
   }
   expect(await screen.findByText(folder)).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Your data', level: 4 })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Home' }))
   expect(await connected()).toBeInTheDocument()
 })

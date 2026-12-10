@@ -1,4 +1,3 @@
-import { quitApp } from '../api/shell'
 import DataPage from './DataPage'
 
 const sections = [
@@ -26,12 +25,7 @@ export default function SettingsPage({ page, onNavigate }: { page: string; onNav
         ))}
       </nav>
       {section && <h3>{section.name}</h3>}
-      {page === '/settings/data' && <DataPage />}
-      <p>
-        <button type="button" onClick={() => void quitApp()}>
-          Quit
-        </button>
-      </p>
+      {page === '/settings/data' && <DataPage heading="h4" />}
     </>
   )
 }

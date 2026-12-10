@@ -32,15 +32,22 @@ async function show(ui = gate) {
   return await act(async () => render(ui))
 }
 
+/** Quit is the one thing always on offer: closing the window only hides it. */
+function expectOnlyQuit() {
+  expect(screen.getAllByRole('button')).toHaveLength(1)
+  fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
+  expect(quitApp).toHaveBeenCalledTimes(1)
+}
+
 test.each([
   [{ state: 'starting' }, 'Starting Meet Scribe'],
   [{ state: 'restarting', attempt: 3 }, 'Restarting the core (attempt 3)'],
-] as [CoreStatus, string][])('says so and shows nothing else while %o', async (status, text) => {
+] as [CoreStatus, string][])('says so and offers only Quit while %o', async (status, text) => {
   fakeShell(status)
   await show()
   expect(screen.getByText(text, { exact: false })).toBeInTheDocument()
   expect(screen.queryByText('child')).not.toBeInTheDocument()
-  expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  expectOnlyQuit()
   expect(getCoreEndpoint).not.toHaveBeenCalled()
 })
 
@@ -49,6 +56,15 @@ test('shows the children once the core is ready', async () => {
   await show()
   await act(async () => shell.status({ state: 'ready' }))
   expect(screen.getByText('child')).toBeInTheDocument()
+  expectOnlyQuit()
+})
+
+test('offers Quit while connecting', async () => {
+  fakeShell()
+  vi.mocked(getCoreEndpoint).mockReturnValue(new Promise(() => {}))
+  await show()
+  expect(screen.getByText('Connecting to core', { exact: false })).toBeInTheDocument()
+  expectOnlyQuit()
 })
 
 test('shows where the logs are and offers to try again or quit when the core has failed', async () => {
@@ -123,6 +139,7 @@ test('says the core is unavailable without a shell to ask', async () => {
   vi.mocked(onCoreStatus).mockRejectedValue(new Error('no shell'))
   await show()
   expect(screen.getByRole('alert')).toHaveTextContent('Core unavailable: no shell')
+  expectOnlyQuit()
 })
 
 test('says the core is unavailable when its endpoint cannot be had', async () => {
@@ -130,5 +147,6 @@ test('says the core is unavailable when its endpoint cannot be had', async () =>
   vi.mocked(getCoreEndpoint).mockRejectedValue('core did not become ready in time')
   await show()
   expect(screen.getByRole('alert')).toHaveTextContent('Core unavailable: core did not become ready in time')
+  expectOnlyQuit()
   expect(screen.queryByText('child')).not.toBeInTheDocument()
 })

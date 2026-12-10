@@ -11,7 +11,8 @@ const titles: Record<Exclude<DataInfo['state'], 'ok'>, string> = {
   upgradeFailed: 'Your data could not be upgraded',
 }
 
-export default function DataPage() {
+/** `heading` is the level that fits where the page is shown. */
+export default function DataPage({ heading: Heading = 'h2' }: { heading?: 'h2' | 'h4' }) {
   const core = useCore()
   const [info, setInfo] = useState<DataInfo | 'failed'>()
 
@@ -31,7 +32,7 @@ export default function DataPage() {
   if (info.state === 'ok') {
     return (
       <section>
-        <h2>Your data</h2>
+        <Heading>Your data</Heading>
         <p>
           Kept on this computer in <code>{info.folder}</code>
         </p>
@@ -40,7 +41,7 @@ export default function DataPage() {
   }
   return (
     <section role="alert">
-      <h2>{titles[info.state]}</h2>
+      <Heading>{titles[info.state]}</Heading>
       <p>{info.problem}</p>
       {info.folder && (
         <p>

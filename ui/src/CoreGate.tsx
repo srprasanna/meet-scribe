@@ -34,8 +34,24 @@ function Connection({ children }: { children: ReactNode }) {
   return <CoreContext value={client}>{children}</CoreContext>
 }
 
-/** Renders its children only while the core is ready, and otherwise says what it is doing. */
+/**
+ * Renders its children only while the core is ready, and otherwise says what it is doing.
+ * Quit is below all of it: closing the window only hides it, and not every desktop has a tray.
+ */
 export default function CoreGate({ children }: { children: ReactNode }) {
+  return (
+    <>
+      <CoreView>{children}</CoreView>
+      <p>
+        <button type="button" onClick={() => void quitApp()}>
+          Quit
+        </button>
+      </p>
+    </>
+  )
+}
+
+function CoreView({ children }: { children: ReactNode }) {
   // `run` changes whenever the core is not ready, so the next ready core gets a new connection.
   const [core, setCore] = useState<{ status: CoreStatus; run: number }>({ status: { state: 'starting' }, run: 0 })
   const [error, setError] = useState<string>()
@@ -90,9 +106,6 @@ export default function CoreGate({ children }: { children: ReactNode }) {
           )}
           <button type="button" onClick={() => void retryCore()}>
             Try again
-          </button>{' '}
-          <button type="button" onClick={() => void quitApp()}>
-            Quit
           </button>
         </section>
       )
