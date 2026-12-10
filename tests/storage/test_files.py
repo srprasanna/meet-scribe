@@ -208,7 +208,7 @@ def test_the_folder_is_synced_before_the_file_is_listed(
     def sync(folder: Path) -> None:
         seen.append((folder, on_disk(store), len(store.list_files())))
 
-    monkeypatch.setattr("scribe.storage.files._sync_folder", sync)
+    monkeypatch.setattr("scribe.storage.files.sync_folder", sync)
     add(store)
     assert seen == [(store.files_dir, {"a.flac": b"abc"}, 0)]
 
@@ -219,7 +219,7 @@ def test_a_failed_folder_sync_lists_nothing(
     def failing(folder: Path) -> None:
         raise OSError(errno.EIO, "Input/output error", str(folder))
 
-    monkeypatch.setattr("scribe.storage.files._sync_folder", failing)
+    monkeypatch.setattr("scribe.storage.files.sync_folder", failing)
     with pytest.raises(FileSaveFailed):
         add(store)
     assert on_disk(store) == {} and store.list_files() == []

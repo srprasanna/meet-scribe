@@ -104,6 +104,12 @@ class Database:
             self.state, self.problem = DataState.UNWRITABLE, problem
 
     @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Keeps other threads out until the block ends, for work that must see one moment."""
+        with self._lock:
+            yield
+
+    @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
         """Commits when the block ends, or rolls back if it raises. Cannot be nested."""
         with self._lock, self._watching_for_damage() as conn:

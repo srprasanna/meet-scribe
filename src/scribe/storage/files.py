@@ -100,7 +100,7 @@ class FileStore:
             with self._names:
                 _publish(partial, target)
             unlisted = target
-            _sync_folder(self.files_dir)
+            sync_folder(self.files_dir)
             created_at = datetime.now(UTC).isoformat()
             with self._db.transaction() as conn:
                 row = conn.execute(
@@ -112,7 +112,7 @@ class FileStore:
         finally:
             if unlisted:
                 with self._names:
-                    _discard(unlisted)
+                    discard(unlisted)
         return StoredFile(row[0], kind, path, size, created_at, json.loads(details), False)
 
     def _reserve(self, name: str) -> tuple[str, Path, BinaryIO]:
@@ -134,7 +134,7 @@ class FileStore:
             finally:
                 if not free:
                     file.close()
-                    _discard(partial)
+                    discard(partial)
             if free:
                 return candidate, partial, file
         raise AssertionError("unreachable")
@@ -188,10 +188,10 @@ def _publish(partial: Path, target: Path) -> None:
             raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST)) from None
         os.rename(partial, target)
     else:
-        _discard(partial)
+        discard(partial)
 
 
-def _sync_folder(folder: Path) -> None:
+def sync_folder(folder: Path) -> None:
     """Makes a new name in `folder` survive a power cut. Windows cannot open a folder to do so."""
     if os.name == "nt":
         return
@@ -205,7 +205,7 @@ def _sync_folder(folder: Path) -> None:
         os.close(descriptor)
 
 
-def _discard(path: Path) -> None:
+def discard(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)
     except OSError as error:
