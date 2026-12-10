@@ -1,5 +1,6 @@
 """What the HTTP layer needs to serve requests, built once at startup from the environment."""
 
+import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
@@ -9,6 +10,8 @@ from typing import get_args
 
 from scribe.core.datadir import DataPaths, InstallType
 from scribe.core.tray import TrayMenu
+
+log = logging.getLogger(__name__)
 
 DATA_DIR_ENV = "SCRIBE_DATA_DIR"
 INSTALL_TYPE_ENV = "SCRIBE_INSTALL_TYPE"
@@ -29,6 +32,7 @@ def _print_line(line: str) -> None:
     except OSError:
         # The unsent bytes stay buffered and would fail again at exit, so give them somewhere to go.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        log.warning("Could not write to the shell; further output to stdout is discarded")
         raise
 
 

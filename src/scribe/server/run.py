@@ -6,18 +6,20 @@ Protocol with the Tauri shell:
 - Data: env SCRIBE_DATA_DIR is the per-user data folder and SCRIBE_INSTALL_TYPE is one of
   nsis, msi, appimage, deb or unknown (both set by the shell). Without a usable data folder
   the core still serves.
-- Binds 127.0.0.1 on a free port, then prints ONE line to stdout:
+- Binds 127.0.0.1 on a free port, then prints the READY line, the first line on stdout:
   READY {"port": <int>[, "token": "<str>"]}
 - After READY, prints the whole tray menu on one line, and again whenever it changes:
   TRAY {"items": [{"id": "<str>", "label": "<str>",
                    "action": "open"|"navigate"|"quit"|"retry"[, "page": "<str>"]}]}
   The shell ignores lines it cannot parse.
+- stdout carries only these lines. Logs go to logs/core.log in the data folder.
 - When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
   sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
   Deliberately not based on isatty(): Windows reports the NUL device as a TTY.
 """
 
 import json
+import logging
 import os
 import secrets
 import socket
@@ -26,8 +28,11 @@ import threading
 
 import uvicorn
 
+from scribe.logs.setup import setup_logging
 from scribe.server.app import create_app
-from scribe.server.services import build_services
+from scribe.server.services import Services, build_services
+
+log = logging.getLogger(__name__)
 
 TOKEN_ENV = "SCRIBE_CORE_TOKEN"
 
@@ -41,6 +46,18 @@ def _watch_stdin(server: uvicorn.Server) -> None:
 
 
 def serve() -> int:
+    services = build_services(os.environ)
+    logs = setup_logging(services.paths.logs if services.paths else None)
+    try:
+        return _run(services)
+    except Exception:
+        log.critical("The core stopped unexpectedly", exc_info=True)
+        raise
+    finally:
+        logs.close()
+
+
+def _run(services: Services) -> int:
     env_token = os.environ.get(TOKEN_ENV)
     token = env_token or secrets.token_urlsafe(32)
 
@@ -49,14 +66,15 @@ def serve() -> int:
     sock.listen(64)
     port = sock.getsockname()[1]
 
-    services = build_services(os.environ)
     app = create_app(token, services)
-    config = uvicorn.Config(app, log_level="warning", access_log=False)
+    # log_config=None: uvicorn's errors go to the handlers set up above.
+    config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
 
     ready: dict[str, object] = {"port": port}
     if env_token is None:
         ready["token"] = token
+    log.info("Core starting, install type %s", services.install_type)
     print("READY " + json.dumps(ready), flush=True)
     services.tray.publish()
 

@@ -85,6 +85,38 @@ def test_sidecar_prepares_data_folder_and_serves_even_when_it_cannot(
             proc.kill()
 
 
+@pytest.mark.parametrize("log_writable", [True, False])
+def test_sidecar_logs_to_a_file_and_keeps_stdout_for_the_protocol(
+    tmp_path: Path, log_writable: bool
+) -> None:
+    log_file = tmp_path / "logs" / "core.log"
+    if not log_writable:
+        log_file.mkdir(parents=True)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "scribe"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "SCRIBE_CORE_TOKEN": "tok", "SCRIBE_DATA_DIR": str(tmp_path)},
+    )
+    try:
+        assert proc.stdout is not None and proc.stdin is not None
+        ready = json.loads(proc.stdout.readline().removeprefix("READY "))
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ready['port']}/health", headers={"Authorization": "Bearer tok"}
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert json.load(resp)["status"] == "ok"
+        proc.stdin.close()
+        assert all(line.startswith("TRAY ") for line in proc.stdout.read().splitlines())
+        assert proc.wait(timeout=10) == 0
+        if log_writable:
+            assert " INFO scribe.server.run " in log_file.read_text("utf-8")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
 def test_publishing_to_a_departed_reader_still_exits_cleanly() -> None:
     # Unsent bytes left in stdout's buffer would fail again at exit (code 120), which fails
     # CI's `scribe-core | head -n 1` under pipefail.
@@ -97,7 +129,11 @@ def test_publishing_to_a_departed_reader_still_exits_cleanly() -> None:
         "services.tray.publish()\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", child], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        [sys.executable, "-c", child],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
         assert proc.stdout is not None and proc.stdin is not None
@@ -106,6 +142,9 @@ def test_publishing_to_a_departed_reader_still_exits_cleanly() -> None:
         proc.stdin.write("go\n")
         proc.stdin.close()
         assert proc.wait(timeout=15) == 0
+        # No handlers in this child, so Python sends warnings to stderr.
+        assert proc.stderr is not None
+        assert "Could not write to the shell" in proc.stderr.read()
     finally:
         if proc.poll() is None:
             proc.kill()
