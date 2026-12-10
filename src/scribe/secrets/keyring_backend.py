@@ -13,6 +13,7 @@ from keyring.errors import InitError, KeyringLocked, PasswordDeleteError
 
 from scribe.core.ports import StoreAccessFailed, StoreError, StoreLocked, StoreUnavailable
 
+_SERVICE = "MeetScribe"
 _USERNAME = "meet-scribe"
 _PROBE_SERVICE = "MeetScribe/availability-probe"  # only ever read
 _LOCKED = "The keyring is locked. Unlock it and try again."
@@ -67,8 +68,10 @@ class KeyringBackend:
         self,
         platform: str = sys.platform,
         factory: Callable[[], KeyringBackendLike] | None = None,
+        service: str = _SERVICE,
     ) -> None:
         self._platform = platform
+        self._service = service  # entries are `{service}/{name}`
         self._factory = factory or (lambda: _build_store(platform))
 
     def problem(self) -> str | None:
@@ -84,18 +87,21 @@ class KeyringBackend:
         return None
 
     def get(self, name: str) -> str | None:
-        return self._run(lambda s: s.get_password(_service(name), _USERNAME), "read")
+        return self._run(lambda s: s.get_password(self._target(name), _USERNAME), "read")
 
     def set(self, name: str, value: str) -> None:
-        self._run(lambda s: s.set_password(_service(name), _USERNAME, value), "saved")
+        self._run(lambda s: s.set_password(self._target(name), _USERNAME, value), "saved")
 
     def delete(self, name: str) -> None:
         def delete(store: KeyringBackendLike) -> None:
             # Both accepted backends raise this only when there is no such entry.
             with suppress(PasswordDeleteError):
-                store.delete_password(_service(name), _USERNAME)
+                store.delete_password(self._target(name), _USERNAME)
 
         self._run(delete, "removed")
+
+    def _target(self, name: str) -> str:
+        return f"{self._service}/{name}"
 
     def _run[T](self, operation: Callable[[KeyringBackendLike], T], done: str) -> T:
         # Errors are raised outside the `except` blocks so that the original, which may
@@ -128,7 +134,3 @@ class KeyringBackend:
                 "GNOME Keyring or KWallet is required."
             )
         return "There is no supported credential store on this operating system."
-
-
-def _service(name: str) -> str:
-    return f"MeetScribe/{name}"

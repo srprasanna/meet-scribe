@@ -139,6 +139,16 @@ def test_entry_naming_round_trip():
     assert backend.get("openai") is None
 
 
+def test_the_service_name_can_be_changed():
+    stub = Stub()
+    backend = KeyringBackend("linux", lambda: stub, service="Elsewhere")
+    backend.set("openai", SECRET)
+    assert stub.items == {("Elsewhere/openai", "meet-scribe"): SECRET}
+    assert backend.get("openai") == SECRET
+    backend.delete("openai")
+    assert stub.items == {}
+
+
 def test_deleting_an_absent_entry_is_not_an_error():
     stub = Stub(delete_raises=keyring.errors.PasswordDeleteError("No such password!"))
     KeyringBackend("linux", lambda: stub).delete("n")
