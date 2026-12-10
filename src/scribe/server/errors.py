@@ -1,0 +1,80 @@
+"""How failures reach the UI: every one of them as an `ApiError`, and what routes need to run."""
+
+import logging
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from scribe.core.ports import DataUnavailable, StoreError, StoreLocked, StoreUnavailable
+from scribe.server.services import Services
+from scribe.server.wording import data_problem
+from scribe.storage.files import FileStore
+
+log = logging.getLogger(__name__)
+
+
+class ApiError(BaseModel):
+    code: str
+    detail: str
+    """Safe to show to the user."""
+    missing: list[str] = []
+
+
+ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
+    409: {"model": ApiError},
+    503: {"model": ApiError},
+}
+"""For `APIRouter(responses=...)`, so that the UI's types include the error."""
+
+
+class ServicesUnavailable(Exception):
+    """A route cannot run. The message is safe to show."""
+
+
+def require_services(request: Request) -> Services:
+    services: Services | None = request.app.state.services
+    if services is None:
+        raise ServicesUnavailable("The app is not ready to do this.")
+    return services
+
+
+def require_files(services: Annotated[Services, Depends(require_services)]) -> FileStore:
+    if services.files is None:
+        raise ServicesUnavailable("Files cannot be used because there is no data folder.")
+    return services.files
+
+
+def _response(status: int, code: str, detail: str) -> JSONResponse:
+    return JSONResponse(ApiError(code=code, detail=detail).model_dump(), status_code=status)
+
+
+def _data_unavailable(request: Request, error: Exception) -> JSONResponse:
+    # The error carries the technical reason, which is for the log and not for the user.
+    log.warning("%s", error)
+    services: Services | None = request.app.state.services
+    problem = data_problem(services) if services else None
+    return _response(
+        409, "data-unavailable", problem or "Your data cannot be used at the moment. Try again."
+    )
+
+
+def _store_failed(request: Request, error: Exception) -> JSONResponse:
+    if isinstance(error, StoreLocked):
+        code = "store-locked"
+    elif isinstance(error, StoreUnavailable):
+        code = "store-unavailable"
+    else:
+        code = "store-failed"
+    return _response(503, code, str(error))
+
+
+def _services_unavailable(request: Request, error: Exception) -> JSONResponse:
+    return _response(503, "services-unavailable", str(error))
+
+
+def add_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(DataUnavailable, _data_unavailable)
+    app.add_exception_handler(StoreError, _store_failed)
+    app.add_exception_handler(ServicesUnavailable, _services_unavailable)

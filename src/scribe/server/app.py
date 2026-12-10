@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import scribe
+from scribe.server.errors import add_error_handlers
+from scribe.server.routes import data
 from scribe.server.services import Services
 
 # Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
@@ -32,6 +34,7 @@ def create_app(
     """`services` is None only for OpenAPI generation; routes that need them answer 503."""
     app = FastAPI(title="Meet Scribe Core", version=scribe.__version__)
     app.state.services = services
+    add_error_handlers(app)
 
     @app.middleware("http")
     async def require_token(  # pyright: ignore[reportUnusedFunction]
@@ -55,5 +58,7 @@ def create_app(
     @app.get("/health", operation_id="health")
     def health() -> Health:  # pyright: ignore[reportUnusedFunction]
         return Health(status="ok", version=scribe.__version__)
+
+    app.include_router(data.router)
 
     return app
