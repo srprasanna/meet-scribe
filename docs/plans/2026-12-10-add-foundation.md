@@ -89,14 +89,18 @@ def test_prepare_creates_owned_folders(tmp_path):
     assert paths.prepare() is None
     assert paths.db_dir.is_dir() and paths.files.is_dir() and paths.logs.is_dir()
 
+
 def test_prepare_reports_unwritable_folder_by_name(tmp_path):
-    blocker = tmp_path / "file"; blocker.write_text("x")
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
     problem = DataPaths(blocker / "data").prepare()
     assert problem is not None and str(blocker / "data") in problem
+
 
 def test_no_data_dir_is_a_problem_not_a_temp_folder():
     services = build_services({})
     assert services.paths is None and services.data_problem is not None
+
 
 def test_unknown_install_type():
     assert build_services({"SCRIBE_INSTALL_TYPE": "rpm"}).install_type == "unknown"
@@ -128,17 +132,30 @@ def test_default_menu():
     TrayMenu(out.append).publish()
     items = json.loads(out[0].removeprefix("TRAY "))["items"]
     assert [i["label"] for i in items] == ["Open", "Settings", "Quit"]
-    assert items[1] == {"id": "settings", "label": "Settings", "action": "navigate", "page": "/settings"}
+    assert items[1] == {
+        "id": "settings",
+        "label": "Settings",
+        "action": "navigate",
+        "page": "/settings",
+    }
+
 
 def test_update_adds_item_pointing_at_updates():
     out = []
     TrayMenu(out.append).set_update("0.2.0")
     items = json.loads(out[-1].removeprefix("TRAY "))["items"]
-    assert {"id": "update", "label": "Update available: 0.2.0",
-            "action": "navigate", "page": "/settings/updates"} in items
+    assert {
+        "id": "update",
+        "label": "Update available: 0.2.0",
+        "action": "navigate",
+        "page": "/settings/updates",
+    } in items
 
-def test_closed_stdout_does_not_raise():        # Review Focus 1
-    def broken(_line): raise BrokenPipeError
+
+def test_closed_stdout_does_not_raise():  # Review Focus 1
+    def broken(_line):
+        raise BrokenPipeError
+
     TrayMenu(broken).publish()
 ```
 
@@ -168,13 +185,19 @@ def test_closed_stdout_does_not_raise():        # Review Focus 1
 ```python
 def test_info_is_written_and_debug_is_not(tmp_path):
     h = setup_logging(tmp_path)
-    log = logging.getLogger("scribe.t"); log.info("kept"); log.debug("dropped"); h.close()
+    log = logging.getLogger("scribe.t")
+    log.info("kept")
+    log.debug("dropped")
+    h.close()
     text = (tmp_path / "core.log").read_text("utf-8")
     assert "INFO scribe.t kept" in text and "dropped" not in text
 
+
 def test_unwritable_log_does_not_raise(tmp_path):
     (tmp_path / "core.log").mkdir()
-    h = setup_logging(tmp_path); logging.getLogger("scribe.t").error("still running"); h.close()
+    h = setup_logging(tmp_path)
+    logging.getLogger("scribe.t").error("still running")
+    h.close()
 ```
 
 - [ ] **Step 2:** Run; expect FAIL.
@@ -195,29 +218,43 @@ def test_unwritable_log_does_not_raise(tmp_path):
 ```python
 SECRET = 'k3y"with\\odd/chars+=='
 
-@pytest.mark.parametrize("form", [SECRET, repr(SECRET), json.dumps(SECRET), urllib.parse.quote(SECRET, safe="")])
-def test_registered_secret_removed_in_any_form(form):      # Review Focus 4
-    r = Redactor(); r.add_secret(SECRET)
+
+@pytest.mark.parametrize(
+    "form", [SECRET, repr(SECRET), json.dumps(SECRET), urllib.parse.quote(SECRET, safe="")]
+)
+def test_registered_secret_removed_in_any_form(form):  # Review Focus 4
+    r = Redactor()
+    r.add_secret(SECRET)
     out = r.redact(f"vendor said {form} is bad", logging.DEBUG)
     assert "k3y" not in out
 
-@pytest.mark.parametrize("text", ["Authorization: Bearer abcdef123456", "api_key=abcdef123456", "sk-abcdef123456"])
+
+@pytest.mark.parametrize(
+    "text", ["Authorization: Bearer abcdef123456", "api_key=abcdef123456", "sk-abcdef123456"]
+)
 def test_key_patterns(text):
     assert "abcdef123456" not in Redactor().redact(text, logging.DEBUG)
 
+
 def test_meeting_paths_hidden_at_info_only(tmp_path):
-    r = Redactor(); r.set_private_root(tmp_path / "files")
+    r = Redactor()
+    r.set_private_root(tmp_path / "files")
     msg = f"failed: {tmp_path / 'files' / 'standup.flac'}"
     assert "standup" not in r.redact(msg, logging.INFO)
     assert "standup" in r.redact(msg, logging.DEBUG)
 
+
 def test_traceback_is_redacted(tmp_path):
-    r = Redactor(); r.add_secret("topsecretvalue")
+    r = Redactor()
+    r.add_secret("topsecretvalue")
     h = setup_logging(tmp_path, r)
-    try: raise RuntimeError("bad key topsecretvalue")
-    except RuntimeError: logging.getLogger("t").exception("boom")
+    try:
+        raise RuntimeError("bad key topsecretvalue")
+    except RuntimeError:
+        logging.getLogger("t").exception("boom")
     h.close()
     assert "topsecretvalue" not in (tmp_path / "core.log").read_text("utf-8")
+
 
 def test_private_values_never_print():
     assert f"{private('we should ship friday')}" == "<private>"
@@ -239,16 +276,27 @@ def test_private_values_never_print():
 
 ```python
 def test_removes_older_than_14_days(tmp_path):
-    old = make(tmp_path / "shell_old.log", age_days=15); new = make(tmp_path / "core.log", age_days=13)
-    prune_logs(tmp_path, time.time()); assert not old.exists() and new.exists()
+    old = make(tmp_path / "shell_old.log", age_days=15)
+    new = make(tmp_path / "core.log", age_days=13)
+    prune_logs(tmp_path, time.time())
+    assert not old.exists() and new.exists()
+
 
 def test_removes_oldest_first_over_size(tmp_path):
-    a, b, c = (make(tmp_path / n, age_days=d, size=10) for n, d in [("a.log", 3), ("b.log", 2), ("c.log", 1)])
-    prune_logs(tmp_path, time.time(), max_bytes=20); assert [p.exists() for p in (a, b, c)] == [False, True, True]
+    a, b, c = (
+        make(tmp_path / n, age_days=d, size=10)
+        for n, d in [("a.log", 3), ("b.log", 2), ("c.log", 1)]
+    )
+    prune_logs(tmp_path, time.time(), max_bytes=20)
+    assert [p.exists() for p in (a, b, c)] == [False, True, True]
+
 
 def test_locked_file_is_skipped(tmp_path, monkeypatch):
     make(tmp_path / "a.log", age_days=20)
-    def locked(*_a, **_k): raise PermissionError
+
+    def locked(*_a, **_k):
+        raise PermissionError
+
     monkeypatch.setattr(Path, "unlink", locked)
     prune_logs(tmp_path, time.time())
 ```
@@ -268,13 +316,20 @@ def test_locked_file_is_skipped(tmp_path, monkeypatch):
 **Interfaces — Produces (in `ports.py`):**
 
 ```python
-class StoreError(Exception): ...            # message is safe to show
+class StoreError(Exception): ...  # message is safe to show
+
+
 class StoreUnavailable(StoreError): ...
+
+
 class StoreLocked(StoreError): ...
+
+
 class StoreAccessFailed(StoreError): ...
 
+
 class CredentialBackend(Protocol):
-    def problem(self) -> str | None: ...    # None when usable
+    def problem(self) -> str | None: ...  # None when usable
     def get(self, name: str) -> str | None: ...
     def set(self, name: str, value: str) -> None: ...
     def delete(self, name: str) -> None: ...  # absent is not an error
@@ -287,22 +342,32 @@ class CredentialBackend(Protocol):
 
 ```python
 def test_linux_without_secret_service():
-    def none(): raise RuntimeError("no D-Bus service")
+    def none():
+        raise RuntimeError("no D-Bus service")
+
     problem = KeyringBackend("linux", none).problem()
     assert "Secret Service" in problem and "GNOME Keyring" in problem and "KWallet" in problem
 
+
 def test_windows_unavailable_message():
-    def none(): raise ImportError
+    def none():
+        raise ImportError
+
     assert "Windows Credential Manager is unavailable" in KeyringBackend("win32", none).problem()
+
 
 def test_locked_is_distinct():
     stub = Stub(get_raises=keyring.errors.KeyringLocked("x"))
-    with pytest.raises(StoreLocked): KeyringBackend("linux", lambda: stub).get("n")
+    with pytest.raises(StoreLocked):
+        KeyringBackend("linux", lambda: stub).get("n")
+
 
 def test_other_errors_hide_details():
     stub = Stub(set_raises=OSError("value=hunter2hunter2"))
-    with pytest.raises(StoreAccessFailed) as e: KeyringBackend("win32", lambda: stub).set("n", "hunter2hunter2")
+    with pytest.raises(StoreAccessFailed) as e:
+        KeyringBackend("win32", lambda: stub).set("n", "hunter2hunter2")
     assert "hunter2" not in str(e.value) and e.value.__cause__ is None
+
 
 def test_other_platform_has_no_store():
     assert KeyringBackend("darwin").problem() is not None
@@ -327,28 +392,45 @@ Layout: header entry `<name>` = `{"gen","chunks","sha256"}`; chunk entries `<nam
 ```python
 @pytest.mark.parametrize("size", [1, 1280, 1281, 8192, 16384])
 def test_round_trip(size):
-    v = KeyringVault(FakeBackend()); v.save("a", "x" * size); assert v.read("a") == "x" * size
+    v = KeyringVault(FakeBackend())
+    v.save("a", "x" * size)
+    assert v.read("a") == "x" * size
+
 
 def test_non_bmp_secret_fits_entry_limit():
-    backend = FakeUtf16Backend(limit=1280); v = KeyringVault(backend)
-    v.save("a", "𝔸" * 2000); assert v.read("a") == "𝔸" * 2000
+    backend = FakeUtf16Backend(limit=1280)
+    v = KeyringVault(backend)
+    v.save("a", "𝔸" * 2000)
+    assert v.read("a") == "𝔸" * 2000
+
 
 @pytest.mark.parametrize("bad", ["", "x" * 16385])
 def test_rejected_not_truncated(bad):
-    with pytest.raises(SecretRejected): KeyringVault(FakeBackend()).save("a", bad)
+    with pytest.raises(SecretRejected):
+        KeyringVault(FakeBackend()).save("a", bad)
+
 
 def test_failure_at_every_write_keeps_old_value():
     for nth in range(1, 12):
-        backend = FakeBackend(); v = KeyringVault(backend); v.save("a", "old" * 1000)
+        backend = FakeBackend()
+        v = KeyringVault(backend)
+        v.save("a", "old" * 1000)
         backend.fail_next_write(nth)
-        try: v.save("a", "new" * 3000)
-        except StoreError: assert v.read("a") == "old" * 1000
-        else: assert v.read("a") == "new" * 3000
+        try:
+            v.save("a", "new" * 3000)
+        except StoreError:
+            assert v.read("a") == "old" * 1000
+        else:
+            assert v.read("a") == "new" * 3000
+
 
 def test_damaged_chunk_is_unreadable_not_absent():
-    backend = FakeBackend(); v = KeyringVault(backend); v.save("a", "x" * 3000)
+    backend = FakeBackend()
+    v = KeyringVault(backend)
+    v.save("a", "x" * 3000)
     del backend.items[next(k for k in backend.items if k.startswith("a#"))]
-    with pytest.raises(StoreAccessFailed): v.read("a")
+    with pytest.raises(StoreAccessFailed):
+        v.read("a")
 ```
 
 (`fail_next_write(n)` makes the n-th following `set` raise once. `FakeUtf16Backend` counts `len(value.encode("utf-16-le")) // 2`.)
@@ -473,30 +555,44 @@ Read `user_version` from header bytes 60–63 (big-endian) before opening, so ne
 
 ```python
 def test_newer_is_untouched(tmp_path):
-    make_db(tmp_path, user_version=99); before = digest_tree(tmp_path)
-    db = opened(tmp_path); assert db.state is DataState.NEWER and digest_tree(tmp_path) == before
-    with pytest.raises(DataUnavailable): db.set("k", 1)
+    make_db(tmp_path, user_version=99)
+    before = digest_tree(tmp_path)
+    db = opened(tmp_path)
+    assert db.state is DataState.NEWER and digest_tree(tmp_path) == before
+    with pytest.raises(DataUnavailable):
+        db.set("k", 1)
+
 
 @pytest.mark.parametrize("content", [b"garbage" * 100, b""])
 def test_damaged_is_reported_and_unchanged(tmp_path, content):
     (tmp_path / "scribe.db").write_bytes(content)
-    db = opened(tmp_path); assert db.state is DataState.DAMAGED
+    db = opened(tmp_path)
+    assert db.state is DataState.DAMAGED
     assert (tmp_path / "scribe.db").read_bytes() == content
 
-@pytest.mark.parametrize("leftover", ["../files/meeting.flac", "scribe.pre-v1.db"])
-def test_missing_database_with_leftovers_is_damaged(tmp_path, leftover):   # Review Focus 2
-    db_dir = tmp_path / "db"; db_dir.mkdir(); (tmp_path / "files").mkdir()
-    (db_dir / leftover).resolve().write_bytes(b"x")
-    db = opened(db_dir); assert db.state is DataState.DAMAGED and not (db_dir / "scribe.db").exists()
 
-def test_hot_journal_recovers(tmp_path):                                  # Review Focus 3
+@pytest.mark.parametrize("leftover", ["../files/meeting.flac", "scribe.pre-v1.db"])
+def test_missing_database_with_leftovers_is_damaged(tmp_path, leftover):  # Review Focus 2
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    (tmp_path / "files").mkdir()
+    (db_dir / leftover).resolve().write_bytes(b"x")
+    db = opened(db_dir)
+    assert db.state is DataState.DAMAGED and not (db_dir / "scribe.db").exists()
+
+
+def test_hot_journal_recovers(tmp_path):  # Review Focus 3
     # subprocess: open, BEGIN, insert many rows with PRAGMA cache_size=1, os._exit(1)
     assert opened(tmp_path).state is DataState.OK
 
+
 def test_damage_found_while_running_stops_writes(tmp_path):
-    db = opened(tmp_path); db.set("k", "v" * 10000); db.close_connection_cache()
+    db = opened(tmp_path)
+    db.set("k", "v" * 10000)
+    db.close_connection_cache()
     corrupt_pages_after_header(tmp_path / "scribe.db")
-    with pytest.raises(DataUnavailable): db.get("k")
+    with pytest.raises(DataUnavailable):
+        db.get("k")
     assert db.state is DataState.DAMAGED
 ```
 
@@ -521,17 +617,23 @@ def test_added_file_is_on_disk_and_listed(store):
     f = store.add("recording", "a.flac", io.BytesIO(b"abc"))
     assert (store.files_dir / f.path).read_bytes() == b"abc" and store.list()[0].size == 3
 
+
 def test_removed_outside_is_missing_not_dropped(store):
-    f = store.add("recording", "a.flac", io.BytesIO(b"abc")); (store.files_dir / f.path).unlink()
+    f = store.add("recording", "a.flac", io.BytesIO(b"abc"))
+    (store.files_dir / f.path).unlink()
     assert [x.missing for x in store.list()] == [True]
 
+
 def test_disk_full_lists_nothing(store):
-    with pytest.raises(FileSaveFailed): store.add("recording", "a.flac", FullDisk())  # read raises OSError(ENOSPC)
+    with pytest.raises(FileSaveFailed):
+        store.add("recording", "a.flac", FullDisk())  # read raises OSError(ENOSPC)
     assert store.list() == [] and list(store.files_dir.rglob("*")) == []
+
 
 @pytest.mark.parametrize("name", ["../x", "a/b", "C:\\x", ""])
 def test_unsafe_names_rejected(store, name):
-    with pytest.raises(ValueError): store.add("recording", name, io.BytesIO(b""))
+    with pytest.raises(ValueError):
+        store.add("recording", name, io.BytesIO(b""))
 ```
 
 - [ ] **Step 2:** Run; expect FAIL.
@@ -676,17 +778,36 @@ fn secs(s: u64) -> Duration { Duration::from_secs(s) }
 
 ```python
 def test_contains_database_and_files(env):
-    env.add_file("a.flac", b"abc"); r = env.backup(env.out / "b.zip")
-    assert r.ok and set(ZipFile(env.out / "b.zip").namelist()) == {"manifest.json", "db/scribe.db", "files/a.flac"}
+    env.add_file("a.flac", b"abc")
+    r = env.backup(env.out / "b.zip")
+    assert r.ok and set(ZipFile(env.out / "b.zip").namelist()) == {
+        "manifest.json",
+        "db/scribe.db",
+        "files/a.flac",
+    }
+
 
 def test_no_secret_in_backup(env):
-    env.vault.save("provider/x/key", "plainsecretvalue"); env.backup(env.out / "b.zip")
-    assert all(b"plainsecretvalue" not in ZipFile(env.out / "b.zip").read(n) for n in ZipFile(env.out / "b.zip").namelist())
+    env.vault.save("provider/x/key", "plainsecretvalue")
+    env.backup(env.out / "b.zip")
+    assert all(
+        b"plainsecretvalue" not in ZipFile(env.out / "b.zip").read(n)
+        for n in ZipFile(env.out / "b.zip").namelist()
+    )
 
-def test_write_failure_leaves_nothing(env, monkeypatch): ...   # ZipFile.write raises OSError(ENOSPC): ok False, out dir empty
-def test_existing_backup_survives_failure(env): ...            # destination already exists: bytes unchanged after failure
-def test_missing_file_is_named(env): ...                       # unlink a listed file: ok False, missing == ["a.flac"], no zip
-def test_destination_inside_data_folder(env): ...              # env.root / "b.zip": ok False, error mentions another place
+
+def test_write_failure_leaves_nothing(
+    env, monkeypatch
+): ...  # ZipFile.write raises OSError(ENOSPC): ok False, out dir empty
+def test_existing_backup_survives_failure(
+    env,
+): ...  # destination already exists: bytes unchanged after failure
+def test_missing_file_is_named(
+    env,
+): ...  # unlink a listed file: ok False, missing == ["a.flac"], no zip
+def test_destination_inside_data_folder(
+    env,
+): ...  # env.root / "b.zip": ok False, error mentions another place
 ```
 
 Write the commented tests in full.
@@ -724,13 +845,19 @@ Journal `root/restore.journal` (written atomically): `{"phase": "swapping" | "sw
 @pytest.mark.parametrize("stop_at", SWAP_STEPS)
 def test_interruption_never_mixes(stop_at, staged_env):
     def crash(name):
-        if name == stop_at: raise KeyboardInterrupt
-    with pytest.raises(KeyboardInterrupt): swap_in(staged_env.root, False, crash)
+        if name == stop_at:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        swap_in(staged_env.root, False, crash)
     recover_restore(staged_env.root)
     assert staged_env.contents() in (staged_env.OLD, staged_env.NEW)
     assert not (staged_env.root / "restore.journal").exists()
 
-def test_damaged_database_kept_aside(damaged_env): ...   # after swap_in(keep_damaged=True) one db.damaged-* holds the original bytes
+
+def test_damaged_database_kept_aside(
+    damaged_env,
+): ...  # after swap_in(keep_damaged=True) one db.damaged-* holds the original bytes
 ```
 
 (`contents()` returns the `settings` rows and every file's bytes.)
@@ -778,19 +905,42 @@ def test_damaged_database_kept_aside(damaged_env): ...   # after swap_in(keep_da
 ```python
 # ports.py
 class CredentialsRejected(Exception): ...
+
+
 class VendorUnreachable(Exception): ...
+
+
 class VendorFailed(Exception): ...
+
+
 class ConnectionTester(Protocol):
     def test(self, credentials: Mapping[str, str], timeout: float) -> None: ...
 
+
 # registry.py
-class ProviderKind(StrEnum): TRANSCRIPTION = "transcription"; LLM = "llm"
+class ProviderKind(StrEnum):
+    TRANSCRIPTION = "transcription"
+    LLM = "llm"
+
+
 @dataclass(frozen=True)
-class CredentialField: id: str; label: str; secret: bool = True; required: bool = True
+class CredentialField:
+    id: str
+    label: str
+    secret: bool = True
+    required: bool = True
+
+
 @dataclass(frozen=True)
 class VendorDeclaration:
-    id: str; name: str; kind: ProviderKind; capabilities: tuple[str, ...]
-    fields: tuple[CredentialField, ...]; tester: ConnectionTester
+    id: str
+    name: str
+    kind: ProviderKind
+    capabilities: tuple[str, ...]
+    fields: tuple[CredentialField, ...]
+    tester: ConnectionTester
+
+
 class ProviderRegistry:
     def __init__(self, declarations: Iterable[VendorDeclaration]) -> None: ...
     def vendors(self, kind: ProviderKind) -> list[VendorDeclaration]: ...
@@ -863,23 +1013,36 @@ def test_first_run():
     v = Onboarding(FakeSettings()).view()
     assert v.open and v.current == "credential-store" and v.new_steps == []
 
+
 def test_quit_during_setup_resumes_at_first_untouched():
-    s = FakeSettings(); o = Onboarding(s); o.record("credential-store", "done"); o.record("start-at-login", "skipped")
+    s = FakeSettings()
+    o = Onboarding(s)
+    o.record("credential-store", "done")
+    o.record("start-at-login", "skipped")
     assert Onboarding(s).view().current == "update-checks"
 
+
 def test_leave_then_resume_goes_to_first_not_done():
-    s = FakeSettings(); o = Onboarding(s); o.record("credential-store", "skipped"); o.leave()
-    v = Onboarding(s).view(); assert not v.open and v.current == "credential-store"
+    s = FakeSettings()
+    o = Onboarding(s)
+    o.record("credential-store", "skipped")
+    o.leave()
+    v = Onboarding(s).view()
+    assert not v.open and v.current == "credential-store"
     assert v.steps[0].status == "skipped"
 
+
 def test_added_step_is_announced_not_forced():
-    s = FakeSettings(); Onboarding(s).leave()
+    s = FakeSettings()
+    Onboarding(s).leave()
     more = (*FOUNDATION_STEPS, OnboardingStep("devices", 15))
     v = Onboarding(s, more).view()
     assert not v.open and v.new_steps == ["devices"] and [x.id for x in v.steps][1] == "devices"
 
+
 def test_unknown_step_rejected():
-    with pytest.raises(KeyError): Onboarding(FakeSettings()).record("nope", "done")
+    with pytest.raises(KeyError):
+        Onboarding(FakeSettings()).record("nope", "done")
 ```
 
 - [ ] **Step 2:** Run; expect FAIL.
