@@ -1,6 +1,5 @@
 """Data that must be left alone: written by a newer version, damaged, or gone missing."""
 
-import hashlib
 import sqlite3
 import stat
 import subprocess
@@ -12,7 +11,7 @@ import pytest
 
 from scribe.core.ports import DataUnavailable
 from scribe.storage.database import Database, DataState
-from tests.storage.helpers import opened
+from tests.storage.helpers import digest_tree, opened
 
 
 def make_db(db_dir: Path, user_version: int) -> None:
@@ -21,15 +20,6 @@ def make_db(db_dir: Path, user_version: int) -> None:
         conn.execute("INSERT INTO unknown VALUES ('theirs')")
         conn.execute(f"PRAGMA user_version = {user_version}")
         conn.commit()
-
-
-def digest_tree(root: Path) -> dict[str, str]:
-    return {
-        path.relative_to(root).as_posix(): (
-            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "folder"
-        )
-        for path in root.rglob("*")
-    }
 
 
 def corrupt_pages_after_header(database: Path) -> None:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import get_args
 
 from scribe.core.datadir import DataPaths, InstallType
-from scribe.core.ports import CredentialBackend, Vault
+from scribe.core.ports import CredentialBackend, NeverRecording, RecordingState, Vault
 from scribe.core.tray import TrayMenu
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
@@ -32,6 +32,7 @@ class Services:
     db: Database
     files: FileStore | None
     """None when there is no data folder."""
+    recording: RecordingState
 
 
 def _print_line(line: str) -> None:
@@ -70,4 +71,4 @@ def build_services(
     else:
         db.open()
     files = FileStore(db, paths.files) if paths else None
-    return Services(paths, data_problem, install_type, tray, vault, db, files)
+    return Services(paths, data_problem, install_type, tray, vault, db, files, NeverRecording())

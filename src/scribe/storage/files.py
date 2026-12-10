@@ -61,7 +61,7 @@ class FileStore:
 
         Nothing is listed, and nothing is left behind, unless all of it was saved.
         """
-        _check(name)
+        check_name(name)
         text = json.dumps(dict(details), allow_nan=False)
         with self._db.transaction():
             pass  # no files beside data that cannot be used
@@ -156,7 +156,7 @@ class FileStore:
             return True
 
 
-def _check(name: str) -> None:
+def check_name(name: str) -> None:
     """Refuses, on every system, what is not a plain file name on Windows or Linux."""
     if (
         not _is_text(name)

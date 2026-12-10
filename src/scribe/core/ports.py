@@ -67,6 +67,19 @@ class DataUnavailable(Exception):
     """The app's data cannot be used. The message is safe to show."""
 
 
+class RecordingState(Protocol):
+    """Whether a meeting is being recorded, which some operations must not interrupt."""
+
+    def is_recording(self) -> bool: ...
+
+
+class NeverRecording:
+    """The `RecordingState` of an app that cannot record yet."""
+
+    def is_recording(self) -> bool:
+        return False
+
+
 class SettingsStore(Protocol):
     """Settings by key, with JSON values. Operations raise `DataUnavailable`."""
 

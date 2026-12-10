@@ -66,7 +66,7 @@ def create_backup(db: Database, files: FileStore, root: Path, destination: Path)
         paths = DataPaths(root)
         folder = destination.parent.resolve()
         # Both where the name is and, if it is a link, where it leads.
-        if _is_inside(
+        if is_inside(
             (folder, destination.resolve()), (root, paths.db_dir, files.files_dir, paths.logs)
         ):
             return BackupResult(False, _INSIDE)
@@ -191,7 +191,7 @@ def _create_partial(destination: Path) -> tuple[Path, BinaryIO]:
     raise AssertionError("unreachable")
 
 
-def _is_inside(places: Sequence[Path], folders: Sequence[Path]) -> bool:
+def is_inside(places: Sequence[Path], folders: Sequence[Path]) -> bool:
     """Whether any of `places` is, or is under, any of `folders`.
 
     Folders are compared as the file system knows them, not by their names, which can differ in
