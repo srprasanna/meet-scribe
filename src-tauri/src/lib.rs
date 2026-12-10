@@ -2,6 +2,7 @@
 //! No business logic lives here — it belongs in the Python core (src/scribe).
 
 mod core_process;
+mod restart;
 mod tray;
 mod window;
 
@@ -54,6 +55,9 @@ pub fn run() {
         .manage(core_process::CoreState::default())
         .invoke_handler(tauri::generate_handler![
             core_process::core_endpoint,
+            core_process::core_status,
+            core_process::retry_core,
+            core_process::stop_core,
             window::quit_app
         ])
         .on_window_event(window::on_event)

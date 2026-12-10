@@ -250,7 +250,7 @@ fn run(app: &AppHandle, command: TrayCommand) {
             }
         }
         TrayCommand::Quit => window::quit_app(app.clone()),
-        TrayCommand::Retry => core_process::retry_core(app),
+        TrayCommand::Retry => core_process::retry_from_tray(app),
     }
 }
 
@@ -305,6 +305,7 @@ mod tests {
     fn failed() -> CoreStatus {
         CoreStatus::Failed {
             reason: "boom".into(),
+            log_dir: "logs".into(),
         }
     }
 
