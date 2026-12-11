@@ -54,7 +54,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 
 ## 8. Onboarding
 
-- [ ] 8.1 Add the core step registry and persisted progress (D14), including newly added steps; verify tests for first run, skip, resume, restart and a later added step. (onboarding: Setup is offered on first run; onboarding: The user can skip and resume; onboarding: Later features can add steps)
+- [x] 8.1 Add the core step registry and persisted progress (D14), including newly added steps; verify tests for first run, skip, resume, restart and a later added step. (onboarding: Setup is offered on first run; onboarding: The user can skip and resume; onboarding: Later features can add steps)
 - [ ] 8.2 Add the endpoints, run `pnpm gen:api`, and build the flow, resume entry in Settings and new-step notice; verify UI tests, and document how a later change adds a step. (onboarding: Setup is offered on first run; onboarding: The user can skip and resume; onboarding: Later features can add steps)
 - [ ] 8.3 Add the credential store, start at login and update check steps; verify tests for an unusable store and a failed registration. (onboarding: Foundation setup steps)
 

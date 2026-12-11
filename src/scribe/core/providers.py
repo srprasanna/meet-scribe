@@ -17,6 +17,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from scribe.core.ports import (
     CredentialsRejected,
+    DataBeingReplaced,
     SettingsStore,
     StoreError,
     StoreLocked,
@@ -66,13 +67,6 @@ class UnknownVendor(Exception):
 class NotConfigured(Exception):
     def __init__(self) -> None:
         super().__init__("This vendor is not set up.")
-
-
-class DataBeingReplaced(Exception):
-    def __init__(self) -> None:
-        super().__init__(
-            "Nothing was saved, because your data was being deleted or restored. Try again."
-        )
 
 
 class _Test(TypedDict):

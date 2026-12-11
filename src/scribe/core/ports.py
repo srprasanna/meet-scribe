@@ -68,6 +68,15 @@ class DataUnavailable(Exception):
     """The app's data cannot be used. The message is safe to show."""
 
 
+class DataBeingReplaced(Exception):
+    """Nothing was saved. The message is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Nothing was saved, because your data was being deleted or restored. Try again."
+        )
+
+
 class RecordingState(Protocol):
     """Whether a meeting is being recorded, which some operations must not interrupt."""
 
