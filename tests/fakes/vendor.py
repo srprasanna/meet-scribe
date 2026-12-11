@@ -11,7 +11,7 @@ from scribe.core.registry import CredentialField, ProviderKind, VendorDeclaratio
 class FakeTester:
     """Records each call, waits `delay` seconds, then raises `outcome` if there is one."""
 
-    def __init__(self, outcome: Exception | None = None, delay: float = 0) -> None:
+    def __init__(self, outcome: BaseException | None = None, delay: float = 0) -> None:
         self.outcome = outcome
         self.delay = delay
         self.calls: list[tuple[dict[str, str], float]] = []

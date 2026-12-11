@@ -49,7 +49,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 
 - [x] 7.1 Add vendor declarations, the explicit registry and connection-test port (D13), with a fake vendor in tests only; verify invalid declarations are skipped and an empty kind is reported. (provider-registry: Vendors are listed by provider kind)
 - [x] 7.2 Add save, replace and remove of a vendor's credentials, all-or-nothing, with no network use; verify tests for missing values, store failure and removal failure, and that no response or validation error echoes a secret. (provider-registry: The user can add a vendor's credentials; provider-registry: The user can replace and remove a vendor's credentials)
-- [ ] 7.3 Add the connection test with a 30-second timeout and distinct rejected, unreachable, vendor-error and unreadable results; verify with the fake vendor. (provider-registry: The user can test a connection)
+- [x] 7.3 Add the connection test with a 30-second timeout and distinct rejected, unreachable, vendor-error and unreadable results; verify with the fake vendor. (provider-registry: The user can test a connection)
 - [ ] 7.4 Add the endpoints, run `pnpm gen:api`, and add the providers settings page; verify UI tests for the empty list, form, masked value and each test result, and document how to add a vendor in `src/scribe/providers/__init__.py`. (provider-registry: Vendors are listed by provider kind; provider-registry: The user can test a connection; credential-vault: Stored secrets are only ever shown masked)
 
 ## 8. Onboarding
