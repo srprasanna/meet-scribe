@@ -7,6 +7,8 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 5173, strictPort: true },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
+  // `@/…` imports resolve from tsconfig.app.json `paths` (Chakra snippets use `@/components/ui`).
+  resolve: { tsconfigPaths: true },
   build: { target: 'es2022', outDir: 'dist' },
   test: {
     environment: 'jsdom',
