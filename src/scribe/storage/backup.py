@@ -113,7 +113,7 @@ def _write(
     partial: Path | None = None
     try:
         _snapshot(db, snapshot)
-        partial, out = _create_partial(destination)
+        partial, out = create_partial(destination)
         with out:
             # Files are stored as they are: audio hardly compresses.
             with ZipFile(out, "w", strict_timestamps=False) as archive:
@@ -179,7 +179,7 @@ def _can_read(path: Path) -> bool:
     return True
 
 
-def _create_partial(destination: Path) -> tuple[Path, BinaryIO]:
+def create_partial(destination: Path) -> tuple[Path, BinaryIO]:
     """A new file beside `destination`; one already there is someone else's and is left alone."""
     for number in count():
         suffix = f".partial-{number}" if number else ".partial"

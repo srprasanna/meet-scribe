@@ -64,12 +64,12 @@ def _escapes(value: str) -> Iterator[str]:
     yield html.escape(value)
 
 
-def _forms(value: str) -> set[str]:
+def forms(value: str) -> set[str]:
     once = {value, *_escapes(value)}
     return once | {form for first in once for form in _escapes(first)}
 
 
-def _longest_first(values: set[str]) -> list[str]:
+def longest_first(values: set[str]) -> list[str]:
     return sorted(values, key=len, reverse=True)
 
 
@@ -79,7 +79,7 @@ def _root_pattern(root: Path) -> str:
     text = str(root)
     parts = [
         "(?:"
-        + "|".join(map(re.escape, _longest_first(_forms(part.removesuffix("*")))))
+        + "|".join(map(re.escape, longest_first(forms(part.removesuffix("*")))))
         + ")"
         # A final "*" stands for the rest of a name that the app makes.
         + (r"[\w-]*" if part.endswith("*") else "")
@@ -102,10 +102,10 @@ class Redactor:
             return
         values = [value, value.strip()]
         values += [line for line in value.splitlines() if len(line) >= _MIN_LINE_LENGTH]
-        forms = {form for item in values if len(item) >= MIN_SECRET_LENGTH for form in _forms(item)}
+        found = {form for item in values if len(item) >= MIN_SECRET_LENGTH for form in forms(item)}
         with self._lock:
             # Longest first, so that no secret is cut up by a shorter one inside it.
-            self._secrets = tuple(_longest_first(forms.union(self._secrets)))
+            self._secrets = tuple(longest_first(found.union(self._secrets)))
 
     def set_private_root(self, *paths: Path) -> None:
         """The folders of meeting files: paths inside them are hidden at INFO and above.

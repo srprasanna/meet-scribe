@@ -14,8 +14,8 @@ import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from scribe.logs.redact import Redactor, _forms, _longest_first  # pyright: ignore[reportPrivateUsage]
-from scribe.storage.backup import _create_partial, is_inside  # pyright: ignore[reportPrivateUsage]
+from scribe.logs.redact import Redactor, forms, longest_first
+from scribe.storage.backup import create_partial, is_inside
 
 HOME = "<home>"
 DATA = "<data>"
@@ -43,7 +43,7 @@ def _folder_pattern(folder: Path) -> re.Pattern[str] | None:
     names = [part for part in re.split(r"[\\/]+", text) if part]
     if not folder.is_absolute() or not names:
         return None
-    parts = ["(?:" + "|".join(map(re.escape, _longest_first(_forms(part)))) + ")" for part in names]
+    parts = ["(?:" + "|".join(map(re.escape, longest_first(forms(part)))) + ")" for part in names]
     lead = _SEPARATOR if text.startswith(("/", "\\")) else ""
     # Not followed by more of a name, so that "/home/ab" is not found in "/home/abc".
     return re.compile(f"{lead}{_SEPARATOR.join(parts)}(?!\\w)", re.IGNORECASE)
@@ -142,7 +142,7 @@ def export_bundle(
     """
     _check_destination(logs_dir, destination, data_dir)
     scrub = _Scrubber(redactor, home, data_dir)
-    partial, out = _create_partial(destination)  # never one that is already there
+    partial, out = create_partial(destination)  # never one that is already there
     try:
         with out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr("info.json", _info_json(info, scrub))
