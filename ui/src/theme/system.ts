@@ -24,7 +24,6 @@ export const bannerRecipe = defineRecipe({
       error: { colorPalette: 'red' },
     },
   },
-  defaultVariants: { status: 'info' },
 })
 
 /**
