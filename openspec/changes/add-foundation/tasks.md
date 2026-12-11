@@ -61,7 +61,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 ## 9. Diagnostics export
 
 - [x] 9.1 Add opening the log folder from the core behind a port, showing the path on failure; verify with a fake on both platform branches. (diagnostics: The user can open the log folder)
-- [ ] 9.2 Add bundle export with versions, install type and core status, dropping entries below INFO, redacting again and replacing the home path; verify tests of the contents and a failed destination. (diagnostics: The user can export a diagnostics bundle)
+- [x] 9.2 Add bundle export with versions, install type and core status, dropping entries below INFO, redacting again and replacing the home path; verify tests of the contents and a failed destination. (diagnostics: The user can export a diagnostics bundle)
 - [ ] 9.3 Add the diagnostics settings page and state in the README that there is no telemetry; verify UI tests, and a core test with network access blocked showing that startup and settings changes open no outbound connection. (diagnostics: The user can open the log folder; diagnostics: The user can export a diagnostics bundle; diagnostics: No telemetry or usage analytics)
 
 ## 10. App updates
