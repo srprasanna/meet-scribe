@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { CoreContext, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
+import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import UpdatePanel from './updates/UpdatePanel'
 import { UpdatesProvider, useUpdatesContext } from './updates/UpdatesContext'
@@ -150,7 +151,7 @@ function CoreView({
       if (!client) return <p>Connecting to core…</p>
       return (
         <CoreContext key={run} value={client}>
-          {children}
+          <CoreQueryProvider>{children}</CoreQueryProvider>
         </CoreContext>
       )
   }

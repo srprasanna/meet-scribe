@@ -23,7 +23,8 @@ context: |
   autostart registration, starting and supervising the core. All product behaviour lives in the
   Python core. The UI talks only to the core.
   UI stack (fixed; see CLAUDE.md "UI stack"): React 19 + Vite, Chakra UI v3 for every component
-  and style, zustand for shared client state, zod for validating untrusted input.
+  and style, TanStack Query for all data owned by the core, zustand for shared UI state, zod for
+  validating untrusted input.
 
   Calendars: Microsoft 365 and Google, read-only. A user may connect several accounts at once.
   Reminders are native desktop notifications shortly before each meeting.
@@ -77,8 +78,9 @@ rules:
       with the reason.
     - List risks and how each is mitigated or accepted.
     - For UI work, name the Chakra components and any new theme tokens or recipes,
-      say which state is local, which lives in a zustand store and which is fetched
-      from the core, and which inputs are validated with zod.
+      list the queries and mutations (with their keys and what each mutation
+      invalidates), say which state is local and which lives in a zustand store, and
+      which inputs are validated with zod.
   tasks:
     - Each task names the requirement(s) it satisfies.
     - Each task is completable in under half a day.
