@@ -2,6 +2,7 @@ import type { components } from '../api/schema'
 import ResumeSetup from '../onboarding/ResumeSetup'
 import StartAtLogin from '../StartAtLogin'
 import DataPage from './DataPage'
+import DiagnosticsPage from './DiagnosticsPage'
 import ProvidersPage from './ProvidersPage'
 
 const sections = [
@@ -48,6 +49,7 @@ export default function SettingsPage({
       )}
       {page === '/settings/data' && <DataPage heading="h4" manage />}
       {page === '/settings/providers' && <ProvidersPage />}
+      {page === '/settings/diagnostics' && <DiagnosticsPage />}
     </>
   )
 }
