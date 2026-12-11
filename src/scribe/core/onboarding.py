@@ -10,7 +10,7 @@ import threading
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, cast
 
 from scribe.core.ports import DataBeingReplaced, DataUnavailable, SettingsStore
 
@@ -65,6 +65,31 @@ class _State(TypedDict):
 _KEY = "onboarding"
 
 
+def _parse(stored: object) -> _State | None:
+    """The saved state, or None if it is not in the form this module writes."""
+    if not isinstance(stored, dict):
+        return None
+    saved = cast(dict[str, object], stored)
+    raw_statuses, raw_closed = saved.get("statuses"), saved.get("closed_with")
+    if not isinstance(raw_statuses, dict):
+        return None
+    statuses: dict[str, StepOutcome] = {}
+    for step, status in cast(dict[object, object], raw_statuses).items():
+        if not isinstance(step, str) or status not in ("done", "skipped"):
+            return None
+        statuses[step] = status
+    closed: list[str] | None = None
+    if raw_closed is not None:
+        if not isinstance(raw_closed, list):
+            return None
+        closed = []
+        for step in cast(list[object], raw_closed):
+            if not isinstance(step, str):
+                return None
+            closed.append(step)
+    return _State(statuses=statuses, closed_with=closed)
+
+
 class Onboarding:
     """The app must build exactly one: the lock that keeps changes apart belongs to the instance."""
 
@@ -90,7 +115,7 @@ class Onboarding:
         """Raises `UnknownStep`, `DataUnavailable` or `DataBeingReplaced`."""
         if step_id not in self._ids:
             raise UnknownStep(step_id)
-        with self._changing():
+        with self.changing():
             state = self._read()
             state["statuses"][step_id] = status
             if state["closed_with"] is None and all(i in state["statuses"] for i in self._ids):
@@ -102,7 +127,7 @@ class Onboarding:
 
         Raises `DataUnavailable` or `DataBeingReplaced`.
         """
-        with self._changing():
+        with self.changing():
             state = self._read()
             state["closed_with"] = list(self._ids)
             self._settings.set(_KEY, state)
@@ -123,8 +148,12 @@ class Onboarding:
                 self._pauses += 1
 
     @contextmanager
-    def _changing(self) -> Generator[None]:
-        """One change at a time, as each reads the state and writes all of it back."""
+    def changing(self) -> Generator[None]:
+        """One change at a time, as each reads the state and writes all of it back.
+
+        Raises `DataBeingReplaced` if the data is, or was since the call, being deleted or
+        replaced. Other settings writers use it too, so that they cannot land in new data.
+        """
         pauses = self._pauses
         if pauses % 2:
             raise DataBeingReplaced
@@ -134,8 +163,8 @@ class Onboarding:
             yield
 
     def _read(self) -> _State:
-        state: _State | None = self._settings.get(_KEY)
-        return state or _State(statuses={}, closed_with=None)
+        # Unreadable progress is none: the user is offered setup, rather than the app failing.
+        return _parse(self._settings.get(_KEY)) or _State(statuses={}, closed_with=None)
 
     def _view(self, state: _State) -> OnboardingView:
         statuses, closed_with = state["statuses"], state["closed_with"]

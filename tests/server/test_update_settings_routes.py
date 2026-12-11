@@ -51,3 +51,14 @@ def test_unusable_data_is_reported(client_with: ClientWith) -> None:
     client, _ = client_with(None)
     assert client.get("/updates/settings").status_code == 409
     assert client.put("/updates/settings", json={"auto_check": False}).status_code == 409
+
+
+def test_a_choice_is_not_saved_while_the_data_is_being_replaced(
+    client_with: ClientWith, tmp_path: Path
+) -> None:
+    client, services = client_with(tmp_path)
+    with services.onboarding.paused():
+        response = client.put("/updates/settings", json={"auto_check": False})
+    assert response.status_code == 409
+    assert response.json()["code"] == "data-busy"
+    assert client.get("/updates/settings").json() == {"auto_check": True}

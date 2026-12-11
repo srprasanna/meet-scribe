@@ -8,9 +8,10 @@ import StartAtLogin from '../StartAtLogin'
  * component here is passed over, so the core can be ahead of the UI.
  *
  * A component calls `done` once the user has made their choice, which records the step as done. The
- * flow itself offers Skip and Leave setup, so no step may leave the user without a way on.
+ * `skip` records it as skipped, for a step that was passed without its choice being made. The flow
+ * itself offers Skip and Leave setup, so no step may leave the user without a way on.
  */
-export type StepProps = { done: () => void }
+export type StepProps = { done: () => void; skip: () => void }
 
 export const STEP_NAMES: Record<string, string> = {
   'credential-store': 'Credential store',
@@ -20,7 +21,7 @@ export const STEP_NAMES: Record<string, string> = {
 
 type Store = { usable: boolean; problem: string | null } | 'failed' | undefined
 
-function CredentialStoreStep({ done }: StepProps) {
+function CredentialStoreStep({ done, skip }: StepProps) {
   const core = useCore()
   const [store, setStore] = useState<Store>()
   // Only the answer to the newest question is shown.
@@ -53,7 +54,8 @@ function CredentialStoreStep({ done }: StepProps) {
           {' '}You can continue without it, but you will not be able to save keys until it works.
         </p>
       )}
-      <button type="button" onClick={done}>
+      {/* Done only for a store that was checked and is usable; otherwise the step is not complete. */}
+      <button type="button" onClick={store && store !== 'failed' && store.usable ? done : skip}>
         Continue
       </button>
     </section>

@@ -90,6 +90,26 @@ def test_leaving_again_stops_announcing_added_steps() -> None:
     assert more.view().new_steps == []
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "text",
+        [],
+        {},
+        {"statuses": [], "closed_with": None},
+        {"statuses": {}, "closed_with": "all"},
+        {"statuses": {"credential-store": "maybe"}, "closed_with": None},
+    ],
+)
+def test_a_malformed_stored_value_is_a_first_run(stored: object) -> None:
+    s = FakeSettings()
+    s.set("onboarding", stored)
+    o = Onboarding(s)
+    assert o.view().open and o.view().current == "credential-store"
+    o.record("credential-store", "done")
+    assert o.view().current == "start-at-login"
+
+
 def test_unknown_step_rejected() -> None:
     s = FakeSettings()
     with pytest.raises(KeyError):

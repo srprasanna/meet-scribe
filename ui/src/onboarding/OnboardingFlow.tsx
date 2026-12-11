@@ -93,7 +93,7 @@ export default function OnboardingFlow({
             </li>
           ))}
       </ol>
-      {Step ? <Step key={at} done={() => void record('done')} /> : <p>There is nothing left to set up.</p>}
+      {Step ? <Step key={at} done={() => void record('done')} skip={() => void record('skipped')} /> : <p>There is nothing left to set up.</p>}
       {failed && <p role="alert">That could not be saved. Try again, skip this step or leave setup.</p>}
       <p>
         {Step && (

@@ -177,9 +177,9 @@ class ProviderService:
         block ends is refused, or it would put credentials back.
 
         Lock order: this, then `Onboarding.paused`, then `FileStore.paused`, then
-        `Database.locked`. This one is first
-        because it can wait without limit for the credential store, which must not happen while
-        files are kept from being saved. Operations take the database's lock while they hold it.
+        `Database.locked`. This one is first because it can wait without limit for the credential
+        store, which must not happen while files are kept from being saved. Operations take the
+        database's lock while they hold it.
         """
         with self._lock:
             self._pauses += 1

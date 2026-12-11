@@ -30,4 +30,6 @@ def update_settings(services: Running) -> UpdateSettingsInfo:
 
 @router.put("/updates/settings", operation_id="saveUpdateSettings", status_code=204)
 def save_update_settings(change: UpdateSettingsChange, services: Running) -> None:
-    UpdateSettings(services.db).set_auto_check(change.auto_check)
+    # Held apart from delete all and restore, or the choice could land in the new data.
+    with services.onboarding.changing():
+        UpdateSettings(services.db).set_auto_check(change.auto_check)

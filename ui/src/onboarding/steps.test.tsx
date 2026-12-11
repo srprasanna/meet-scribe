@@ -43,13 +43,14 @@ function fakeCore() {
 
 function show(id: string, client: ReturnType<typeof fakeCore>['client']) {
   const done = vi.fn()
+  const skip = vi.fn()
   const Step = STEP_COMPONENTS[id]!
   render(
     <CoreContext value={client}>
-      <Step done={done} />
+      <Step done={done} skip={skip} />
     </CoreContext>,
   )
-  return done
+  return Object.assign(done, { skip })
 }
 
 beforeEach(() => {
@@ -92,7 +93,29 @@ describe('credential store', () => {
     await click('Check again')
     await screen.findByRole('alert')
     await click('Continue')
-    expect(done).toHaveBeenCalled()
+    expect(done.skip).toHaveBeenCalled()
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  test('continuing without a usable store records the step as skipped, not done', async () => {
+    const { core, client } = fakeCore()
+    core.store = { usable: false, problem: 'Locked.' }
+    const done = show('credential-store', client)
+    await screen.findByRole('alert')
+    await click('Continue')
+    expect(done.skip).toHaveBeenCalledTimes(1)
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  test('continuing before the check has answered records the step as skipped', async () => {
+    const { client } = fakeCore()
+    const never = createClient<paths>({ baseUrl: 'http://127.0.0.1:1', fetch: () => new Promise<Response>(() => {}) })
+    void client
+    const done = show('credential-store', never)
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+    await click('Continue')
+    expect(done.skip).toHaveBeenCalledTimes(1)
+    expect(done).not.toHaveBeenCalled()
   })
 
   test('a check that fails can be tried again and does not stop the user', async () => {
@@ -105,6 +128,16 @@ describe('credential store', () => {
     expect(await screen.findByText('Keys can be stored safely.')).toBeInTheDocument()
     await click('Continue')
     expect(done).toHaveBeenCalled()
+  })
+
+  test('a failed check that is not repeated records the step as skipped', async () => {
+    const { core, client } = fakeCore()
+    core.storeFails = true
+    const done = show('credential-store', client)
+    await screen.findByRole('alert')
+    await click('Continue')
+    expect(done.skip).toHaveBeenCalledTimes(1)
+    expect(done).not.toHaveBeenCalled()
   })
 })
 
