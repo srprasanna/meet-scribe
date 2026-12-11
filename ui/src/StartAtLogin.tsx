@@ -3,6 +3,7 @@ import { Stack } from '@chakra-ui/react'
 import { autostart } from './api/shell'
 import { Banner } from './components/Banner'
 import { Checkbox } from './components/ui/checkbox'
+import { useCheckboxSync } from './components/useCheckboxSync'
 
 /** `enabled` is only ever what the OS has just answered; without it no state is claimed. */
 type View = { enabled?: boolean; error?: string; busy?: boolean }
@@ -21,7 +22,7 @@ export default function StartAtLogin({
   // Only the answer to the newest question is shown.
   const newest = useRef(0)
   const changing = useRef(false)
-  const input = useRef<HTMLInputElement>(null)
+  const input = useCheckboxSync()
 
   useEffect(() => {
     const read = async () => {
@@ -52,8 +53,8 @@ export default function StartAtLogin({
     const enabled = await readEntry()
     changing.current = false
     const ok = accepted && enabled === wanted
-    // The Chakra checkbox's input is not controlled by React: put it back to what the OS answered.
-    if (input.current && enabled !== undefined) input.current.checked = enabled
+    // Put the checkbox back to what the OS answered.
+    if (enabled !== undefined) input.sync(enabled)
     setView({ enabled, error: ok ? undefined : `Could not turn start at login ${wanted ? 'on' : 'off'}.` })
     onResult?.(ok)
   }
@@ -62,7 +63,7 @@ export default function StartAtLogin({
     <Stack gap="2">
       {view.enabled !== undefined && (
         <Checkbox
-          ref={input}
+          ref={input.ref}
           checked={view.enabled}
           disabled={view.busy}
           onCheckedChange={(e) => void change(e.checked === true)}

@@ -2,6 +2,7 @@ import { Button, Heading, Stack, Text } from '@chakra-ui/react'
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { useCore } from '../api/client'
 import { Checkbox } from '../components/ui/checkbox'
+import { useCheckboxSync } from '../components/useCheckboxSync'
 import StartAtLogin from '../StartAtLogin'
 
 /**
@@ -85,7 +86,7 @@ function UpdateChecksStep({ done }: StepProps) {
   const [autoCheck, setAutoCheck] = useState<boolean>()
   const [state, setState] = useState<'loading' | 'idle' | 'saving' | 'failed'>('loading')
   const alive = useRef(true)
-  const input = useRef<HTMLInputElement>(null)
+  const input = useCheckboxSync()
 
   useEffect(() => {
     alive.current = true
@@ -108,8 +109,8 @@ function UpdateChecksStep({ done }: StepProps) {
     if (!alive.current) return
     // What is shown is what was saved.
     if (answer?.response.ok) setAutoCheck(wanted)
-    // The Chakra checkbox's input is not controlled by React: put it back to what is saved.
-    else if (input.current) input.current.checked = autoCheck ?? false
+    // Put the checkbox back to what is saved.
+    else input.sync(autoCheck ?? false)
     setState(answer?.response.ok ? 'idle' : 'failed')
   }
 
@@ -119,7 +120,7 @@ function UpdateChecksStep({ done }: StepProps) {
       <Text>Meet Scribe can look for new versions by itself. It asks before installing anything.</Text>
       {autoCheck !== undefined && (
         <Checkbox
-          ref={input}
+          ref={input.ref}
           checked={autoCheck}
           disabled={state === 'saving'}
           onCheckedChange={(e) => void change(e.checked === true)}

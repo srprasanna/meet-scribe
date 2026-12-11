@@ -42,7 +42,9 @@ export default function Confirmation({ title, action, disabled, onConfirm, onCan
         </DialogBody>
         <DialogFooter>
           <HStack gap="2">
-            {/* Focused, so that a key pressed by habit changes nothing. */}
+            {/* Focused, so that a key pressed by habit changes nothing. `initialFocusEl` focuses it in
+                the app; `autoFocus` is set too because the dialog's focus step depends on layout, which
+                jsdom (the tests) does not have, so there only `autoFocus` puts focus on Cancel. */}
             <Button type="button" autoFocus ref={cancelRef} onClick={onCancel}>
               Cancel
             </Button>
