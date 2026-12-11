@@ -21,7 +21,7 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 - [x] 3.2 `updates/*` and `pages/UpdatesPage.tsx` (replace the inline `style` with a Chakra `pre` box)
 - [x] 3.3 `Confirmation.tsx`, `DataActions.tsx`, `pages/DataPage.tsx`, `pages/DataControls.tsx` (Dialog snippet; focus still lands on Cancel)
 - [x] 3.4 `pages/DiagnosticsPage.tsx`, `pages/SettingsPage.tsx`, `pages/ProvidersPage.tsx`, `pages/VendorSettings.tsx`
-- [ ] 3.5 `onboarding/*` and `StartAtLogin.tsx`
+- [x] 3.5 `onboarding/*` and `StartAtLogin.tsx`
 - [ ] 3.6 Switch remaining tests to `renderWithProviders`; change queries only where Chakra changed role or name
 - [ ] 3.7 Keep each screen's current `useEffect`/`useState` fetching as is; add no data-fetching library
 - [ ] 3.8 Confirm no raw `<button>`, `<input>`, `<select>` or `style={{` remains (`grep` in `src`, excluding `components/ui/`)
