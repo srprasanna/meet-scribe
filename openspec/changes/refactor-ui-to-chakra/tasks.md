@@ -22,18 +22,18 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 - [x] 3.3 `Confirmation.tsx`, `DataActions.tsx`, `pages/DataPage.tsx`, `pages/DataControls.tsx` (Dialog snippet; focus still lands on Cancel)
 - [x] 3.4 `pages/DiagnosticsPage.tsx`, `pages/SettingsPage.tsx`, `pages/ProvidersPage.tsx`, `pages/VendorSettings.tsx`
 - [x] 3.5 `onboarding/*` and `StartAtLogin.tsx`
-- [ ] 3.6 Switch remaining tests to `renderWithProviders`; change queries only where Chakra changed role or name
-- [ ] 3.7 Keep each screen's current `useEffect`/`useState` fetching as is; add no data-fetching library
-- [ ] 3.8 Confirm no raw `<button>`, `<input>`, `<select>` or `style={{` remains (`grep` in `src`, excluding `components/ui/`)
+- [x] 3.6 Switch remaining tests to `renderWithProviders`; change queries only where Chakra changed role or name
+- [x] 3.7 Keep each screen's current `useEffect`/`useState` fetching as is; add no data-fetching library
+- [x] 3.8 Confirm no raw `<button>`, `<input>`, `<select>` or `style={{` remains (`grep` in `src`, excluding `components/ui/`)
 
 ## 4. Preflight
 
-- [ ] 4.1 Delete `src/index.css` and its import in `main.tsx`
-- [ ] 4.2 Delete `preflight: false` and its comment from `system.ts`
+- [x] 4.1 Delete `src/index.css` and its import in `main.tsx`
+- [x] 4.2 Delete `preflight: false` and its comment from `system.ts`
 - [ ] 4.3 Check every screen by eye in light and dark and by keyboard; fix with tokens
 
 ## 5. Finish
 
-- [ ] 5.1 `pnpm check` passes with no test deleted or skipped; `schema.d.ts` unchanged
-- [ ] 5.2 `openspec validate refactor-ui-to-chakra --strict` passes
+- [x] 5.1 `pnpm check` passes with no test deleted or skipped; `schema.d.ts` unchanged
+- [x] 5.2 `openspec validate refactor-ui-to-chakra --strict` passes
 - [ ] 5.3 `docs/plans/YYYY-MM-DD-refactor-ui-to-chakra.md` written via `superpowers:writing-plans`; `superpowers:verification-before-completion` evidence in the PR; then `openspec archive refactor-ui-to-chakra`
