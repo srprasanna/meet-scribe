@@ -108,9 +108,16 @@ export function DataActionsProvider({ children }: { children: ReactNode }) {
     running.current = true
     setProgress(doing)
     setOutcome(undefined)
-    const result = await work()
-    running.current = false
-    setProgress(undefined)
+    let result: Outcome
+    try {
+      result = await work()
+    } catch {
+      // Not what the error says: it may name what was being worked on.
+      result = failed('The action could not be completed, so it is not known what was changed.')
+    } finally {
+      running.current = false
+      setProgress(undefined)
+    }
     setOutcome(result)
     if (changesData) setVersion((n) => n + 1)
   }

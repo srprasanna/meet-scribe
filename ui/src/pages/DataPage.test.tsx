@@ -340,3 +340,17 @@ test('shows progress and allows nothing else until the answer comes, however lon
   for (const name of [backUp, restore, deleteAll]) expect(button(name)).toBeEnabled()
   expect(post).toHaveBeenCalledTimes(1)
 })
+
+test('an action that throws ends as a failure and frees the buttons for another try', async () => {
+  const post = show(ok, () => {
+    throw new Error('raw')
+  })
+  await ready()
+  await click(backUp)
+  expect(await screen.findByRole('alert')).toHaveTextContent('could not be completed')
+  expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  for (const name of [backUp, restore, deleteAll]) expect(button(name)).toBeEnabled()
+  await click('Dismiss')
+  await click(backUp)
+  expect(post).toHaveBeenCalledTimes(2)
+})
