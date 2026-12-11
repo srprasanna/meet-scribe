@@ -3,6 +3,10 @@
 Each release has a `## <version>` section. The release workflow publishes that section as the
 release notes, and the app shows them when an update is available.
 
+## 0.1.1
+
+Test release used to check in-app updating from 0.1.0. It has no changes you need to know about.
+
 ## 0.1.0
 
 First release: the app shell and the groundwork later features build on.

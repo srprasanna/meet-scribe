@@ -1,6 +1,6 @@
 [project]
 name = "meet-scribe"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local-first meeting scribe for Windows and Linux"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
 license-files = ["LICENSE.md"]

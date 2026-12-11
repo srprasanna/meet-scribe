@@ -1,6 +1,6 @@
 [package]
 name = "meet-scribe"
-version = "0.1.0"
+version = "0.1.1"
 description = "Meet Scribe desktop shell"
 license-file = "../LICENSE.md"
 edition = "2024"
