@@ -12,9 +12,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from scribe.core.ports import DataUnavailable, StoreError, StoreLocked, StoreUnavailable
-from scribe.core.providers import (
+from scribe.core.onboarding import UnknownStep
+from scribe.core.ports import (
     DataBeingReplaced,
+    DataUnavailable,
+    StoreError,
+    StoreLocked,
+    StoreUnavailable,
+)
+from scribe.core.providers import (
     MissingFields,
     NotConfigured,
     UnknownVendor,
@@ -116,6 +122,7 @@ def _missing_fields(request: Request, error: Exception) -> JSONResponse:
 # Errors whose own message is what the user is told.
 _TOLD: dict[type[Exception], tuple[int, str]] = {
     UnknownVendor: (404, "unknown-vendor"),
+    UnknownStep: (404, "unknown-step"),
     NotConfigured: (409, "not-configured"),
     DataBeingReplaced: (409, "data-busy"),
     SecretRejected: (422, "secret-rejected"),

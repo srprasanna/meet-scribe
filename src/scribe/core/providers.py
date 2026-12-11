@@ -176,7 +176,8 @@ class ProviderService:
         Waits for those under way, except for a vendor being asked. A save asked for before the
         block ends is refused, or it would put credentials back.
 
-        Lock order: this, then `FileStore.paused`, then `Database.locked`. This one is first
+        Lock order: this, then `Onboarding.paused`, then `FileStore.paused`, then
+        `Database.locked`. This one is first
         because it can wait without limit for the credential store, which must not happen while
         files are kept from being saved. Operations take the database's lock while they hold it.
         """

@@ -49,6 +49,7 @@ function fakeCore(data: DataInfo | undefined) {
     if (core.conflict) return Response.json(core.conflict, { status: 409 })
     if (path === '/providers') return Response.json({ kinds: [] })
     if (path === '/credential-store') return Response.json({ usable: true, problem: null })
+    if (path === '/onboarding') return Response.json({ open: false, current: null, new_steps: [], steps: [] })
     return Response.json({ status: 'ok', version: '0.1.0' })
   }
   vi.mocked(createCoreClient).mockImplementation(

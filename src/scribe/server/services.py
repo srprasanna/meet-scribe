@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import get_args
 
 from scribe.core.datadir import DataPaths, InstallType
+from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
     CredentialBackend,
     NeverRecording,
@@ -64,6 +65,7 @@ class Services:
     recording: RecordingState
     registry: ProviderRegistry
     providers: ProviderService
+    onboarding: Onboarding
     logging: LoggingHandle | None = None
     """None until logging is set up."""
 
@@ -87,8 +89,8 @@ def build_services(
 ) -> Services:
     """Never raises for an unusable data folder or database: the core still serves and reports it.
 
-    The only place a vault and a provider service are built: each has a lock that works only if
-    there is exactly one.
+    The only place a vault, a provider service and the onboarding are built: each has a lock that
+    works only if there is exactly one.
     """
     install_type: InstallType = next(
         (name for name in get_args(InstallType) if name == env.get(INSTALL_TYPE_ENV)), "unknown"
@@ -118,6 +120,7 @@ def build_services(
         NeverRecording(),
         registry,
         ProviderService(registry, vault, db),
+        Onboarding(db),
     )
 
 
@@ -151,7 +154,7 @@ def restore(services: Services, source: Path) -> None:
         raise refused("There is no data folder to restore a backup into.")
     refuse_if_recording(services.recording)  # a recording must not be waited for below
     refuse_if_inside(source, paths.root)  # before anything in there is removed
-    with services.providers.paused(), files.paused(), db.locked():
+    with services.providers.paused(), services.onboarding.paused(), files.paused(), db.locked():
         if db.state is DataState.UNWRITABLE:
             # Look again: it may be readable now, and hold what must not be restored over.
             services.data_problem = _open_data(paths, db)
@@ -188,7 +191,7 @@ def delete_all(services: Services) -> DeleteResult:
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with services.providers.paused(), files.paused(), db.locked():
+    with services.providers.paused(), services.onboarding.paused(), files.paused(), db.locked():
         _refuse_delete_if_recording(services)
         credentials_problem = _remove_credentials(services.vault)
         state, problem = db.state, db.problem

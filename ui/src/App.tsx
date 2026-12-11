@@ -5,18 +5,36 @@ import type { components } from './api/schema'
 import { onNavigate } from './api/shell'
 import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
+import OnboardingFlow from './onboarding/OnboardingFlow'
+import ResumeSetup from './onboarding/ResumeSetup'
+import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
 
 type DataState = components['schemas']['DataState']
+type OnboardingView = components['schemas']['OnboardingView']
+
+/**
+ * Whether the setup flow is shown. "auto": as the core asks. "resumed": the user asked for it.
+ * "away": not, because the user left it or went to another page.
+ */
+type Setup = 'auto' | 'resumed' | 'away'
+
+type PagesProps = {
+  page: string
+  onPage: (page: string) => void
+  setup: Setup
+  onSetup: (setup: Setup) => void
+}
 
 type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'error'; message: string }
 
 /** Everything that needs a running core. Mounted again for each core, so it checks again. */
-function Pages({ page, onPage }: { page: string; onPage: (page: string) => void }) {
+function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const core = useCore()
   const [check, setCheck] = useState<Check>({ kind: 'checking' })
   const [dataState, setDataState] = useState<DataState>()
+  const [onboarding, setOnboarding] = useState<OnboardingView>()
 
   useEffect(() => {
     let cancelled = false
@@ -24,13 +42,19 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
       const { data } = await core.GET('/data')
       if (!data) throw new Error('data check failed')
       if (!cancelled) setDataState(data.state)
+      return data.state
     }
     // Should the re-read fail, the request that met the problem still reports it.
     const unwatch = watchDataUnavailable(core, () => void readData().catch(() => {}))
     ;(async () => {
       try {
         // Asked first: nothing else may be offered while the data cannot be used.
-        await readData()
+        const state = await readData()
+        // Never setup's failure: the user must still reach the app.
+        if (state === 'ok') {
+          const answer = await core.GET('/onboarding').catch(() => undefined)
+          if (!cancelled) setOnboarding(answer?.data)
+        }
         const health = await core.GET('/health')
         if (!health.data) throw new Error('health check failed')
         if (!cancelled) setCheck({ kind: 'ok', version: health.data.version })
@@ -47,7 +71,16 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
   if (check.kind === 'checking') return <p>Connecting to core…</p>
   if (check.kind === 'error') return <p role="alert">Core unavailable: {check.message}</p>
   if (dataState !== 'ok') return <DataPage key="alert" />
+  // Setup comes first, but only the data alert, above, is before it.
+  if (onboarding && (setup === 'resumed' || (setup === 'auto' && onboarding.open))) {
+    return <OnboardingFlow view={onboarding} onView={setOnboarding} onClose={() => onSetup('away')} />
+  }
+  const resume = (view: OnboardingView) => {
+    setOnboarding(view)
+    onSetup('resumed')
+  }
   const inSettings = page.startsWith('/settings')
+  const newSteps = onboarding?.new_steps.filter((id) => STEP_COMPONENTS[id]) ?? []
   return (
     <>
       <nav aria-label="Main">
@@ -58,8 +91,14 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
           Settings
         </button>
       </nav>
+      {newSteps.length > 0 && (
+        <section role="status">
+          <p>{newSteps.length === 1 ? 'A new setup step is available.' : 'New setup steps are available.'}</p>
+          <ResumeSetup label="Open setup" onResume={resume} />
+        </section>
+      )}
       {inSettings ? (
-        <SettingsPage page={page} onNavigate={onPage} />
+        <SettingsPage page={page} onNavigate={onPage} onResumeSetup={resume} />
       ) : (
         <>
           <p>Core {check.version} connected</p>
@@ -71,17 +110,30 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
 }
 
 /** Mounted again when the data may have changed, so that everything reads it again. */
-function CurrentPages(props: Parameters<typeof Pages>[0]) {
+function CurrentPages(props: PagesProps) {
   const { version } = useDataActions()
   return <Pages key={version} {...props} />
 }
 
-export default function App() {
-  // Held above the core gate, so a page asked for while the core is not ready is not lost.
+/** Which page, and whether setup is in the way. Held above the core gate, so neither is lost with it. */
+function Window() {
+  const { version } = useDataActions()
   const [page, setPage] = useState('/')
+  const [setup, setSetup] = useState<Setup>('auto')
+  // New data starts setup afresh: after delete all it is a first run, and a restore brings its own.
+  const [dataVersion, setDataVersion] = useState(version)
+  if (dataVersion !== version) {
+    setDataVersion(version)
+    setSetup('auto')
+  }
 
   useEffect(() => {
-    const subscription = onNavigate(setPage)
+    // A page asked for by the shell, from the tray for one, comes before setup, which stays open
+    // for the next start.
+    const subscription = onNavigate((requested) => {
+      setPage(requested)
+      setSetup('away')
+    })
     return () => {
       // A failure to listen means there is no shell, which CoreGate reports.
       subscription.then(
@@ -92,12 +144,18 @@ export default function App() {
   }, [])
 
   return (
+    <CoreGate>
+      <CurrentPages page={page} onPage={setPage} setup={setup} onSetup={setSetup} />
+    </CoreGate>
+  )
+}
+
+export default function App() {
+  return (
     <main>
       <h1>Meet Scribe</h1>
       <DataActionsProvider>
-        <CoreGate>
-          <CurrentPages page={page} onPage={setPage} />
-        </CoreGate>
+        <Window />
       </DataActionsProvider>
     </main>
   )

@@ -1,3 +1,5 @@
+import type { components } from '../api/schema'
+import ResumeSetup from '../onboarding/ResumeSetup'
 import StartAtLogin from '../StartAtLogin'
 import DataPage from './DataPage'
 import ProvidersPage from './ProvidersPage'
@@ -9,7 +11,15 @@ const sections = [
   { page: '/settings/diagnostics', name: 'Diagnostics' },
 ]
 
-export default function SettingsPage({ page, onNavigate }: { page: string; onNavigate: (page: string) => void }) {
+export default function SettingsPage({
+  page,
+  onNavigate,
+  onResumeSetup,
+}: {
+  page: string
+  onNavigate: (page: string) => void
+  onResumeSetup: (view: components['schemas']['OnboardingView']) => void
+}) {
   const section = sections.find((s) => s.page === page)
   return (
     <>
@@ -26,7 +36,16 @@ export default function SettingsPage({ page, onNavigate }: { page: string; onNav
           </button>
         ))}
       </nav>
-      {section ? <h3>{section.name}</h3> : <StartAtLogin />}
+      {section ? (
+        <h3>{section.name}</h3>
+      ) : (
+        <>
+          <StartAtLogin />
+          <p>
+            <ResumeSetup label="Resume setup" onResume={onResumeSetup} />
+          </p>
+        </>
+      )}
       {page === '/settings/data' && <DataPage heading="h4" manage />}
       {page === '/settings/providers' && <ProvidersPage />}
     </>
