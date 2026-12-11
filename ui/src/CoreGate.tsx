@@ -3,7 +3,7 @@ import { CoreContext, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import UpdatePanel from './updates/UpdatePanel'
-import { UpdatesProvider } from './updates/UpdatesContext'
+import { UpdatesProvider, useUpdatesContext } from './updates/UpdatesContext'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -83,13 +83,33 @@ export default function CoreGate({ children }: { children: ReactNode }) {
   const state = useCoreState()
   return (
     <UpdatesProvider core={state.client}>
+      <Window {...state}>{children}</Window>
+    </UpdatesProvider>
+  )
+}
+
+/**
+ * While an update installs the core is stopped, which shows as starting: that must not hide what
+ * is going on, so the installing view stands outside the gate.
+ */
+function Window({ children, ...state }: ReturnType<typeof useCoreState> & { children: ReactNode }) {
+  const { install, update } = useUpdatesContext()
+  if (install.phase === 'installing') {
+    return (
+      <p role="status">
+        Installing Meet Scribe{update ? ` ${update.version}` : ''}. It restarts by itself when this is done.
+      </p>
+    )
+  }
+  return (
+    <>
       <CoreView {...state}>{children}</CoreView>
       <p>
         <button type="button" onClick={() => void quitApp()}>
           Quit
         </button>
       </p>
-    </UpdatesProvider>
+    </>
   )
 }
 

@@ -5,7 +5,7 @@ import CoreGate from './CoreGate'
 import { useCore, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
-import { checkForUpdate } from './api/updates'
+import { checkForUpdate, downloadUpdate, installAndRelaunch } from './api/updates'
 import { fakeShell } from './test-shell'
 
 vi.mock('./api/shell')
@@ -90,6 +90,26 @@ test('still offers Check for updates when the core has failed, so an update can 
   expect(checkForUpdate).toHaveBeenCalledTimes(1)
   expect(screen.getByText('Version 0.9.0 is available.')).toBeInTheDocument()
   expect(screen.getByText('Repairs the core')).toBeInTheDocument()
+})
+
+test('shows the install while the core is stopped for it, then the gate again if it fails', async () => {
+  const shell = fakeShell({ state: 'failed', reason: 'the core stopped', logDir: '' })
+  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.9.0', body: 'x' } as never)
+  vi.mocked(downloadUpdate).mockResolvedValue()
+  let fail: (e: Error) => void = () => {}
+  vi.mocked(installAndRelaunch).mockImplementation(() => new Promise((_, reject) => (fail = reject)))
+  await show()
+  await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Check for updates' })))
+  await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Install' })))
+  // Stopping the core shows as starting, which must not hide the install.
+  await act(async () => shell.status({ state: 'starting' }))
+  expect(screen.getByRole('status')).toHaveTextContent('Installing Meet Scribe 0.9.0')
+  expect(screen.queryByText('Starting Meet Scribe', { exact: false })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Quit' })).not.toBeInTheDocument()
+  await act(async () => fail(new Error('refused')))
+  expect(screen.getByText('Starting Meet Scribe…')).toBeInTheDocument()
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(screen.getByText('child')).toBeInTheDocument()
 })
 
 test('names no log folder when there is none', async () => {

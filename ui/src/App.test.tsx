@@ -273,3 +273,17 @@ test('tells the user of an update found by a check, and shows its notes on the u
   fireEvent.click(screen.getByRole('button', { name: 'See what changed' }))
   expect(await screen.findByText('What changed')).toBeInTheDocument()
 })
+
+test('Later hides the notice in the main window but the update stays on the updates page', async () => {
+  fakeShell()
+  const core = fakeCore(usable)
+  core.updates = { check_due: true, available: null }
+  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
+  render(<App />)
+  await screen.findByText('Version 0.2.0 of Meet Scribe is available.')
+  fireEvent.click(screen.getByRole('button', { name: 'Later' }))
+  expect(screen.queryByText('Version 0.2.0 of Meet Scribe is available.')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Updates' }))
+  expect(await screen.findByText('Version 0.2.0 is available.')).toBeInTheDocument()
+})

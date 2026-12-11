@@ -1,3 +1,4 @@
+import InstallControls from './InstallControls'
 import { useUpdatesContext } from './UpdatesContext'
 import { useAvailable } from './useAvailable'
 
@@ -27,6 +28,7 @@ export default function UpdatePanel() {
       {status === 'upToDate' && !available && <p role="status">Meet Scribe is up to date.</p>}
       {status === 'failed' && <p role="alert">The update check failed. Meet Scribe may not be up to date.</p>}
       {available && <UpdateNotes {...available} />}
+      {available && <InstallControls />}
       <p>{last ? `Last successful check: ${last}` : 'No check has succeeded yet.'}</p>
     </section>
   )

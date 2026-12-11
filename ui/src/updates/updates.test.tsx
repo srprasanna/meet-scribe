@@ -3,7 +3,7 @@ import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import type { CoreClient } from '../api/client'
 import type { components, paths } from '../api/schema'
-import { checkForUpdate } from '../api/updates'
+import { RELEASES_URL, checkForUpdate, downloadUpdate, installAndRelaunch } from '../api/updates'
 import UpdatesPage from '../pages/UpdatesPage'
 import { UpdatesProvider } from './UpdatesContext'
 import { POLL_MS } from './useUpdates'
@@ -30,6 +30,7 @@ function fakeCore(initial: Partial<View> = {}) {
     posted: [] as unknown[],
     gets: 0,
     failPost: false,
+    down: false,
     client: undefined as unknown as CoreClient,
   }
   const answer = async (request: Request) => {
@@ -39,12 +40,16 @@ function fakeCore(initial: Partial<View> = {}) {
       core.posted.push(await request.json())
       return new Response(null, { status: 204 })
     }
+    if (core.down) throw new TypeError('connection lost')
     core.gets += 1
+    order.push('GET /updates')
     return Response.json(core.view)
   }
   core.client = createClient<paths>({ baseUrl: 'http://127.0.0.1:1', fetch: answer })
   return core
 }
+
+const order: string[] = []
 
 const found = (version: string, body?: string) => ({ version, body }) as never
 
@@ -62,6 +67,7 @@ const click = (name: string) => act(async () => void fireEvent.click(screen.getB
 
 beforeEach(() => {
   vi.resetAllMocks()
+  order.length = 0
 })
 
 test('an automatic check that is due runs once and its failure raises no alert but is posted', async () => {
@@ -181,4 +187,122 @@ test('checks by hand without a core, and reports it', async () => {
   await show(null)
   await click('Check for updates')
   expect(screen.getByText('Version 0.5.0 is available.')).toBeInTheDocument()
+})
+
+describe('installing', () => {
+  const available = async (view: Partial<View> = {}, version = '0.2.0', body = 'Notes') => {
+    const core = fakeCore(view)
+    vi.mocked(checkForUpdate).mockResolvedValue(found(version, body))
+    vi.mocked(downloadUpdate).mockImplementation(async () => void order.push('download'))
+    vi.mocked(installAndRelaunch).mockImplementation(async () => void order.push('install'))
+    await show(core.client)
+    await click('Check for updates')
+    return core
+  }
+
+  test('nothing is downloaded before Install is clicked, and Later leaves the update listed', async () => {
+    await available()
+    expect(downloadUpdate).not.toHaveBeenCalled()
+    await click('Later')
+    expect(downloadUpdate).not.toHaveBeenCalled()
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+    expect(screen.getByText('Version 0.2.0 is available.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Install' })).toBeEnabled()
+  })
+
+  test('downloads, asks the core again, then installs', async () => {
+    await available()
+    order.length = 0
+    await click('Install')
+    expect(order).toEqual(['download', 'GET /updates', 'install'])
+  })
+
+  test('does not install when the second answer says no, and asks again once allowed', async () => {
+    const core = await available()
+    core.view = { ...core.view, install_allowed: false, blocked_reason: 'A recording is in progress.' }
+    await click('Install')
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('A recording is in progress.')
+    core.view = { ...core.view, install_allowed: true, blocked_reason: null }
+    await click('Install')
+    expect(installAndRelaunch).toHaveBeenCalledTimes(1)
+    expect(downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  test('does not install when the core cannot be asked', async () => {
+    const core = await available()
+    core.down = true
+    await click('Install')
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+  })
+
+  test('a recording disables Install and says why', async () => {
+    await available({ install_allowed: false, blocked_reason: 'A recording is in progress.' })
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+    expect(screen.getByText('A recording is in progress.')).toBeInTheDocument()
+  })
+
+  test('a download that fails is reported and can be tried again', async () => {
+    await available()
+    vi.mocked(downloadUpdate).mockRejectedValueOnce(new Error('signature mismatch'))
+    await click('Install')
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be downloaded or did not pass verification')
+    expect(screen.getByRole('alert')).toHaveTextContent('signature mismatch')
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+    await click('Try again')
+    expect(downloadUpdate).toHaveBeenCalledTimes(2)
+    expect(installAndRelaunch).toHaveBeenCalledTimes(1)
+  })
+
+  test('an install that fails is reported, keeps the app usable, and offers the releases page', async () => {
+    await available({ install_type: 'appimage' })
+    vi.mocked(installAndRelaunch).mockRejectedValueOnce(new Error('Permission denied'))
+    await click('Install')
+    expect(screen.getByRole('alert')).toHaveTextContent('could not be installed')
+    expect(screen.getByRole('alert')).toHaveTextContent('Permission denied')
+    expect(screen.getByRole('link', { name: RELEASES_URL })).toHaveAttribute('href', RELEASES_URL)
+    // The same download is installed again; it is not fetched twice.
+    await click('Try again')
+    expect(downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(installAndRelaunch).toHaveBeenCalledTimes(2)
+  })
+
+  test('a deb install is guided: version, notes, link and command, and no Install button', async () => {
+    await available({
+      install_type: 'deb',
+      self_updating: false,
+      install_allowed: false,
+      blocked_reason: 'Not updated.',
+    })
+    expect(screen.getByText('Version 0.2.0 is available.')).toBeInTheDocument()
+    expect(screen.getByText('Notes')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: RELEASES_URL })).toBeInTheDocument()
+    expect(screen.getByText('sudo apt install ./<file>.deb')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
+  })
+
+  test('an unknown install gets the link only', async () => {
+    await available({ install_type: 'unknown', self_updating: false, install_allowed: false })
+    expect(screen.getByRole('link', { name: RELEASES_URL })).toBeInTheDocument()
+    expect(screen.queryByText(/sudo apt/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
+  })
+
+  test('with no core, install goes ahead without asking it', async () => {
+    vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
+    vi.mocked(downloadUpdate).mockResolvedValue()
+    vi.mocked(installAndRelaunch).mockResolvedValue()
+    await show(null)
+    await click('Check for updates')
+    await click('Install')
+    expect(installAndRelaunch).toHaveBeenCalledTimes(1)
+  })
+
+  test('checking again is not possible while installing', async () => {
+    await available()
+    vi.mocked(installAndRelaunch).mockReturnValue(new Promise(() => {}))
+    await click('Install')
+    vi.mocked(checkForUpdate).mockClear()
+    expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+  })
 })

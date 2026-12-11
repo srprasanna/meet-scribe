@@ -2,10 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Update } from '@tauri-apps/plugin-updater'
 import type { CoreClient } from '../api/client'
 import type { components } from '../api/schema'
-import { checkForUpdate } from '../api/updates'
+import { checkForUpdate, downloadUpdate, installAndRelaunch } from '../api/updates'
 
 export type UpdatesView = components['schemas']['UpdatesInfo']
 export type CheckStatus = 'idle' | 'checking' | 'upToDate' | 'available' | 'failed'
+
+/** Where an install has got to. Only `installing` has the app stopped: the window is then not the app's pages. */
+export type InstallState =
+  | { phase: 'idle' }
+  | { phase: 'downloading'; percent?: number }
+  | { phase: 'waiting'; reason: string }
+  | { phase: 'installing' }
+  | { phase: 'failed'; step: 'download' | 'install'; message: string }
+
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
+const NOT_CONFIRMED = 'The core could not say whether a recording is in progress.'
 
 /** How often the core is asked whether a check is due. The core decides; this only has to be often enough. */
 export const POLL_MS = 15 * 60 * 1000
@@ -24,6 +35,10 @@ export function useUpdates(core: CoreClient | null) {
   const [update, setUpdate] = useState<Update | null>(null)
   const current = useRef(core)
   const checking = useRef(false)
+  const [install, setInstall] = useState<InstallState>({ phase: 'idle' })
+  const [postponed, setPostponed] = useState<string | null>(null)
+  const downloaded = useRef<Update | null>(null)
+  const installing = useRef(false)
 
   useEffect(() => {
     current.current = core
@@ -87,12 +102,71 @@ export function useUpdates(core: CoreClient | null) {
     }
   }, [core, refresh, check])
 
+  // A recording that ended while the window was away should not keep Install disabled until the next poll.
+  useEffect(() => {
+    if (!core) return
+    const onFocus = () => void refresh(core)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [core, refresh])
+
   const checkNow = useCallback(async () => {
+    if (installing.current) return
     setStatus('checking')
     await check(true)
   }, [check])
 
-  return { view, status, update, checkNow }
+  /** The user's consent: nothing is downloaded before this. */
+  const startInstall = useCallback(async () => {
+    if (!update || installing.current) return
+    installing.current = true
+    try {
+      if (downloaded.current !== update) {
+        let received = 0
+        let total: number | undefined
+        setInstall({ phase: 'downloading' })
+        try {
+          await downloadUpdate(update, (event) => {
+            if (event.event === 'Started') total = event.data.contentLength
+            if (event.event === 'Progress') received += event.data.chunkLength
+            if (total)
+              setInstall({ phase: 'downloading', percent: Math.min(100, Math.round((received / total) * 100)) })
+          })
+          downloaded.current = update
+        } catch (e) {
+          setInstall({ phase: 'failed', step: 'download', message: reason(e) })
+          return
+        }
+      }
+      // Asked again, and the answer now is the one that counts: a recording may have started meanwhile.
+      // With the core failed nothing can be recording, so an update may repair it.
+      const client = current.current
+      if (client) {
+        const answer = await refresh(client)
+        if (!answer?.install_allowed) {
+          setInstall({ phase: 'waiting', reason: answer ? (answer.blocked_reason ?? NOT_CONFIRMED) : NOT_CONFIRMED })
+          return
+        }
+      }
+      setInstall({ phase: 'installing' })
+      try {
+        await installAndRelaunch(update)
+      } catch (e) {
+        setInstall({ phase: 'failed', step: 'install', message: reason(e) })
+      }
+    } finally {
+      installing.current = false
+    }
+  }, [update, refresh])
+
+  /** Not now: nothing is installed and the update stays listed in the update settings. */
+  const postpone = useCallback(() => {
+    if (installing.current) return
+    setPostponed(update?.version ?? view?.available?.version ?? null)
+    setInstall((s) => (s.phase === 'installing' || s.phase === 'downloading' ? s : { phase: 'idle' }))
+  }, [update, view])
+
+  return { view, status, update, checkNow, install, startInstall, postponed, postpone }
 }
 
 export type Updates = ReturnType<typeof useUpdates>

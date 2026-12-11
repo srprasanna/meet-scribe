@@ -10,6 +10,7 @@ import ResumeSetup from './onboarding/ResumeSetup'
 import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
+import { useUpdatesContext } from './updates/UpdatesContext'
 import { useAvailable } from './updates/useAvailable'
 
 type DataState = components['schemas']['DataState']
@@ -34,6 +35,7 @@ type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'e
 function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const core = useCore()
   const available = useAvailable()
+  const { postponed, postpone } = useUpdatesContext()
   const [check, setCheck] = useState<Check>({ kind: 'checking' })
   const [dataState, setDataState] = useState<DataState>()
   const [onboarding, setOnboarding] = useState<OnboardingView>()
@@ -99,11 +101,14 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
           <ResumeSetup label="Open setup" onResume={resume} />
         </section>
       )}
-      {available && page !== '/settings/updates' && (
+      {available && available.version !== postponed && page !== '/settings/updates' && (
         <section role="status">
           <p>Version {available.version} of Meet Scribe is available.</p>
           <button type="button" onClick={() => onPage('/settings/updates')}>
             See what changed
+          </button>{' '}
+          <button type="button" onClick={postpone}>
+            Later
           </button>
         </section>
       )}
