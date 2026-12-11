@@ -42,6 +42,26 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
       - uses: astral-sh/setup-uv@v5
+
+      # Fails the job before building when CHANGELOG.md has no (or an empty) section for the tag.
+      # The notes only travel through $GITHUB_OUTPUT and the releaseBody input below, never
+      # through a ${{ }} expansion inside a run: block, so changelog text cannot run as a command.
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        run: |
+          if ! notes=$(uv run --no-project python scripts/release_notes.py "${GITHUB_REF_NAME#v}"); then
+            echo "::error::CHANGELOG.md needs a non-empty '## ${GITHUB_REF_NAME#v}' section before releasing"; exit 1
+          fi
+          delimiter="notes_$(uv run --no-project python -c 'import secrets; print(secrets.token_hex(16))')"
+          if printf '%s\n' "$notes" | grep -qxF "$delimiter"; then
+            echo "::error::Release notes contain the output delimiter"; exit 1
+          fi
+          {
+            echo "body<<${delimiter}"
+            printf '%s\n' "$notes"
+            echo "${delimiter}"
+          } >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: pnpm }
@@ -87,6 +107,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: Meet Scribe v__VERSION__
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           updaterJsonPreferNsis: true
           args: ${{ steps.cfg.outputs.args }}
