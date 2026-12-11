@@ -30,7 +30,7 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 
 - [x] 4.1 Delete `src/index.css` and its import in `main.tsx`
 - [x] 4.2 Delete `preflight: false` and its comment from `system.ts`
-- [ ] 4.3 Check every screen by eye in light and dark and by keyboard; fix with tokens
+- [x] 4.3 Check every screen by eye in light and dark and by keyboard; fix with tokens
 
 ## 5. Finish
 
