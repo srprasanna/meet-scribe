@@ -5,15 +5,15 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 ## 1. Foundation
 
 - [x] 1.1 Add Chakra snippets with the CLI (from `ui/`): `dialog`, `toaster`, `tooltip`, `field`, `checkbox`, `switch` (only those used), into `src/components/ui/`
-- [ ] 1.2 Add semantic tokens and the repeated banner recipe to `src/theme/system.ts`; add a `resetUpdatesStore` helper to `src/test-utils.tsx` once task 2.1 exists
+- [x] 1.2 Add semantic tokens and the repeated banner recipe to `src/theme/system.ts`; add a `resetUpdatesStore` helper to `src/test-utils.tsx` once task 2.1 exists
 - [x] 1.3 Record the baseline: `pnpm test`, `pnpm typecheck`, `pnpm lint` all green before any change
 
 ## 2. Updates store
 
-- [ ] 2.1 Create `src/updates/store.ts` (`useUpdatesStore`) holding `view`, `status`, `update`, `install`, `postponed` and actions `checkNow`, `startInstall`, `postpone`, with the check/install logic of `useUpdates` unchanged
-- [ ] 2.2 Add `UpdatesRunner` (poll every `POLL_MS`, window-focus refresh, `attach` on `core`/`coreState`), idempotent under StrictMode, mounted in `CoreGate` where `UpdatesProvider` is
-- [ ] 2.3 Convert `useAvailable`, `App.tsx`, `CoreGate.tsx`, `InstallControls`, `UpdatePanel` to selectors; delete `UpdatesContext.tsx` and `useUpdates.ts`
-- [ ] 2.4 Update `updates.test.tsx` and `AutoCheck.test.tsx` to the runner and store reset; add a remount-does-not-double-poll test
+- [x] 2.1 Create `src/updates/store.ts` (`useUpdatesStore`) holding `view`, `status`, `update`, `install`, `postponed` and actions `checkNow`, `startInstall`, `postpone`, with the check/install logic of `useUpdates` unchanged
+- [x] 2.2 Add `UpdatesRunner` (poll every `POLL_MS`, window-focus refresh, `attach` on `core`/`coreState`), idempotent under StrictMode, mounted in `CoreGate` where `UpdatesProvider` is
+- [x] 2.3 Convert `useAvailable`, `App.tsx`, `CoreGate.tsx`, `InstallControls`, `UpdatePanel` to selectors; delete `UpdatesContext.tsx` and `useUpdates.ts`
+- [x] 2.4 Update `updates.test.tsx` and `AutoCheck.test.tsx` to the runner and store reset; add a remount-does-not-double-poll test
 
 ## 3. Screens (one commit each, in this order)
 
