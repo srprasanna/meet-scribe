@@ -1,6 +1,8 @@
+import { Code, Heading, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
+import { Alert } from '../components/ui/alert'
 import DataControls from './DataControls'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -17,7 +19,7 @@ const titles: Record<Exclude<DataInfo['state'], 'ok'>, string> = {
  * up, restored and deleted here; data that cannot be used always offers what may help.
  */
 export default function DataPage({
-  heading: Heading = 'h2',
+  heading: level = 'h2',
   manage = false,
 }: {
   heading?: 'h2' | 'h4'
@@ -38,29 +40,41 @@ export default function DataPage({
   }, [core])
 
   if (!info) return null
-  if (info === 'failed') return <p role="alert">Could not find out the state of your data.</p>
+  if (info === 'failed') {
+    return (
+      <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+        Could not find out the state of your data.
+      </Alert>
+    )
+  }
   if (info.state === 'ok') {
     return (
-      <section>
-        <Heading>Your data</Heading>
-        <p>
-          Kept on this computer in <code>{info.folder}</code>
-        </p>
+      <Stack as="section" gap="2">
+        <Heading as={level} size={level === 'h2' ? 'xl' : 'md'}>
+          Your data
+        </Heading>
+        <Text>
+          Kept on this computer in <Code>{info.folder}</Code>
+        </Text>
         {manage && <DataControls canBackUp />}
-      </section>
+      </Stack>
     )
   }
   return (
     <>
-      <section role="alert">
-        <Heading>{titles[info.state]}</Heading>
-        <p>{info.problem}</p>
-        {info.folder && (
-          <p>
-            Data folder: <code>{info.folder}</code>
-          </p>
-        )}
-      </section>
+      <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+        <Stack gap="2">
+          <Heading as={level} size={level === 'h2' ? 'xl' : 'md'}>
+            {titles[info.state]}
+          </Heading>
+          <Text>{info.problem}</Text>
+          {info.folder && (
+            <Text>
+              Data folder: <Code>{info.folder}</Code>
+            </Text>
+          )}
+        </Stack>
+      </Alert>
       <DataControls canBackUp={false} />
     </>
   )

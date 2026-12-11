@@ -1,3 +1,4 @@
+import { Button, Code, HStack, Text } from '@chakra-ui/react'
 import { useState } from 'react'
 import { useCore } from '../api/client'
 import { pickOpen, pickSave } from '../api/shell'
@@ -43,21 +44,19 @@ export default function DataControls({ canBackUp }: { canBackUp: boolean }) {
 
   return (
     <>
-      <p>
+      <HStack gap="2" wrap="wrap" my="4">
         {canBackUp && (
-          <>
-            <button type="button" disabled={unavailable} onClick={() => void chooseDestination()}>
-              Back up…
-            </button>{' '}
-          </>
+          <Button type="button" disabled={unavailable} onClick={() => void chooseDestination()}>
+            Back up…
+          </Button>
         )}
-        <button type="button" disabled={unavailable} onClick={() => void chooseSource()}>
+        <Button type="button" disabled={unavailable} onClick={() => void chooseSource()}>
           Restore a backup…
-        </button>{' '}
-        <button type="button" disabled={unavailable} onClick={() => setQuestion({ kind: 'delete' })}>
+        </Button>
+        <Button type="button" disabled={unavailable} onClick={() => setQuestion({ kind: 'delete' })}>
           Delete all data…
-        </button>
-      </p>
+        </Button>
+      </HStack>
       {question?.kind === 'restore' && (
         <Confirmation
           title="Restore this backup?"
@@ -69,11 +68,11 @@ export default function DataControls({ canBackUp }: { canBackUp: boolean }) {
             restore(core, question.source)
           }}
         >
-          <p>
+          <Text>
             Restoring replaces your current data (the database, recordings and other files) with what is in{' '}
-            <code>{question.source}</code>. The two are not merged, so anything added since that backup was made is lost.
-            Stored credentials are left as they are.
-          </p>
+            <Code>{question.source}</Code>. The two are not merged, so anything added since that backup was made is
+            lost. Stored credentials are left as they are.
+          </Text>
         </Confirmation>
       )}
       {question?.kind === 'delete' && (
@@ -87,10 +86,10 @@ export default function DataControls({ canBackUp }: { canBackUp: boolean }) {
             deleteAll(core)
           }}
         >
-          <p>
+          <Text>
             This deletes your database, recordings and other files, logs and stored credentials, and turns off start at
             login. This cannot be undone. Backups you saved outside the data folder are not touched.
-          </p>
+          </Text>
         </Confirmation>
       )}
     </>

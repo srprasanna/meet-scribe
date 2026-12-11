@@ -1,4 +1,14 @@
-import { useId, type ReactNode } from 'react'
+import { Button, HStack } from '@chakra-ui/react'
+import { useRef, type ReactNode } from 'react'
+import {
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogRoot,
+  DialogTitle,
+} from './components/ui/dialog'
 
 type Props = {
   title: string
@@ -11,27 +21,37 @@ type Props = {
 
 /** Asks before something that cannot be undone. */
 export default function Confirmation({ title, action, disabled, onConfirm, onCancel, children }: Props) {
-  const id = useId()
+  const cancelRef = useRef<HTMLButtonElement>(null)
   return (
-    <div
+    <DialogRoot
+      open
       role="alertdialog"
-      aria-labelledby={`${id}title`}
-      aria-describedby={`${id}text`}
-      onKeyDown={(event) => event.key === 'Escape' && onCancel()}
+      lazyMount
+      closeOnInteractOutside={false}
+      initialFocusEl={() => cancelRef.current}
+      onOpenChange={(event) => !event.open && onCancel()}
     >
-      <p id={`${id}title`}>
-        <strong>{title}</strong>
-      </p>
-      <div id={`${id}text`}>{children}</div>
-      <p>
-        {/* Focused, so that a key pressed by habit changes nothing. */}
-        <button type="button" autoFocus onClick={onCancel}>
-          Cancel
-        </button>{' '}
-        <button type="button" disabled={disabled} onClick={onConfirm}>
-          {action}
-        </button>
-      </p>
-    </div>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <DialogDescription asChild>
+            <div>{children}</div>
+          </DialogDescription>
+        </DialogBody>
+        <DialogFooter>
+          <HStack gap="2">
+            {/* Focused, so that a key pressed by habit changes nothing. */}
+            <Button type="button" autoFocus ref={cancelRef} onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button type="button" colorPalette="red" disabled={disabled} onClick={onConfirm}>
+              {action}
+            </Button>
+          </HStack>
+        </DialogFooter>
+      </DialogContent>
+    </DialogRoot>
   )
 }

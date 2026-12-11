@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import { CoreContext } from '../api/client'
 import { createCoreClient } from '../api/core'
 import type { components, paths } from '../api/schema'
+import { renderWithProviders } from '../test-utils'
 import ProvidersPage from './ProvidersPage'
 
 type Vendor = components['schemas']['VendorInfo']
@@ -79,7 +80,7 @@ function fakeCore(vendor?: Vendor) {
 async function show() {
   const client = createCoreClient({ baseUrl: 'http://127.0.0.1:1', token: 't' })
   const page = (shown: boolean) => <CoreContext value={client}>{shown && <ProvidersPage />}</CoreContext>
-  const view = await act(async () => render(page(true)))
+  const view = await act(async () => renderWithProviders(page(true)))
   return {
     leave: () => act(async () => view.rerender(page(false))),
     back: () => act(async () => view.rerender(page(true))),
