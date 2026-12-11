@@ -108,7 +108,7 @@ function Window({ children, ...state }: ReturnType<typeof useCoreState> & { chil
       ) : (
         <CoreView {...state}>{children}</CoreView>
       )}
-      <Button type="button" onClick={() => void quitApp()}>
+      <Button type="button" mt="4" onClick={() => void quitApp()}>
         Quit
       </Button>
     </>
