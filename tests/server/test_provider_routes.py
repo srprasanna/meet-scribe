@@ -4,13 +4,17 @@ import logging
 import threading
 from collections.abc import Callable
 from inspect import iscoroutinefunction
+from io import BytesIO
 from pathlib import Path
+from typing import cast
 
 import pytest
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from scribe.core.ports import CredentialsRejected, StoreLocked
+from scribe.core.providers import UnknownVendor
 from scribe.core.registry import CredentialField, ProviderKind
 from scribe.server.routes import providers
 from scribe.server.services import Services, delete_all
@@ -159,6 +163,19 @@ def test_an_unknown_vendor(running: Running, method: str, path: str) -> None:
     assert SECRET not in response.text
 
 
+def test_a_kind_of_a_mapped_error_is_answered_like_it(running: Running) -> None:
+    class Retired(UnknownVendor):
+        pass
+
+    def retired() -> None:
+        raise Retired
+
+    cast(FastAPI, running.client.app).get("/retired")(retired)
+    response = running.client.get("/retired")
+    assert response.status_code == 404
+    assert response.json()["code"] == "unknown-vendor"
+
+
 def test_testing_a_vendor_that_is_not_set_up(running: Running) -> None:
     response = running.client.post("/providers/fake-llm/test")
     assert response.status_code == 409
@@ -217,13 +234,13 @@ def test_routes_run_in_threads() -> None:
 def _block(backend: FakeBackend, operation: str) -> tuple[threading.Event, threading.Event]:
     """Make the next `operation` of the store wait. Returns (it is waiting, let it go on)."""
     waiting, release = threading.Event(), threading.Event()
-    original: Callable[..., None] = getattr(backend, operation)
+    original: Callable[..., object] = getattr(backend, operation)
 
-    def slow(*args: str) -> None:
+    def slow(*args: str) -> object:
         setattr(backend, operation, original)
         waiting.set()
         assert release.wait(5)
-        original(*args)
+        return original(*args)
 
     setattr(backend, operation, slow)
     return waiting, release
@@ -288,3 +305,36 @@ def test_restore_waits_for_a_save(running: Running, tmp_path: Path) -> None:
     assert not restoring.is_alive()
     # The backup was made before the vendor was saved.
     assert running.vendor()["configured"] is False
+
+
+@pytest.mark.parametrize("action", ["restore", "delete"])
+def test_files_are_saved_while_a_keyring_prompt_is_waited_for(
+    running: Running, tmp_path: Path, action: str
+) -> None:
+    files = running.services.files
+    assert files is not None
+    backup = tmp_path.parent / f"{tmp_path.name}.zip"
+    assert running.client.post("/data/backup", json={"destination": str(backup)}).json()["ok"]
+    running.save()
+    reading, release = _block(running.backend, "get")
+    listing = threading.Thread(target=running.client.get, args=("/providers",))
+    listing.start()
+    assert reading.wait(5)
+    body = {"source": str(backup)} if action == "restore" else {"confirm": True}
+    replacing = threading.Thread(
+        target=running.client.post, args=(f"/data/{action}",), kwargs={"json": body}
+    )
+    replacing.start()
+    replacing.join(0.5)
+    assert replacing.is_alive()
+
+    adding = threading.Thread(target=files.add, args=("recording", "a.flac", BytesIO(b"audio")))
+    adding.start()
+    adding.join(2)
+    saved = not adding.is_alive()
+    release.set()
+    for thread in (listing, replacing, adding):
+        thread.join(5)
+
+    assert saved
+    assert not replacing.is_alive()

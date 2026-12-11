@@ -123,7 +123,8 @@ _TOLD: dict[type[Exception], tuple[int, str]] = {
 
 
 def _told(request: Request, error: Exception) -> JSONResponse:
-    status, code = _TOLD[type(error)]
+    # By `isinstance`: a subclass reaches this handler too.
+    status, code = next(told for kind, told in _TOLD.items() if isinstance(error, kind))
     return _response(status, code, str(error))
 
 

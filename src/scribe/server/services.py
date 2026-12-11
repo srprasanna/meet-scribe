@@ -142,15 +142,16 @@ def _open_data(paths: DataPaths, db: Database) -> str | None:
 def restore(services: Services, source: Path) -> None:
     """Replaces the database and files with those in the backup `source`.
 
-    Raises `RestoreRefused`, with nothing deleted. Waits for a backup or for files being saved;
-    other restores, and other uses of the data, wait for this one.
+    Raises `RestoreRefused`, with nothing deleted. Waits for provider operations, which can wait
+    on the user to unlock the credential store, for a backup and for files being saved; other
+    restores, and other uses of the data, wait for this one.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise refused("There is no data folder to restore a backup into.")
     refuse_if_recording(services.recording)  # a recording must not be waited for below
     refuse_if_inside(source, paths.root)  # before anything in there is removed
-    with files.paused(), services.providers.paused(), db.locked():
+    with services.providers.paused(), files.paused(), db.locked():
         if db.state is DataState.UNWRITABLE:
             # Look again: it may be readable now, and hold what must not be restored over.
             services.data_problem = _open_data(paths, db)
@@ -179,14 +180,15 @@ def restore(services: Services, source: Path) -> None:
 def delete_all(services: Services) -> DeleteResult:
     """Deletes the stored credentials, database, files and logs, and starts afresh.
 
-    Raises `DeleteRefused`, with nothing deleted. Waits for a backup, a restore or files being
-    saved. What cannot be removed is in the result.
+    Raises `DeleteRefused`, with nothing deleted. Waits for provider operations, which can wait
+    on the user to unlock the credential store, for a backup, a restore and files being saved.
+    What cannot be removed is in the result.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with files.paused(), services.providers.paused(), db.locked():
+    with services.providers.paused(), files.paused(), db.locked():
         _refuse_delete_if_recording(services)
         credentials_problem = _remove_credentials(services.vault)
         state, problem = db.state, db.problem
