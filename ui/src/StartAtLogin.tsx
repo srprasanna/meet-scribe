@@ -6,8 +6,14 @@ type View = { enabled?: boolean; error?: string; busy?: boolean }
 
 const readEntry = () => autostart.isEnabled().catch(() => undefined)
 
-/** `onResult` says whether a change the user asked for was made. */
-export default function StartAtLogin({ onResult }: { onResult?: (ok: boolean) => void }) {
+/** `onStart` says that the user asked for a change, and `onResult` whether it was made. */
+export default function StartAtLogin({
+  onStart,
+  onResult,
+}: {
+  onStart?: () => void
+  onResult?: (ok: boolean) => void
+}) {
   const [view, setView] = useState<View>({})
   // Only the answer to the newest question is shown.
   const newest = useRef(0)
@@ -33,6 +39,7 @@ export default function StartAtLogin({ onResult }: { onResult?: (ok: boolean) =>
   const change = async (wanted: boolean) => {
     changing.current = true
     newest.current++
+    onStart?.()
     setView(({ enabled }) => ({ enabled, busy: true }))
     const accepted = await (wanted ? autostart.enable() : autostart.disable()).then(
       () => true,
