@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Stack } from '@chakra-ui/react'
 import { autostart } from './api/shell'
 import { Banner } from './components/Banner'
-import { Checkbox } from './components/ui/checkbox'
+import { Checkbox } from '@/components/ui/checkbox'
 import { useCheckboxSync } from './components/useCheckboxSync'
 
 /** `enabled` is only ever what the OS has just answered; without it no state is claimed. */

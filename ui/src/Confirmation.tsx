@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogRoot,
   DialogTitle,
-} from './components/ui/dialog'
+} from '@/components/ui/dialog'
 
 type Props = {
   title: string

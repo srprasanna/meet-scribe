@@ -1,7 +1,7 @@
 import { Stack, Text } from '@chakra-ui/react'
 import { useEffect, useRef, useState } from 'react'
 import type { CoreClient } from '../api/client'
-import { Checkbox } from '../components/ui/checkbox'
+import { Checkbox } from '@/components/ui/checkbox'
 import { useCheckboxSync } from '../components/useCheckboxSync'
 
 /** Whether Meet Scribe looks for updates by itself. What is shown is only what the core said or saved. */

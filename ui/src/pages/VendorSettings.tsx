@@ -3,7 +3,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
 import { Banner } from '../components/Banner'
-import { Field as LabelledField } from '../components/ui/field'
+import { Field as LabelledField } from '@/components/ui/field'
 import Confirmation from '../Confirmation'
 import { operationOn, remove, save, testConnection, type Outcome, type Running } from '../provider-operations'
 

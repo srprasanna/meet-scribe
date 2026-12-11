@@ -1,7 +1,7 @@
 import { Button, Heading, Stack, Text } from '@chakra-ui/react'
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { useCore } from '../api/client'
-import { Checkbox } from '../components/ui/checkbox'
+import { Checkbox } from '@/components/ui/checkbox'
 import { useCheckboxSync } from '../components/useCheckboxSync'
 import StartAtLogin from '../StartAtLogin'
 
