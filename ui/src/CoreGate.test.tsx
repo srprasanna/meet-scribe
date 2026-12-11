@@ -6,6 +6,7 @@ import { useCore, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import { checkForUpdate, downloadUpdate, installAndRelaunch } from './api/updates'
+import { resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
 
 vi.mock('./api/shell')
@@ -14,6 +15,7 @@ vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn
 
 beforeEach(() => {
   vi.resetAllMocks()
+  resetUpdatesStore()
   vi.mocked(getCoreEndpoint).mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
   vi.mocked(createCoreClient).mockReturnValue({} as CoreClient)
 })

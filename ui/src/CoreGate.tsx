@@ -4,7 +4,8 @@ import { createCoreClient, getCoreEndpoint } from './api/core'
 import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import UpdatePanel from './updates/UpdatePanel'
-import { UpdatesProvider, useUpdatesContext } from './updates/UpdatesContext'
+import { useUpdatesStore } from './updates/store'
+import { UpdatesRunner } from './updates/UpdatesRunner'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -83,9 +84,9 @@ function useCoreState() {
 export default function CoreGate({ children }: { children: ReactNode }) {
   const state = useCoreState()
   return (
-    <UpdatesProvider core={state.client} coreState={state.status.state}>
+    <UpdatesRunner core={state.client} coreState={state.status.state}>
       <Window {...state}>{children}</Window>
-    </UpdatesProvider>
+    </UpdatesRunner>
   )
 }
 
@@ -94,7 +95,8 @@ export default function CoreGate({ children }: { children: ReactNode }) {
  * is going on, so the installing view stands outside the gate.
  */
 function Window({ children, ...state }: ReturnType<typeof useCoreState> & { children: ReactNode }) {
-  const { install, update } = useUpdatesContext()
+  const install = useUpdatesStore((s) => s.install)
+  const update = useUpdatesStore((s) => s.update)
   return (
     <>
       {install.phase === 'installing' ? (

@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
 import UpdatesPage from '../pages/UpdatesPage'
-import { UpdatesProvider } from './UpdatesContext'
+import { resetUpdatesStore } from './store'
+import { UpdatesRunner } from './UpdatesRunner'
 
 vi.mock('../api/updates')
 
@@ -28,13 +29,17 @@ function fakeCore(autoCheck: boolean, put: () => Promise<unknown>) {
   return { client: { GET, PUT, POST: vi.fn(async () => ({})) } as unknown as CoreClient, PUT }
 }
 
+beforeEach(() => {
+  resetUpdatesStore()
+})
+
 async function show(client: CoreClient) {
   await act(async () =>
     render(
       <CoreContext value={client}>
-        <UpdatesProvider core={client} coreState="ready">
+        <UpdatesRunner core={client} coreState="ready">
           <UpdatesPage />
-        </UpdatesProvider>
+        </UpdatesRunner>
       </CoreContext>,
     ),
   )

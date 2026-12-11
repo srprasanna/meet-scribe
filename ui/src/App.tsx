@@ -10,7 +10,7 @@ import ResumeSetup from './onboarding/ResumeSetup'
 import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
-import { useUpdatesContext } from './updates/UpdatesContext'
+import { useUpdatesStore } from './updates/store'
 import { useAvailable } from './updates/useAvailable'
 
 type DataState = components['schemas']['DataState']
@@ -35,7 +35,8 @@ type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'e
 function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const core = useCore()
   const available = useAvailable()
-  const { postponed, postpone } = useUpdatesContext()
+  const postponed = useUpdatesStore((s) => s.postponed)
+  const postpone = useUpdatesStore((s) => s.postpone)
   const [check, setCheck] = useState<Check>({ kind: 'checking' })
   const [dataState, setDataState] = useState<DataState>()
   const [onboarding, setOnboarding] = useState<OnboardingView>()

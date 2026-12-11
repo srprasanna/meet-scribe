@@ -1,5 +1,5 @@
 import { RELEASES_URL, openReleases } from '../api/updates'
-import { useUpdatesContext } from './UpdatesContext'
+import { useUpdatesStore } from './store'
 
 export function ReleasesLink() {
   return (
@@ -18,7 +18,11 @@ export function ReleasesLink() {
 
 /** What the user can do about the update found: install it, wait, or get it by hand. */
 export default function InstallControls() {
-  const { view, update, install, startInstall, postpone } = useUpdatesContext()
+  const view = useUpdatesStore((s) => s.view)
+  const update = useUpdatesStore((s) => s.update)
+  const install = useUpdatesStore((s) => s.install)
+  const startInstall = useUpdatesStore((s) => s.startInstall)
+  const postpone = useUpdatesStore((s) => s.postpone)
   if (view && !view.self_updating) {
     if (view.install_type !== 'deb') {
       return (

@@ -8,6 +8,7 @@ import { createCoreClient, getCoreEndpoint } from './api/core'
 import type { components, paths } from './api/schema'
 import { checkForUpdate } from './api/updates'
 import { pickOpen, pickSave, quitApp, reloadApp } from './api/shell'
+import { resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -23,6 +24,7 @@ const damaged: DataInfo = { state: 'damaged', problem: 'The database is damaged.
 
 beforeEach(() => {
   vi.resetAllMocks()
+  resetUpdatesStore()
   vi.mocked(getCoreEndpoint).mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
 })
 
