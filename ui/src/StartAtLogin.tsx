@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { Stack } from '@chakra-ui/react'
 import { autostart } from './api/shell'
+import { Alert } from './components/ui/alert'
+import { Checkbox } from './components/ui/checkbox'
 
 /** `enabled` is only ever what the OS has just answered; without it no state is claimed. */
 type View = { enabled?: boolean; error?: string; busy?: boolean }
@@ -18,6 +21,7 @@ export default function StartAtLogin({
   // Only the answer to the newest question is shown.
   const newest = useRef(0)
   const changing = useRef(false)
+  const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const read = async () => {
@@ -48,26 +52,29 @@ export default function StartAtLogin({
     const enabled = await readEntry()
     changing.current = false
     const ok = accepted && enabled === wanted
+    // The Chakra checkbox's input is not controlled by React: put it back to what the OS answered.
+    if (input.current && enabled !== undefined) input.current.checked = enabled
     setView({ enabled, error: ok ? undefined : `Could not turn start at login ${wanted ? 'on' : 'off'}.` })
     onResult?.(ok)
   }
 
   return (
-    <>
+    <Stack gap="2">
       {view.enabled !== undefined && (
-        <p>
-          <label>
-            <input
-              type="checkbox"
-              checked={view.enabled}
-              disabled={view.busy}
-              onChange={(event) => void change(event.target.checked)}
-            />{' '}
-            Start Meet Scribe when you sign in
-          </label>
-        </p>
+        <Checkbox
+          ref={input}
+          checked={view.enabled}
+          disabled={view.busy}
+          onCheckedChange={(e) => void change(e.checked === true)}
+        >
+          Start Meet Scribe when you sign in
+        </Checkbox>
       )}
-      {view.error && <p role="alert">{view.error}</p>}
-    </>
+      {view.error && (
+        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+          {view.error}
+        </Alert>
+      )}
+    </Stack>
   )
 }
