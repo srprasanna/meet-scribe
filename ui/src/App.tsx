@@ -1,8 +1,10 @@
+import { Button, Container, Heading, HStack, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useState } from 'react'
 import CoreGate from './CoreGate'
 import { useCore, watchDataUnavailable } from './api/client'
 import type { components } from './api/schema'
 import { onNavigate } from './api/shell'
+import { Alert } from './components/ui/alert'
 import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
 import OnboardingFlow from './onboarding/OnboardingFlow'
@@ -73,8 +75,8 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
     }
   }, [core])
 
-  if (check.kind === 'checking') return <p>Connecting to core…</p>
-  if (check.kind === 'error') return <p role="alert">Core unavailable: {check.message}</p>
+  if (check.kind === 'checking') return <Text>Connecting to core…</Text>
+  if (check.kind === 'error') return <Text role="alert">Core unavailable: {check.message}</Text>
   if (dataState !== 'ok') return <DataPage key="alert" />
   // Setup comes first, but only the data alert, above, is before it.
   if (onboarding && (setup === 'resumed' || (setup === 'auto' && onboarding.open))) {
@@ -88,36 +90,42 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const newSteps = onboarding?.new_steps.filter((id) => STEP_COMPONENTS[id]) ?? []
   return (
     <>
-      <nav aria-label="Main">
-        <button type="button" aria-current={inSettings ? undefined : 'page'} onClick={() => onPage('/')}>
+      <HStack as="nav" aria-label="Main" gap="2" mb="4">
+        <Button type="button" aria-current={inSettings ? undefined : 'page'} onClick={() => onPage('/')}>
           Home
-        </button>
-        <button type="button" aria-current={inSettings ? 'page' : undefined} onClick={() => onPage('/settings')}>
+        </Button>
+        <Button type="button" aria-current={inSettings ? 'page' : undefined} onClick={() => onPage('/settings')}>
           Settings
-        </button>
-      </nav>
+        </Button>
+      </HStack>
       {newSteps.length > 0 && (
-        <section role="status">
-          <p>{newSteps.length === 1 ? 'A new setup step is available.' : 'New setup steps are available.'}</p>
-          <ResumeSetup label="Open setup" onResume={resume} />
-        </section>
+        <Alert role="status" status="info" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+          <Stack gap="2" align="flex-start">
+            <Text>{newSteps.length === 1 ? 'A new setup step is available.' : 'New setup steps are available.'}</Text>
+            <ResumeSetup label="Open setup" onResume={resume} />
+          </Stack>
+        </Alert>
       )}
       {available && available.version !== postponed && page !== '/settings/updates' && (
-        <section role="status">
-          <p>Version {available.version} of Meet Scribe is available.</p>
-          <button type="button" onClick={() => onPage('/settings/updates')}>
-            See what changed
-          </button>{' '}
-          <button type="button" onClick={postpone}>
-            Later
-          </button>
-        </section>
+        <Alert role="status" status="info" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+          <Stack gap="2" align="flex-start">
+            <Text>Version {available.version} of Meet Scribe is available.</Text>
+            <HStack gap="2">
+              <Button type="button" onClick={() => onPage('/settings/updates')}>
+                See what changed
+              </Button>
+              <Button type="button" onClick={postpone}>
+                Later
+              </Button>
+            </HStack>
+          </Stack>
+        </Alert>
       )}
       {inSettings ? (
         <SettingsPage page={page} onNavigate={onPage} onResumeSetup={resume} />
       ) : (
         <>
-          <p>Core {check.version} connected</p>
+          <Text>Core {check.version} connected</Text>
           <DataPage />
         </>
       )}
@@ -168,11 +176,13 @@ function Window() {
 
 export default function App() {
   return (
-    <main>
-      <h1>Meet Scribe</h1>
+    <Container as="main" maxW="4xl" py="6">
+      <Heading as="h1" size="2xl" mb="4">
+        Meet Scribe
+      </Heading>
       <DataActionsProvider>
         <Window />
       </DataActionsProvider>
-    </main>
+    </Container>
   )
 }
