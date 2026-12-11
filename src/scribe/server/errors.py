@@ -1,9 +1,14 @@
-"""How failures reach the UI: every one of them as an `ApiError`, and what routes need to run."""
+"""How failures reach the UI, and what routes need to run.
+
+Every failure is an `ApiError`, except a request that does not match its model: that keeps
+FastAPI's `HTTPValidationError` shape, without anything the request held.
+"""
 
 import logging
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -51,6 +56,20 @@ def _response(status: int, code: str, detail: str) -> JSONResponse:
     return JSONResponse(ApiError(code=code, detail=detail).model_dump(), status_code=status)
 
 
+def _invalid_request(request: Request, error: Exception) -> JSONResponse:
+    # `input`, `ctx` and some of pydantic's messages repeat what was sent, which may be a secret.
+    assert isinstance(error, RequestValidationError)
+    detail = [
+        {
+            "type": item["type"],
+            "loc": item["loc"],
+            "msg": "Field required" if item["type"] == "missing" else "Invalid value",
+        }
+        for item in error.errors()
+    ]
+    return JSONResponse({"detail": detail}, status_code=422)
+
+
 def _data_unavailable(request: Request, error: Exception) -> JSONResponse:
     # The error carries the technical reason, which is for the log and not for the user.
     log.warning("%s", error)
@@ -80,6 +99,7 @@ def _delete_refused(request: Request, error: Exception) -> JSONResponse:
 
 
 def add_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(DeleteRefused, _delete_refused)
     app.add_exception_handler(DataUnavailable, _data_unavailable)
     app.add_exception_handler(StoreError, _store_failed)
