@@ -1,11 +1,14 @@
+import { Box, Button, Code, Heading, HStack, Input, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
+import { Alert } from '../components/ui/alert'
+import { Field as LabelledField } from '../components/ui/field'
 import Confirmation from '../Confirmation'
 import { operationOn, remove, save, testConnection, type Outcome, type Running } from '../provider-operations'
 
 type Vendor = components['schemas']['VendorInfo']
-type Field = components['schemas']['FieldInfo']
+type FieldInfo = components['schemas']['FieldInfo']
 
 const underway = { save: 'Saving…', remove: 'Removing…', test: 'Testing the connection…' }
 const finished = { save: 'Saved.', remove: 'Removed.', test: '' }
@@ -40,7 +43,7 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
     setOutcome(undefined)
     setRunning(started)
   }
-  const value = (field: Field) => draft[field.id] ?? (field.secret ? '' : (vendor.values[field.id] ?? ''))
+  const value = (field: FieldInfo) => draft[field.id] ?? (field.secret ? '' : (vendor.values[field.id] ?? ''))
   const submit = (event: FormEvent) => {
     event.preventDefault()
     begin(save(core, vendor.id, Object.fromEntries(vendor.fields.map((field) => [field.id, value(field)]))))
@@ -52,21 +55,21 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
   const missing = vendor.fields.filter((field) => outcome?.missing?.includes(field.id)).map((field) => field.label)
 
   return (
-    <section aria-labelledby={heading}>
-      <h5 id={heading}>{vendor.name}</h5>
-      {vendor.capabilities.length > 0 && <p>Capabilities: {vendor.capabilities.join(', ')}</p>}
-      <p>{vendor.configured ? 'Configured' : 'Not configured'}</p>
+    <Stack as="section" aria-labelledby={heading} gap="3" borderWidth="1px" borderColor="border" borderRadius="md" p="4">
+      <Heading as="h5" id={heading} size="sm">
+        {vendor.name}
+      </Heading>
+      {vendor.capabilities.length > 0 && <Text>Capabilities: {vendor.capabilities.join(', ')}</Text>}
+      <Text>{vendor.configured ? 'Configured' : 'Not configured'}</Text>
       {vendor.configured && vendor.fields.some((field) => field.secret) && (
-        <p>To replace the credentials, enter the secrets again. An optional secret left empty is removed.</p>
+        <Text>To replace the credentials, enter the secrets again. An optional secret left empty is removed.</Text>
       )}
       {/* The core says which values are missing, so the browser does not check first. */}
-      <form noValidate onSubmit={submit}>
+      <Stack as="form" gap="3" noValidate onSubmit={submit}>
         {vendor.fields.map((field) => (
-          <p key={field.id}>
-            <label>
-              {field.label}
-              {!field.required && ' (optional)'}{' '}
-              <input
+          <Box key={field.id}>
+            <LabelledField label={`${field.label}${field.required ? '' : ' (optional)'}`}>
+              <Input
                 type={field.secret ? 'password' : 'text'}
                 autoComplete="off"
                 spellCheck={false}
@@ -75,38 +78,36 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
                 value={value(field)}
                 onChange={(event) => setDraft({ ...draft, [field.id]: event.target.value })}
               />
-            </label>
+            </LabelledField>
             {field.id in vendor.masked &&
               (vendor.masked[field.id] ? (
-                <span>
-                  {' '}
-                  Saved: <code>{vendor.masked[field.id]}</code>
-                </span>
+                <Text as="span">
+                  Saved: <Code>{vendor.masked[field.id]}</Code>
+                </Text>
               ) : (
-                <span>
-                  {' '}
+                <Text as="span">
                   A secret is saved but could not be read. Unlock your credential store and try again. If it still cannot
                   be read, remove these credentials and add them again.
-                </span>
+                </Text>
               ))}
-          </p>
+          </Box>
         ))}
-        <p>
-          <button type="submit" disabled={busy}>
+        <HStack gap="2">
+          <Button type="submit" disabled={busy}>
             Save
-          </button>{' '}
+          </Button>
           {vendor.configured && (
-            <button type="button" disabled={busy} onClick={() => begin(testConnection(core, vendor.id))}>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => begin(testConnection(core, vendor.id))}>
               Test connection
-            </button>
-          )}{' '}
-          {stored && (
-            <button type="button" disabled={busy || asking} onClick={() => setAsking(true)}>
-              Remove…
-            </button>
+            </Button>
           )}
-        </p>
-      </form>
+          {stored && (
+            <Button type="button" variant="outline" disabled={busy || asking} onClick={() => setAsking(true)}>
+              Remove…
+            </Button>
+          )}
+        </HStack>
+      </Stack>
       {asking && (
         <Confirmation
           title={`Remove the credentials for ${vendor.name}?`}
@@ -118,23 +119,29 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
             begin(remove(core, vendor.id))
           }}
         >
-          <p>Its secrets are deleted from your credential store, with the other values saved for it.</p>
+          <Text>Its secrets are deleted from your credential store, with the other values saved for it.</Text>
         </Confirmation>
       )}
-      {running && <p role="status">{underway[running.operation]}</p>}
+      {running && <Text role="status">{underway[running.operation]}</Text>}
       {outcome?.error && (
-        <p role="alert">
+        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
           {outcome.error}
           {missing.length > 0 && ` Fill in: ${missing.join(', ')}.`}
-        </p>
+        </Alert>
       )}
-      {outcome && !outcome.error && finished[outcome.operation] && <p role="status">{finished[outcome.operation]}</p>}
+      {outcome && !outcome.error && finished[outcome.operation] && <Text role="status">{finished[outcome.operation]}</Text>}
       {result && (
-        <p role={result.status === 'ok' ? 'status' : 'alert'}>
+        <Alert
+          role={result.status === 'ok' ? 'status' : 'alert'}
+          status={result.status === 'ok' ? 'success' : 'error'}
+          bg="bg.banner"
+          borderColor="border.banner"
+          borderWidth="1px"
+        >
           {result.message}
           {result.status === 'unreadable' && ' If this continues, remove them and add them again.'}
-        </p>
+        </Alert>
       )}
-    </section>
+    </Stack>
   )
 }
