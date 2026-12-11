@@ -105,7 +105,7 @@ test('shows the install while the core is stopped for it, then the gate again if
   await act(async () => shell.status({ state: 'starting' }))
   expect(screen.getByRole('status')).toHaveTextContent('Installing Meet Scribe 0.9.0')
   expect(screen.queryByText('Starting Meet Scribe', { exact: false })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Quit' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Quit' })).toBeInTheDocument()
   await act(async () => fail(new Error('refused')))
   expect(screen.getByText('Starting Meet Scribe…')).toBeInTheDocument()
   await act(async () => shell.status({ state: 'ready' }))

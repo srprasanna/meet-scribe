@@ -1,6 +1,8 @@
 //! The main window's life (design D5): closing it only hides it, and the app ends only
 //! through Quit.
 
+use std::ffi::OsString;
+
 use tauri::{AppHandle, Manager, Window, WindowEvent};
 
 use crate::core_process;
@@ -13,6 +15,23 @@ pub const AUTOSTART_FLAG: &str = "--autostart";
 /// Whether a launch with these arguments leaves the window hidden.
 pub fn start_hidden(args: &[String]) -> bool {
     args.iter().any(|arg| arg == AUTOSTART_FLAG)
+}
+
+/// The arguments to restart with: the start-at-login flag is left out, because a restart that
+/// the user asked for in a visible window must come back visible.
+pub fn restart_args(args: &[OsString]) -> Vec<OsString> {
+    args.iter()
+        .filter(|arg| arg.as_os_str() != AUTOSTART_FLAG)
+        .cloned()
+        .collect()
+}
+
+/// Starts the app again, for the end of an update on a platform whose installer does not.
+#[tauri::command]
+pub fn relaunch_app(app: AppHandle) {
+    let mut env = app.env();
+    env.args_os = restart_args(&env.args_os);
+    tauri::process::restart(&env)
 }
 
 fn hides_on_close(label: &str) -> bool {
@@ -65,6 +84,16 @@ mod tests {
     fn hidden_only_for_autostart() {
         assert!(start_hidden(&args(&["app", "--autostart"])));
         assert!(!start_hidden(&args(&["app"])));
+    }
+
+    #[test]
+    fn a_restart_drops_the_autostart_flag_and_nothing_else() {
+        let args: Vec<OsString> = ["app", "--autostart", "--autostart-later", "x"]
+            .map(OsString::from)
+            .to_vec();
+        let kept: Vec<OsString> = ["app", "--autostart-later", "x"].map(OsString::from).to_vec();
+        assert_eq!(restart_args(&args), kept);
+        assert_eq!(restart_args(&[]), Vec::<OsString>::new());
     }
 
     #[test]

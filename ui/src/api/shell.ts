@@ -25,6 +25,9 @@ export const retryCore = () => invoke<void>('retry_core')
 /** Only right before `retryCore` or quitting: the shell has no "stopped" status. */
 export const stopCore = () => invoke<void>('stop_core')
 
+/** Starts the app again without the start-at-login flag, so that the window shows. */
+export const relaunchApp = () => invoke<void>('relaunch_app')
+
 export const quitApp = () => invoke<void>('quit_app')
 
 /** Starts the UI afresh; the shell and the core carry on. */

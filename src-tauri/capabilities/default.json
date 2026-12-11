@@ -10,6 +10,7 @@
     "updater:default",
     "process:allow-restart",
     "autostart:default",
-    "dialog:default"
+    "dialog:default",
+    "shell:allow-open"
   ]
 }

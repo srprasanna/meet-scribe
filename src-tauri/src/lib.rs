@@ -62,6 +62,7 @@ pub fn run() {
             core_process::retry_core,
             core_process::stop_core,
             window::quit_app,
+            window::relaunch_app,
             autostart::autostart_blocked
         ])
         .on_window_event(window::on_event)

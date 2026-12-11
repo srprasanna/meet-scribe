@@ -1,9 +1,16 @@
-import { RELEASES_URL } from '../api/updates'
+import { RELEASES_URL, openReleases } from '../api/updates'
 import { useUpdatesContext } from './UpdatesContext'
 
 export function ReleasesLink() {
   return (
-    <a href={RELEASES_URL} target="_blank" rel="noreferrer">
+    <a
+      href={RELEASES_URL}
+      onClick={(e) => {
+        // The webview does not open links itself: the shell does, and only for this address.
+        e.preventDefault()
+        void openReleases().catch(() => {})
+      }}
+    >
       {RELEASES_URL}
     </a>
   )
@@ -31,6 +38,10 @@ export default function InstallControls() {
     )
   }
   if (!update) return <p>Check for updates to install this version.</p>
+  // Installed already: only a restart is left, which the user does.
+  if (install.phase === 'failed' && install.step === 'restart') {
+    return <p role="alert">Installed; restart Meet Scribe to use the new version. ({install.message})</p>
+  }
   const busy = install.phase === 'downloading' || install.phase === 'installing'
   // With the core running, it decides; waiting means it must be asked again, which clicking does.
   const blocked = view && !view.install_allowed && install.phase !== 'waiting'
@@ -42,7 +53,7 @@ export default function InstallControls() {
       {install.phase === 'waiting' && (
         <p role="status">The update is downloaded but not installed. {install.reason} Install it when you are ready.</p>
       )}
-      {install.phase === 'failed' && (
+      {install.phase === 'failed' && install.step !== 'restart' && (
         <div role="alert">
           <p>
             {install.step === 'download'

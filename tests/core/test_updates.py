@@ -145,6 +145,8 @@ def test_a_success_that_cannot_be_kept_records_nothing() -> None:
         rig.service.record_result(True, AvailableUpdate("0.2.0", None))
     assert rig.service.view().available is None
     assert rig.tray_lines == []
+    # The attempt still counts, or every poll would find a check due.
+    assert rig.service.view().check_due is False
 
 
 def test_recording_blocks_the_install_with_a_reason() -> None:

@@ -2,8 +2,16 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import type { CoreClient } from '../api/client'
+import type { CoreStatus } from '../api/shell'
 import type { components, paths } from '../api/schema'
-import { RELEASES_URL, checkForUpdate, downloadUpdate, installAndRelaunch } from '../api/updates'
+import {
+  RELEASES_URL,
+  RelaunchFailed,
+  checkForUpdate,
+  downloadUpdate,
+  installAndRelaunch,
+  openReleases,
+} from '../api/updates'
 import UpdatesPage from '../pages/UpdatesPage'
 import { UpdatesProvider } from './UpdatesContext'
 import { POLL_MS } from './useUpdates'
@@ -40,6 +48,7 @@ function fakeCore(initial: Partial<View> = {}) {
       core.posted.push(await request.json())
       return new Response(null, { status: 204 })
     }
+    if (request.signal.aborted) throw new DOMException('timed out', 'TimeoutError')
     if (core.down) throw new TypeError('connection lost')
     core.gets += 1
     order.push('GET /updates')
@@ -53,10 +62,10 @@ const order: string[] = []
 
 const found = (version: string, body?: string) => ({ version, body }) as never
 
-async function show(core: CoreClient | null) {
+async function show(core: CoreClient | null, coreState: CoreStatus['state'] = core ? 'ready' : 'failed') {
   return await act(async () =>
     render(
-      <UpdatesProvider core={core}>
+      <UpdatesProvider core={core} coreState={coreState}>
         <UpdatesPage />
       </UpdatesProvider>,
     ),
@@ -304,5 +313,64 @@ describe('installing', () => {
     await click('Install')
     vi.mocked(checkForUpdate).mockClear()
     expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
+  })
+
+  test('a core that is not running but has not failed is no confirmation, so nothing installs', async () => {
+    vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
+    vi.mocked(downloadUpdate).mockResolvedValue()
+    const view = await show(null, 'ready')
+    await click('Check for updates')
+    await click('Install')
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('could not say whether a recording')
+    view.unmount()
+  })
+
+  test.each(['starting', 'restarting'] as const)('nor is a core that is %s', async (state) => {
+    vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
+    vi.mocked(downloadUpdate).mockResolvedValue()
+    await show(null, state)
+    await click('Check for updates')
+    await click('Install')
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+  })
+
+  test('a second answer that does not come in time lands in waiting', async () => {
+    await available()
+    const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort())
+    try {
+      await click('Install')
+    } finally {
+      spy.mockRestore()
+    }
+    expect(installAndRelaunch).not.toHaveBeenCalled()
+    expect(screen.getByRole('status')).toHaveTextContent('Install it when you are ready')
+  })
+
+  test('a double click on Install downloads and installs once', async () => {
+    await available()
+    await act(async () => {
+      const button = screen.getByRole('button', { name: 'Install' })
+      fireEvent.click(button)
+      fireEvent.click(button)
+    })
+    expect(downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(installAndRelaunch).toHaveBeenCalledTimes(1)
+  })
+
+  test('an install that worked but could not restart says to restart, not that it failed', async () => {
+    await available()
+    vi.mocked(installAndRelaunch).mockRejectedValueOnce(new RelaunchFailed('no way'))
+    await click('Install')
+    expect(screen.getByRole('alert')).toHaveTextContent('Installed; restart Meet Scribe to use the new version')
+    expect(screen.queryByText(/could not be installed/)).not.toBeInTheDocument()
+  })
+
+  test('the releases link is opened by the shell, not followed by the webview', async () => {
+    await available({ install_type: 'deb', self_updating: false, install_allowed: false })
+    vi.mocked(openReleases).mockResolvedValue()
+    const event = fireEvent.click(screen.getByRole('link', { name: RELEASES_URL }))
+    expect(event).toBe(false) // default prevented
+    expect(openReleases).toHaveBeenCalledTimes(1)
   })
 })

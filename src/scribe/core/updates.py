@@ -109,13 +109,15 @@ class UpdateService:
     def record_result(self, ok: bool, available: AvailableUpdate | None) -> None:
         """What a check found. A failed one changes nothing but when the next is due.
 
-        Raises `DataUnavailable` if the success cannot be kept; nothing is then recorded.
+        Raises `DataUnavailable` if the success cannot be kept; only the attempt is then recorded.
         """
         now = self._clock()
+        with self._lock:
+            # First, so that a success that cannot be kept does not leave a check due at every poll.
+            self._last_attempt = now
         if ok:
             self._settings.set(_LAST_SUCCESS, now.isoformat())
         with self._lock:
-            self._last_attempt = now
             if ok:
                 self._available = available
                 self._tray.set_update(available.version if available else None)

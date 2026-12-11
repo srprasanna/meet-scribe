@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Update } from '@tauri-apps/plugin-updater'
 import type { CoreClient } from '../api/client'
+import type { CoreStatus } from '../api/shell'
 import type { components } from '../api/schema'
-import { checkForUpdate, downloadUpdate, installAndRelaunch } from '../api/updates'
+import { RelaunchFailed, checkForUpdate, downloadUpdate, installAndRelaunch } from '../api/updates'
 
 export type UpdatesView = components['schemas']['UpdatesInfo']
 export type CheckStatus = 'idle' | 'checking' | 'upToDate' | 'available' | 'failed'
@@ -13,9 +14,11 @@ export type InstallState =
   | { phase: 'downloading'; percent?: number }
   | { phase: 'waiting'; reason: string }
   | { phase: 'installing' }
-  | { phase: 'failed'; step: 'download' | 'install'; message: string }
+  | { phase: 'failed'; step: 'download' | 'install' | 'restart'; message: string }
 
 const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
+/** How long the second answer may take: an install must not wait on a core that does not answer. */
+export const RECHECK_MS = 10_000
 const NOT_CONFIRMED = 'The core could not say whether a recording is in progress.'
 
 /** How often the core is asked whether a check is due. The core decides; this only has to be often enough. */
@@ -29,11 +32,12 @@ export const notesOf = (update: Update): string | null => (update.body?.trim() ?
  * so checks go on while the window is hidden. `core` is null while there is no running core: a check
  * can still be asked for then, and its result is not reported.
  */
-export function useUpdates(core: CoreClient | null) {
+export function useUpdates(core: CoreClient | null, coreState?: CoreStatus['state']) {
   const [view, setView] = useState<UpdatesView>()
   const [status, setStatus] = useState<CheckStatus>('idle')
   const [update, setUpdate] = useState<Update | null>(null)
   const current = useRef(core)
+  const state = useRef(coreState)
   const checking = useRef(false)
   const [install, setInstall] = useState<InstallState>({ phase: 'idle' })
   const [postponed, setPostponed] = useState<string | null>(null)
@@ -42,11 +46,12 @@ export function useUpdates(core: CoreClient | null) {
 
   useEffect(() => {
     current.current = core
-  }, [core])
+    state.current = coreState
+  }, [core, coreState])
 
-  const refresh = useCallback(async (client: CoreClient): Promise<UpdatesView | undefined> => {
+  const refresh = useCallback(async (client: CoreClient, signal?: AbortSignal): Promise<UpdatesView | undefined> => {
     const answer = await Promise.resolve()
-      .then(() => client.GET('/updates'))
+      .then(() => client.GET('/updates', { signal }))
       .catch(() => undefined)
     // The last view stays while there is no core: it still says what kind of install this is.
     if (answer?.data && current.current === client) setView(answer.data)
@@ -140,9 +145,11 @@ export function useUpdates(core: CoreClient | null) {
       }
       // Asked again, and the answer now is the one that counts: a recording may have started meanwhile.
       // With the core failed nothing can be recording, so an update may repair it.
+      // Only a failed core is known to record nothing. Any other time without a client (starting,
+      // restarting, no endpoint yet) is not a confirmation.
       const client = current.current
-      if (client) {
-        const answer = await refresh(client)
+      if (client || state.current !== 'failed') {
+        const answer = client ? await refresh(client, AbortSignal.timeout(RECHECK_MS)) : undefined
         if (!answer?.install_allowed) {
           setInstall({ phase: 'waiting', reason: answer ? (answer.blocked_reason ?? NOT_CONFIRMED) : NOT_CONFIRMED })
           return
@@ -152,7 +159,7 @@ export function useUpdates(core: CoreClient | null) {
       try {
         await installAndRelaunch(update)
       } catch (e) {
-        setInstall({ phase: 'failed', step: 'install', message: reason(e) })
+        setInstall({ phase: 'failed', step: e instanceof RelaunchFailed ? 'restart' : 'install', message: reason(e) })
       }
     } finally {
       installing.current = false

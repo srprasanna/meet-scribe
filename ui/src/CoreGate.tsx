@@ -82,7 +82,7 @@ function useCoreState() {
 export default function CoreGate({ children }: { children: ReactNode }) {
   const state = useCoreState()
   return (
-    <UpdatesProvider core={state.client}>
+    <UpdatesProvider core={state.client} coreState={state.status.state}>
       <Window {...state}>{children}</Window>
     </UpdatesProvider>
   )
@@ -94,16 +94,15 @@ export default function CoreGate({ children }: { children: ReactNode }) {
  */
 function Window({ children, ...state }: ReturnType<typeof useCoreState> & { children: ReactNode }) {
   const { install, update } = useUpdatesContext()
-  if (install.phase === 'installing') {
-    return (
-      <p role="status">
-        Installing Meet Scribe{update ? ` ${update.version}` : ''}. It restarts by itself when this is done.
-      </p>
-    )
-  }
   return (
     <>
-      <CoreView {...state}>{children}</CoreView>
+      {install.phase === 'installing' ? (
+        <p role="status">
+          Installing Meet Scribe{update ? ` ${update.version}` : ''}. It restarts by itself when this is done.
+        </p>
+      ) : (
+        <CoreView {...state}>{children}</CoreView>
+      )}
       <p>
         <button type="button" onClick={() => void quitApp()}>
           Quit
