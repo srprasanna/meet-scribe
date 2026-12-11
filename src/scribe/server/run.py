@@ -30,7 +30,7 @@ import uvicorn
 
 from scribe.logs.redact import REDACTOR
 from scribe.logs.setup import setup_logging
-from scribe.server.app import create_app
+from scribe.server.app import allowed_origins_for, create_app
 from scribe.server.services import Services, build_services
 from scribe.storage.restore import private_folders
 
@@ -79,7 +79,7 @@ def _run(services: Services) -> int:
     sock.listen(64)
     port = sock.getsockname()[1]
 
-    app = create_app(token, services)
+    app = create_app(token, services, allowed_origins_for(services.install_type))
     # log_config=None: uvicorn's errors go to the handlers set up above.
     config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
     server = uvicorn.Server(config)

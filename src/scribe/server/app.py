@@ -7,18 +7,26 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import scribe
+from scribe.core.datadir import InstallType
 from scribe.server.errors import add_error_handlers
 from scribe.server.routes import data, diagnostics, onboarding, providers, updates
 from scribe.server.services import Services
 
-# Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
-# plus the Vite dev server.
+# Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost).
 DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
-    "http://localhost:5173",
 )
+# The Vite dev server: only for a run by hand, which has no install type.
+DEV_ORIGINS: tuple[str, ...] = ("http://localhost:5173",)
+
+
+def allowed_origins_for(install_type: InstallType) -> tuple[str, ...]:
+    """Installed builds answer only the app's own webview; a run from source also the dev server."""
+    if install_type == "unknown":
+        return DEFAULT_ALLOWED_ORIGINS + DEV_ORIGINS
+    return DEFAULT_ALLOWED_ORIGINS
 
 
 class Health(BaseModel):
