@@ -1,9 +1,10 @@
+import { Box, Button, HStack, Link, Stack, Text } from '@chakra-ui/react'
 import { RELEASES_URL, openReleases } from '../api/updates'
 import { useUpdatesStore } from './store'
 
 export function ReleasesLink() {
   return (
-    <a
+    <Link
       href={RELEASES_URL}
       onClick={(e) => {
         // The webview does not open links itself: the shell does, and only for this address.
@@ -12,7 +13,7 @@ export function ReleasesLink() {
       }}
     >
       {RELEASES_URL}
-    </a>
+    </Link>
   )
 }
 
@@ -26,59 +27,63 @@ export default function InstallControls() {
   if (view && !view.self_updating) {
     if (view.install_type !== 'deb') {
       return (
-        <p>
+        <Text>
           Meet Scribe cannot update this copy itself. Get the new version from <ReleasesLink />.
-        </p>
+        </Text>
       )
     }
     return (
-      <section aria-label="Install the update">
-        <p>
+      <Stack as="section" aria-label="Install the update" gap="2">
+        <Text>
           This copy was installed from a Debian package, so Meet Scribe does not update it. Download the new package
           from <ReleasesLink />, then install it with:
-        </p>
-        <pre>sudo apt install ./&lt;file&gt;.deb</pre>
-      </section>
+        </Text>
+        <Box as="pre">sudo apt install ./&lt;file&gt;.deb</Box>
+      </Stack>
     )
   }
-  if (!update) return <p>Check for updates to install this version.</p>
+  if (!update) return <Text>Check for updates to install this version.</Text>
   // Installed already: only a restart is left, which the user does.
   if (install.phase === 'failed' && install.step === 'restart') {
-    return <p role="alert">Installed; restart Meet Scribe to use the new version. ({install.message})</p>
+    return <Text role="alert">Installed; restart Meet Scribe to use the new version. ({install.message})</Text>
   }
   const busy = install.phase === 'downloading' || install.phase === 'installing'
   // With the core running, it decides; waiting means it must be asked again, which clicking does.
   const blocked = view && !view.install_allowed && install.phase !== 'waiting'
   return (
-    <section aria-label="Install the update">
+    <Stack as="section" aria-label="Install the update" gap="2" alignItems="flex-start">
       {install.phase === 'downloading' && (
-        <p role="status">Downloading the update{install.percent === undefined ? '…' : ` (${install.percent}%)…`}</p>
+        <Text role="status">Downloading the update{install.percent === undefined ? '…' : ` (${install.percent}%)…`}</Text>
       )}
       {install.phase === 'waiting' && (
-        <p role="status">The update is downloaded but not installed. {install.reason} Install it when you are ready.</p>
+        <Text role="status">
+          The update is downloaded but not installed. {install.reason} Install it when you are ready.
+        </Text>
       )}
       {install.phase === 'failed' && install.step !== 'restart' && (
-        <div role="alert">
-          <p>
+        <Stack role="alert" gap="1">
+          <Text>
             {install.step === 'download'
               ? 'The update could not be downloaded or did not pass verification, so nothing was installed.'
               : 'The update could not be installed.'}{' '}
             Meet Scribe keeps working as it is. ({install.message})
-          </p>
+          </Text>
           {install.step === 'install' && (
-            <p>
+            <Text>
               If this keeps happening, get the new version from <ReleasesLink />.
-            </p>
+            </Text>
           )}
-        </div>
+        </Stack>
       )}
-      {blocked && view.blocked_reason && <p role="status">{view.blocked_reason}</p>}
-      <button type="button" disabled={busy || !!blocked} onClick={() => void startInstall()}>
-        {install.phase === 'failed' ? 'Try again' : 'Install'}
-      </button>{' '}
-      <button type="button" disabled={busy} onClick={postpone}>
-        Later
-      </button>
-    </section>
+      {blocked && view.blocked_reason && <Text role="status">{view.blocked_reason}</Text>}
+      <HStack gap="2">
+        <Button size="sm" disabled={busy || !!blocked} onClick={() => void startInstall()}>
+          {install.phase === 'failed' ? 'Try again' : 'Install'}
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={postpone}>
+          Later
+        </Button>
+      </HStack>
+    </Stack>
   )
 }

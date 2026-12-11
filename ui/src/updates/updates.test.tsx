@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
@@ -66,7 +66,7 @@ const found = (version: string, body?: string) => ({ version, body }) as never
 
 async function show(core: CoreClient | null, coreState: CoreStatus['state'] = core ? 'ready' : 'failed') {
   return await act(async () =>
-    render(
+    renderWithProviders(
       <UpdatesRunner core={core} coreState={coreState}>
         <UpdatesPage />
       </UpdatesRunner>,
@@ -214,6 +214,15 @@ test('notes are plain text, never markup', async () => {
   await click('Check for updates')
   expect(screen.getByText('<img src=x onerror=alert(1)><b>bold</b>')).toBeInTheDocument()
   expect(container.querySelector('img, b')).toBeNull()
+})
+
+test('release notes render as text with line breaks', async () => {
+  const core = fakeCore()
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.3.0', '<b>x</b>\nline two'))
+  const { container } = await show(core.client)
+  await click('Check for updates')
+  expect(screen.getByText(/<b>x<\/b>/).textContent).toBe('<b>x</b>\nline two')
+  expect(container.querySelector('b')).toBeNull()
 })
 
 test('the page shows when a check last succeeded, or that none has', async () => {

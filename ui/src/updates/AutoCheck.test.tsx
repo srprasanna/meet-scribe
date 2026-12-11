@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
 import UpdatesPage from '../pages/UpdatesPage'
+import { renderWithProviders } from '../test-utils'
 import { resetUpdatesStore } from './store'
 import { UpdatesRunner } from './UpdatesRunner'
 
@@ -35,7 +36,7 @@ beforeEach(() => {
 
 async function show(client: CoreClient) {
   await act(async () =>
-    render(
+    renderWithProviders(
       <CoreContext value={client}>
         <UpdatesRunner core={client} coreState="ready">
           <UpdatesPage />

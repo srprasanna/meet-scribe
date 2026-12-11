@@ -1,5 +1,7 @@
+import { Stack, Text } from '@chakra-ui/react'
 import { useEffect, useRef, useState } from 'react'
 import type { CoreClient } from '../api/client'
+import { Checkbox } from '../components/ui/checkbox'
 
 /** Whether Meet Scribe looks for updates by itself. What is shown is only what the core said or saved. */
 export default function AutoCheck({ core }: { core: CoreClient }) {
@@ -7,6 +9,7 @@ export default function AutoCheck({ core }: { core: CoreClient }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
   const alive = useRef(true)
+  const input = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     alive.current = true
@@ -32,26 +35,22 @@ export default function AutoCheck({ core }: { core: CoreClient }) {
     if (!alive.current) return
     const ok = answer?.response.ok === true
     if (ok) setAutoCheck(wanted)
-    else setError('Could not save this choice.')
+    else {
+      setError('Could not save this choice.')
+      // The Chakra checkbox's input is not controlled by React: put it back to what is saved.
+      if (input.current) input.current.checked = autoCheck ?? false
+    }
     setSaving(false)
   }
 
   return (
-    <>
+    <Stack gap="2">
       {autoCheck !== undefined && (
-        <p>
-          <label>
-            <input
-              type="checkbox"
-              checked={autoCheck}
-              disabled={saving}
-              onChange={(event) => void change(event.target.checked)}
-            />{' '}
-            Check for updates automatically
-          </label>
-        </p>
+        <Checkbox ref={input} checked={autoCheck} disabled={saving} onCheckedChange={(e) => void change(e.checked === true)}>
+          Check for updates automatically
+        </Checkbox>
       )}
-      {error && <p role="alert">{error}</p>}
-    </>
+      {error && <Text role="alert">{error}</Text>}
+    </Stack>
   )
 }
