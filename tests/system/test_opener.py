@@ -27,6 +27,8 @@ def test_linux_restores_library_path(tmp_path: Path) -> None:
     assert kwargs["env"]["LD_LIBRARY_PATH"] == "/usr/lib/x" and kwargs["check"]
     assert "LD_LIBRARY_PATH_ORIG" not in kwargs["env"]
     assert kwargs["timeout"] == 10 and not kwargs.get("shell")
+    assert kwargs["stdout"] == subprocess.DEVNULL and kwargs["stderr"] == subprocess.DEVNULL
+    assert "capture_output" not in kwargs
     assert env["LD_LIBRARY_PATH"] == "/tmp/_MEI1"  # the core's own is untouched
 
 
@@ -52,3 +54,10 @@ def test_linux_failures_are_oserrors(tmp_path: Path, error: Exception) -> None:
 
     with pytest.raises(OSError):
         SystemFolderOpener("linux", run=run, env={}).open(tmp_path)
+
+
+def test_linux_empty_original_removes_the_library_path(tmp_path: Path) -> None:
+    calls: list[tuple[Any, Any]] = []
+    env = {"LD_LIBRARY_PATH": "/tmp/_MEI1", "LD_LIBRARY_PATH_ORIG": ""}
+    SystemFolderOpener("linux", run=lambda *a, **k: calls.append((a, k)), env=env).open(tmp_path)
+    assert "LD_LIBRARY_PATH" not in calls[0][1]["env"]

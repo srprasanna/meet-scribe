@@ -1,5 +1,6 @@
 """Normal use opens no connection beyond this computer (diagnostics: No telemetry)."""
 
+import contextlib
 import ipaddress
 import socket
 from collections.abc import Iterator
@@ -28,25 +29,74 @@ def _is_loopback(address: object) -> bool:
         return str(host) == "localhost"
 
 
-@pytest.fixture
-def loopback_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[object]]:
-    attempts: list[object] = []
-    real = socket.socket.connect
+_LOOPBACK_NAMES = {"localhost", "testserver"}
+
+
+def _loopback_host(host: object) -> bool:
+    text = str(host).split("%")[0]
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return text in _LOOPBACK_NAMES
+
+
+@contextlib.contextmanager
+def _guard() -> Iterator[list[object]]:
+    """Fails on exit if anything tried a non-loopback connection or lookup, even if the code
+    under test swallowed the error it was given.
+    """
+    violations: list[object] = []
+    real_connect = socket.socket.connect
+    real_lookup = socket.getaddrinfo
 
     def connect(self: socket.socket, address: Any) -> None:
-        attempts.append(address)
-        if not _is_loopback(address):
-            raise AssertionError(f"outbound connection to {address!r}")
-        real(self, address)
+        if isinstance(address, tuple) and address and not _loopback_host(address[0]):  # pyright: ignore[reportUnknownArgumentType]
+            violations.append(address)
+            raise OSError(f"outbound connection to {address!r}")
+        real_connect(self, address)
 
-    monkeypatch.setattr(socket.socket, "connect", connect)
-    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, address: connect(self, address))
-    yield attempts
+    def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host is not None and not _loopback_host(host):
+            violations.append(host)
+            raise OSError(f"lookup of {host!r}")
+        return real_lookup(host, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(socket.socket, "connect", connect)
+        patch.setattr(socket.socket, "connect_ex", lambda self, address: connect(self, address))
+        patch.setattr(socket, "getaddrinfo", lookup)
+        yield violations
+    assert violations == [], f"outbound network use: {violations}"
 
 
-def test_the_guard_refuses_outside_addresses(loopback_only: list[object]) -> None:
-    with pytest.raises(AssertionError), socket.socket() as sock:
-        sock.connect(("93.184.216.34", 80))
+@pytest.fixture
+def loopback_only() -> Iterator[list[object]]:
+    with _guard() as violations:
+        yield violations
+
+
+def test_the_guard_fails_even_when_the_error_is_swallowed() -> None:
+    with pytest.raises(AssertionError), _guard():
+        try:
+            with socket.socket() as sock:
+                sock.connect(("93.184.216.34", 80))
+        except Exception:
+            pass
+
+
+def test_the_guard_fails_on_a_lookup_that_is_swallowed() -> None:
+    with pytest.raises(AssertionError), _guard(), contextlib.suppress(Exception):
+        socket.getaddrinfo("example.com", 443)
+
+
+def test_the_guard_allows_loopback() -> None:
+    with _guard() as violations, socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        with socket.socket() as client:
+            client.connect(sock.getsockname())
+        socket.getaddrinfo("localhost", 80)
+    assert violations == []
 
 
 def test_startup_and_settings_use_no_network(

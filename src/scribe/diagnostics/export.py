@@ -14,7 +14,8 @@ import zipfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from scribe.logs.redact import Redactor
+from scribe.logs.redact import Redactor, _forms, _longest_first  # pyright: ignore[reportPrivateUsage]
+from scribe.storage.backup import _create_partial, is_inside  # pyright: ignore[reportPrivateUsage]
 
 HOME = "<home>"
 DATA = "<data>"
@@ -28,21 +29,21 @@ _LOG_NAME = re.compile(r"\.log(\.\d+)?$")
 _KEPT_LEVELS = frozenset({"INFO", "WARN", "WARNING", "ERROR", "CRITICAL", "FATAL"})
 # Core: `2026-12-10 09:00:00,123 INFO name message`
 _CORE_LINE = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[,.]\d+ (\S+) ")
-# Shell: `[2026-12-10][09:00:00][target][INFO] message` (the target is optional)
-_SHELL_LINE = re.compile(
-    r"^\[\d{4}-\d\d-\d\d\]\[\d\d:\d\d:\d\d\](?:\[[^\]\r\n]*\])?\[([^\]\r\n]*)\]"
-)
+# Shell: `[2026-12-10][09:00:00][target][INFO] message`
+_SHELL_LINE = re.compile(r"^\[\d{4}-\d\d-\d\d\]\[\d\d:\d\d:\d\d\]\[[^\]\r\n]*\]\[([^\]\r\n]*)\]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SEPARATOR = r"(?:[\\/]|%2[fF]|%5[cC])+"
 
 
-def _folder_pattern(folder: Path) -> re.Pattern[str]:
-    """Matches the folder however its separators are written, in any letter case.
-
-    Hiding too much is better than hiding too little.
+def _folder_pattern(folder: Path) -> re.Pattern[str] | None:
+    """Matches the folder however it is written: separators, letter case, URL, JSON and HTML
+    escapes. Hiding too much is better than hiding too little. None for a folder with no name.
     """
     text = str(folder)
-    parts = [re.escape(part) for part in re.split(r"[\\/]+", text) if part]
+    names = [part for part in re.split(r"[\\/]+", text) if part]
+    if not folder.is_absolute() or not names:
+        return None
+    parts = ["(?:" + "|".join(map(re.escape, _longest_first(_forms(part)))) + ")" for part in names]
     lead = _SEPARATOR if text.startswith(("/", "\\")) else ""
     # Not followed by more of a name, so that "/home/ab" is not found in "/home/abc".
     return re.compile(f"{lead}{_SEPARATOR.join(parts)}(?!\\w)", re.IGNORECASE)
@@ -52,8 +53,13 @@ class _Scrubber:
     def __init__(self, redactor: Redactor, home: Path, data_dir: Path | None) -> None:
         self._redactor = redactor
         # The data folder first: it is usually inside the home folder.
-        self._folders = [(_folder_pattern(data_dir), DATA)] if data_dir else []
-        self._folders.append((_folder_pattern(home), HOME))
+        folders = [(data_dir, DATA)] if data_dir else []
+        folders.append((home, HOME))
+        self._folders = [
+            (pattern, placeholder)
+            for folder, placeholder in folders
+            if (pattern := _folder_pattern(folder))
+        ]
 
     def __call__(self, text: str) -> str:
         # The redactor first: it finds meeting folders by their full paths.
@@ -70,7 +76,8 @@ def _keep_entries(text: str, scrub: _Scrubber) -> str:
     """
     kept: list[str] = []
     keeping = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
+        line = line.removesuffix("\r")
         header = _CORE_LINE.match(line) or _SHELL_LINE.match(line)
         if header:
             keeping = header.group(1) in _KEPT_LEVELS
@@ -112,13 +119,13 @@ def _info_json(info: Mapping[str, str], scrub: _Scrubber) -> str:
     return json.dumps(clean, indent=2, ensure_ascii=True) + "\n"
 
 
-def _check_destination(logs_dir: Path, destination: Path) -> None:
+def _check_destination(logs_dir: Path, destination: Path, data_dir: Path | None) -> None:
     if "\0" in str(destination) or not destination.is_absolute():
         raise OSError("The destination must be a full path.")
-    folder = destination.parent.resolve()
-    logs = logs_dir.resolve()
-    if folder == logs or logs in folder.parents:
-        raise OSError("The bundle cannot be saved in the log folder.")
+    # By what the file system says, so that links and letter case do not get past it.
+    folders = [logs_dir] + ([data_dir] if data_dir else [])
+    if is_inside((destination,), folders):
+        raise OSError("The bundle cannot be saved in the data folder.")
 
 
 def export_bundle(
@@ -133,11 +140,11 @@ def export_bundle(
 
     Raises `OSError`; then neither `destination` nor a partial file is left.
     """
-    _check_destination(logs_dir, destination)
+    _check_destination(logs_dir, destination, data_dir)
     scrub = _Scrubber(redactor, home, data_dir)
-    partial = destination.with_name(destination.name + ".partial")
+    partial, out = _create_partial(destination)  # never one that is already there
     try:
-        with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as bundle:
+        with out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr("info.json", _info_json(info, scrub))
             budget = MAX_TOTAL_BYTES
             for path in _log_files(logs_dir):

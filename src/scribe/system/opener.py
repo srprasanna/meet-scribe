@@ -38,7 +38,8 @@ class SystemFolderOpener:
                 check=True,
                 timeout=TIMEOUT,
                 stdin=subprocess.DEVNULL,
-                capture_output=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
         except subprocess.SubprocessError as error:
             raise OSError(f"The file manager did not open: {type(error).__name__}") from None
@@ -47,8 +48,7 @@ class SystemFolderOpener:
         """Undoes the frozen core's library path, which would break the desktop's programs."""
         env = dict(self._env)
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
-        if original is None:
-            env.pop("LD_LIBRARY_PATH", None)
-        else:
+        env.pop("LD_LIBRARY_PATH", None)
+        if original:  # an empty one would be a path to the current folder
             env["LD_LIBRARY_PATH"] = original
         return env

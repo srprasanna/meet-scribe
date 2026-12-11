@@ -92,3 +92,23 @@ def test_export_refuses_the_log_folder(client_with: ClientWith, tmp_path: Path) 
     body = {"destination": str(services.paths.logs / "b.zip"), "core_status": "ready"}
     assert client.post("/diagnostics/export", json=body).json()["ok"] is False
     assert not (services.paths.logs / "b.zip").exists()
+
+
+def test_export_uses_the_services_redactor_and_data_folder(
+    client_with: ClientWith, tmp_path: Path
+) -> None:
+    from scribe.logs.redact import Redactor
+
+    redactor = Redactor()
+    redactor.add_secret("route-secret-value")
+    client, services = client_with(tmp_path / "data", redactor=redactor)
+    assert services.paths
+    (services.paths.logs / "core.log").write_text(
+        f"2026-12-10 09:00:00,100 INFO x route-secret-value {services.paths.root}/db\n", "utf-8"
+    )
+    out = tmp_path / "out.zip"
+    body = {"destination": str(out), "core_status": "route-secret-value"}
+    assert client.post("/diagnostics/export", json=body).json()["ok"] is True
+    with zipfile.ZipFile(out) as bundle:
+        text = bundle.read("logs/core.log").decode() + bundle.read("info.json").decode()
+    assert "route-secret-value" not in text and "<data>/db" in text
