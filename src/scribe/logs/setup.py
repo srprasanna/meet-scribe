@@ -86,5 +86,9 @@ class LoggingHandle:
 def setup_logging(logs_dir: Path | None, redactor: Redactor = REDACTOR) -> LoggingHandle:
     """Logs INFO and above to `logs_dir`; with None (no data folder) there is no file."""
     logging.raiseExceptions = False
-    logging.getLogger().setLevel(logging.INFO)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    # With no handler at all Python's last resort writes WARNING and above to stderr, unredacted.
+    if not any(isinstance(h, logging.NullHandler) for h in root.handlers):
+        root.addHandler(logging.NullHandler())
     return LoggingHandle(logs_dir, redactor)

@@ -143,3 +143,16 @@ def test_an_expired_open_core_log_is_replaced(tmp_path: Path) -> None:
     h.close()
     text = (tmp_path / "core.log").read_text("utf-8")
     assert "fresh" in text and "stale" not in text
+
+
+def test_without_a_data_folder_warnings_are_not_sent_unredacted_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Python's last-resort handler writes WARNING and above to stderr, with no redaction.
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    h = setup_logging(None)
+    logging.getLogger("scribe.t").warning("secret-looking text %s", "sk-abc123")
+    h.close()
+    captured = capsys.readouterr()
+    assert captured.err == "" and captured.out == ""
