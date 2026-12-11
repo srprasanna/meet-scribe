@@ -1,7 +1,7 @@
 """Sidecar entry point.
 
 Protocol with the Tauri shell:
-- Token: read from env SCRIBE_CORE_TOKEN (set by the shell). If absent (running by hand),
+- Token: read from env SCRIBE_CORE_TOKEN (set by the shell). If absent or empty (running by hand),
   a random token is generated and included in the READY line.
 - Data: env SCRIBE_DATA_DIR is the per-user data folder and SCRIBE_INSTALL_TYPE is one of
   nsis, msi, appimage, deb or unknown (both set by the shell). Without a usable data folder
@@ -70,7 +70,8 @@ def serve() -> int:
 
 
 def _run(services: Services) -> int:
-    env_token = os.environ.get(TOKEN_ENV)
+    # An empty value is no token: it would be one that nobody could be told.
+    env_token = os.environ.get(TOKEN_ENV) or None
     token = env_token or secrets.token_urlsafe(32)
     REDACTOR.add_secret(token)
 

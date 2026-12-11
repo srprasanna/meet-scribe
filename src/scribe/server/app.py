@@ -51,7 +51,8 @@ def create_app(
         if request.method == "OPTIONS":
             return await call_next(request)
         supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if not secrets.compare_digest(supplied, token):
+        # Bytes: compare_digest raises on a str that is not ASCII. Headers arrive as latin-1.
+        if not secrets.compare_digest(supplied.encode("latin-1"), token.encode()):
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return await call_next(request)
 

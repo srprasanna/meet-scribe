@@ -64,3 +64,14 @@ def test_release_installs_do_not_allow_the_dev_origin(install_type: InstallType)
 def test_an_unknown_install_is_a_dev_run_and_allows_the_dev_origin() -> None:
     app_client = TestClient(create_app(TOKEN, allowed_origins=allowed_origins_for("unknown")))
     assert preflight(app_client, "http://localhost:5173") == "http://localhost:5173"
+
+
+def test_a_non_ascii_authorization_is_refused_not_an_error() -> None:
+    r = client().get("/health", headers={b"authorization": "Bearer tökén".encode()})
+    assert r.status_code == 401
+
+
+def test_a_non_ascii_token_is_still_compared() -> None:
+    c = TestClient(create_app("tökén"))
+    assert c.get("/health", headers={b"authorization": "Bearer tökén".encode()}).status_code == 200
+    assert c.get("/health", headers={b"authorization": b"Bearer token"}).status_code == 401

@@ -183,3 +183,25 @@ def test_services_can_close_and_reopen_the_log(
     monkeypatch.setattr(run.REDACTOR, "set_private_root", lambda *paths: None)
     assert run.serve() == 0
     assert served[0].logging is not None
+
+
+def test_an_empty_token_is_treated_as_absent_so_the_ready_line_says_the_real_one() -> None:
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "scribe"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "SCRIBE_CORE_TOKEN": ""},
+    )
+    try:
+        assert proc.stdout is not None
+        ready = json.loads(proc.stdout.readline().removeprefix("READY "))
+        assert ready["token"]
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{ready['port']}/health",
+            headers={"Authorization": f"Bearer {ready['token']}"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            assert json.load(resp)["status"] == "ok"
+    finally:
+        proc.kill()
