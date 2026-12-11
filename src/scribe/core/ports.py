@@ -4,6 +4,7 @@ Each adapter implements one of these; tests use fakes from tests/fakes.
 Add ports here as your OpenSpec changes introduce them.
 """
 
+from collections.abc import Mapping
 from typing import Any, Protocol
 
 
@@ -91,4 +92,27 @@ class SettingsStore(Protocol):
 
     def delete(self, key: str) -> None:
         """Remove a setting. An absent one is not an error."""
+        ...
+
+
+class CredentialsRejected(Exception):
+    """The vendor does not accept the credentials."""
+
+
+class VendorUnreachable(Exception):
+    """The vendor could not be reached, or did not answer in time."""
+
+
+class VendorFailed(Exception):
+    """The vendor answered with an error that is not about the credentials."""
+
+
+class ConnectionTester(Protocol):
+    """Asks one vendor whether it accepts the credentials. Sends no meeting content."""
+
+    def test(self, credentials: Mapping[str, str], timeout: float) -> None:
+        """Return if they are accepted, within `timeout` seconds.
+
+        Otherwise raise `CredentialsRejected`, `VendorUnreachable` or `VendorFailed`.
+        """
         ...
