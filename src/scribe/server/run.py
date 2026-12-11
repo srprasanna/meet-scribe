@@ -1,16 +1,25 @@
 """Sidecar entry point.
 
 Protocol with the Tauri shell:
-- Token: read from env SCRIBE_CORE_TOKEN (set by the shell). If absent (running by hand),
+- Token: read from env SCRIBE_CORE_TOKEN (set by the shell). If absent or empty (running by hand),
   a random token is generated and included in the READY line.
-- Binds 127.0.0.1 on a free port, then prints ONE line to stdout:
+- Data: env SCRIBE_DATA_DIR is the per-user data folder and SCRIBE_INSTALL_TYPE is one of
+  nsis, msi, appimage, deb or unknown (both set by the shell). Without a usable data folder
+  the core still serves.
+- Binds 127.0.0.1 on a free port, then prints the READY line, the first line on stdout:
   READY {"port": <int>[, "token": "<str>"]}
+- After READY, prints the whole tray menu on one line, and again whenever it changes:
+  TRAY {"items": [{"id": "<str>", "label": "<str>",
+                   "action": "open"|"navigate"|"quit"|"retry"[, "page": "<str>"]}]}
+  The shell ignores lines it cannot parse.
+- stdout carries only these lines. Logs go to logs/core.log in the data folder.
 - When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
   sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
   Deliberately not based on isatty(): Windows reports the NUL device as a TTY.
 """
 
 import json
+import logging
 import os
 import secrets
 import socket
@@ -19,7 +28,13 @@ import threading
 
 import uvicorn
 
-from scribe.server.app import create_app
+from scribe.logs.redact import REDACTOR
+from scribe.logs.setup import setup_logging
+from scribe.server.app import allowed_origins_for, create_app
+from scribe.server.services import Services, build_services
+from scribe.storage.restore import private_folders
+
+log = logging.getLogger(__name__)
 
 TOKEN_ENV = "SCRIBE_CORE_TOKEN"
 
@@ -33,21 +48,49 @@ def _watch_stdin(server: uvicorn.Server) -> None:
 
 
 def serve() -> int:
-    env_token = os.environ.get(TOKEN_ENV)
+    services = build_services(os.environ)
+    if services.paths:
+        paths = services.paths
+        REDACTOR.set_private_root(paths.files, *private_folders(paths.root))
+    logs = setup_logging(services.paths.logs if services.paths else None)
+    services.logging = logs
+    try:
+        if services.data_problem:
+            log.warning("%s", services.data_problem)
+        elif services.db.problem:
+            # Opened before logging was set up, so it is reported here.
+            log.warning("%s", services.db.problem)
+        return _run(services)
+    except Exception:
+        log.critical("The core stopped unexpectedly", exc_info=True)
+        raise
+    finally:
+        services.db.close()
+        logs.close()
+
+
+def _run(services: Services) -> int:
+    # An empty value is no token: it would be one that nobody could be told.
+    env_token = os.environ.get(TOKEN_ENV) or None
     token = env_token or secrets.token_urlsafe(32)
+    REDACTOR.add_secret(token)
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     sock.listen(64)
     port = sock.getsockname()[1]
 
-    config = uvicorn.Config(create_app(token), log_level="warning", access_log=False)
+    app = create_app(token, services, allowed_origins_for(services.install_type))
+    # log_config=None: uvicorn's errors go to the handlers set up above.
+    config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
     server = uvicorn.Server(config)
 
     ready: dict[str, object] = {"port": port}
     if env_token is None:
         ready["token"] = token
+    log.info("Core starting, install type %s", services.install_type)
     print("READY " + json.dumps(ready), flush=True)
+    services.tray.publish()
 
     if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()

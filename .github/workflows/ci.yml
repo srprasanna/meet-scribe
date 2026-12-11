@@ -69,6 +69,7 @@ jobs:
         shell: bash
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
 
   # Builds real installers (unsigned, no updater artifacts) so packaging breaks show up on main,
   # not on release day. Skipped on PRs to keep them fast; run manually via workflow_dispatch.

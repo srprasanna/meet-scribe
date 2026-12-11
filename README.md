@@ -10,6 +10,8 @@ openspec/    Specs (what). docs/plans/ — Superpowers plans (how). See CLAUDE.m
 scripts/     build_sidecar.py — freezes the core for bundling
 ```
 
+Meet Scribe collects no telemetry, usage analytics or crash reports.
+
 ## Prerequisites
 
 - Python tooling: [uv](https://docs.astral.sh/uv/)

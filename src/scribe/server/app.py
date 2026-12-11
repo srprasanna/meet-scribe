@@ -7,15 +7,26 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import scribe
+from scribe.core.datadir import InstallType
+from scribe.server.errors import add_error_handlers
+from scribe.server.routes import data, diagnostics, onboarding, providers, updates
+from scribe.server.services import Services
 
-# Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
-# plus the Vite dev server.
+# Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost).
 DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
-    "http://localhost:5173",
 )
+# The Vite dev server: only for a run by hand, which has no install type.
+DEV_ORIGINS: tuple[str, ...] = ("http://localhost:5173",)
+
+
+def allowed_origins_for(install_type: InstallType) -> tuple[str, ...]:
+    """Installed builds answer only the app's own webview; a run from source also the dev server."""
+    if install_type == "unknown":
+        return DEFAULT_ALLOWED_ORIGINS + DEV_ORIGINS
+    return DEFAULT_ALLOWED_ORIGINS
 
 
 class Health(BaseModel):
@@ -23,8 +34,15 @@ class Health(BaseModel):
     version: str
 
 
-def create_app(token: str, allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIGINS) -> FastAPI:
+def create_app(
+    token: str,
+    services: Services | None = None,
+    allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIGINS,
+) -> FastAPI:
+    """`services` is None only for OpenAPI generation; routes that need them answer 503."""
     app = FastAPI(title="Meet Scribe Core", version=scribe.__version__)
+    app.state.services = services
+    add_error_handlers(app)
 
     @app.middleware("http")
     async def require_token(  # pyright: ignore[reportUnusedFunction]
@@ -33,7 +51,8 @@ def create_app(token: str, allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIG
         if request.method == "OPTIONS":
             return await call_next(request)
         supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
-        if not secrets.compare_digest(supplied, token):
+        # Bytes: compare_digest raises on a str that is not ASCII. Headers arrive as latin-1.
+        if not secrets.compare_digest(supplied.encode("latin-1"), token.encode()):
             return JSONResponse({"detail": "unauthorized"}, status_code=401)
         return await call_next(request)
 
@@ -48,5 +67,11 @@ def create_app(token: str, allowed_origins: Sequence[str] = DEFAULT_ALLOWED_ORIG
     @app.get("/health", operation_id="health")
     def health() -> Health:  # pyright: ignore[reportUnusedFunction]
         return Health(status="ok", version=scribe.__version__)
+
+    app.include_router(data.router)
+    app.include_router(providers.router)
+    app.include_router(onboarding.router)
+    app.include_router(updates.router)
+    app.include_router(diagnostics.router)
 
     return app

@@ -1,0 +1,269 @@
+"""What the HTTP layer needs to serve requests, built once at startup from the environment."""
+
+import contextlib
+import logging
+import os
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import get_args
+
+from scribe.core.datadir import DataPaths, InstallType
+from scribe.core.onboarding import Onboarding
+from scribe.core.ports import (
+    CredentialBackend,
+    FolderOpener,
+    NeverRecording,
+    RecordingState,
+    StoreError,
+    Vault,
+)
+from scribe.core.providers import ProviderService
+from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.core.tray import TrayMenu
+from scribe.core.updates import UpdateService, utc_now
+from scribe.logs.redact import REDACTOR, Redactor
+from scribe.logs.setup import LoggingHandle
+from scribe.providers import BUILTIN_VENDORS
+from scribe.secrets.keyring_backend import KeyringBackend
+from scribe.secrets.vault import KeyringVault
+from scribe.storage.database import Database, DataState
+from scribe.storage.files import FileStore
+from scribe.storage.restore import (
+    NOT_SWAPPED,
+    RecoveryFailed,
+    finish_earlier_restore,
+    recover_restore,
+    refuse_if_inside,
+    refuse_if_recording,
+    refused,
+    stage_restore,
+    swap_in,
+)
+from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
+from scribe.system.opener import SystemFolderOpener
+
+log = logging.getLogger(__name__)
+
+DATA_DIR_ENV = "SCRIBE_DATA_DIR"
+INSTALL_TYPE_ENV = "SCRIBE_INSTALL_TYPE"
+
+_DELETE_RECORDING = (
+    "Data cannot be deleted while a recording is in progress. Stop the recording, then try again."
+)
+_DELETE_NO_FOLDER = "There is no data folder, so nothing was deleted."
+_CREDENTIALS_KEPT = "The stored credentials could not be removed."
+
+
+@dataclass
+class Services:
+    paths: DataPaths | None
+    data_problem: str | None
+    install_type: InstallType
+    tray: TrayMenu
+    vault: Vault
+    db: Database
+    files: FileStore | None
+    """None when there is no data folder."""
+    recording: RecordingState
+    registry: ProviderRegistry
+    providers: ProviderService
+    onboarding: Onboarding
+    logging: LoggingHandle | None = None
+    """None until logging is set up."""
+    opener: FolderOpener = field(default_factory=SystemFolderOpener)
+    redactor: Redactor = REDACTOR
+    clock: Callable[[], datetime] = utc_now
+    updates: UpdateService = field(init=False)
+    """Built from the fields above, so a copy made with `replace` follows them."""
+
+    def __post_init__(self) -> None:
+        self.updates = UpdateService(
+            self.db, self.recording, self.install_type, self.tray, self.clock
+        )
+
+
+def _print_line(line: str) -> None:
+    """stdout is the channel to the shell, which reads it line by line."""
+    try:
+        print(line, flush=True)
+    except OSError:
+        # The unsent bytes stay buffered and would fail again at exit, so give them somewhere to go.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        log.warning("Could not write to the shell; further output to stdout is discarded")
+        raise
+
+
+def build_services(
+    env: Mapping[str, str],
+    emit: Callable[[str], None] = _print_line,
+    backend: CredentialBackend | None = None,
+    vendors: Iterable[VendorDeclaration] | None = None,
+) -> Services:
+    """Never raises for an unusable data folder or database: the core still serves and reports it.
+
+    The only place a vault, a provider service and the onboarding are built: each has a lock that
+    works only if there is exactly one.
+    """
+    install_type: InstallType = next(
+        (name for name in get_args(InstallType) if name == env.get(INSTALL_TYPE_ENV)), "unknown"
+    )
+    tray = TrayMenu(emit)
+    # Neither opens the credential store until it is used.
+    vault = KeyringVault(KeyringBackend() if backend is None else backend)
+    root = env.get(DATA_DIR_ENV)
+    # No fallback folder: data must never end up somewhere the user does not expect.
+    paths = DataPaths(Path(root)) if root else None
+    db = Database(paths.database if paths else None)
+    if paths:
+        data_problem = _open_data(paths, db)
+    else:
+        data_problem = f"No data folder: {DATA_DIR_ENV} is not set"
+        db.mark_unwritable(data_problem)
+    files = FileStore(db, paths.files) if paths else None
+    registry = ProviderRegistry(BUILTIN_VENDORS if vendors is None else vendors)
+    return Services(
+        paths,
+        data_problem,
+        install_type,
+        tray,
+        vault,
+        db,
+        files,
+        NeverRecording(),
+        registry,
+        ProviderService(registry, vault, db),
+        Onboarding(db),
+    )
+
+
+def _open_data(paths: DataPaths, db: Database) -> str | None:
+    """Deals with an interrupted restore, then opens the database. Returns the folder's problem."""
+    try:
+        recover_restore(paths.root)
+    except RecoveryFailed as error:
+        # Nothing is made or opened: an empty database could take the place of the user's data.
+        with contextlib.suppress(OSError):
+            paths.logs.mkdir(parents=True, exist_ok=True)
+        db.mark_unwritable(str(error))
+        return str(error)
+    problem = paths.prepare()
+    if problem:
+        db.mark_unwritable(problem)
+    else:
+        db.open()
+    return problem
+
+
+def restore(services: Services, source: Path) -> None:
+    """Replaces the database and files with those in the backup `source`.
+
+    Raises `RestoreRefused`, with nothing deleted. Waits for provider operations, which can wait
+    on the user to unlock the credential store, for a backup and for files being saved; other
+    restores, and other uses of the data, wait for this one.
+    """
+    paths, files, db = services.paths, services.files, services.db
+    if paths is None or files is None:
+        raise refused("There is no data folder to restore a backup into.")
+    refuse_if_recording(services.recording)  # a recording must not be waited for below
+    refuse_if_inside(source, paths.root)  # before anything in there is removed
+    with services.providers.paused(), services.onboarding.paused(), files.paused(), db.locked():
+        if db.state is DataState.UNWRITABLE:
+            # Look again: it may be readable now, and hold what must not be restored over.
+            services.data_problem = _open_data(paths, db)
+        state, problem = db.state, db.problem
+        db.close()
+        swapped = False
+        try:
+            finish_earlier_restore(paths.root)
+            stage_restore(source, paths.root, state, services.recording)
+            refuse_if_recording(services.recording)
+            try:
+                swap_in(paths.root, keep_damaged=state is not DataState.OK)
+            except Exception as error:
+                log.warning("The data could not be replaced: %s", type(error).__name__)
+                log.debug("Why the data could not be replaced", exc_info=True)
+                raise refused(NOT_SWAPPED) from None
+            swapped = True
+        finally:
+            services.data_problem = _open_data(paths, db)
+            # Damage found while running may not show when the database is opened again.
+            if not swapped and state is DataState.DAMAGED and db.state is DataState.OK:
+                db.mark_damaged(problem or "The database is damaged.")
+    log.info("Backup restored")
+
+
+def delete_all(services: Services) -> DeleteResult:
+    """Deletes the stored credentials, database, files and logs, and starts afresh.
+
+    Raises `DeleteRefused`, with nothing deleted. Waits for provider operations, which can wait
+    on the user to unlock the credential store, for a backup, a restore and files being saved.
+    What cannot be removed is in the result.
+    """
+    paths, files, db = services.paths, services.files, services.db
+    if paths is None or files is None:
+        raise DeleteRefused(_DELETE_NO_FOLDER)
+    _refuse_delete_if_recording(services)  # a recording must not be waited for below
+    with services.providers.paused():
+        _refuse_delete_if_recording(services)
+        # Before the other locks are taken: the credential store can make this wait without limit,
+        # and nothing else may be kept waiting for it. No save can put credentials back meanwhile,
+        # as providers stay paused until the data is gone too.
+        credentials_problem = _remove_credentials(services.vault)
+        with services.onboarding.paused(), files.paused(), db.locked():
+            state, problem = db.state, db.problem
+            db.close()
+            if services.logging:
+                services.logging.close()
+            try:
+                remaining = remove_data(paths)
+            finally:
+                _start_afresh(services, paths, state, problem)
+    # Counts only: the names of what remains say what meetings were.
+    if remaining:
+        log.warning("Delete all: %d items could not be removed", len(remaining))
+    if credentials_problem:
+        log.warning("Delete all: %s", credentials_problem)
+    return DeleteResult(
+        ok=not remaining and credentials_problem is None,
+        remaining=remaining,
+        credentials_remain=credentials_problem is not None,
+        credentials_problem=credentials_problem,
+    )
+
+
+def _refuse_delete_if_recording(services: Services) -> None:
+    if services.recording.is_recording():
+        raise DeleteRefused(_DELETE_RECORDING)
+
+
+def _remove_credentials(vault: Vault) -> str | None:
+    """Why some stored credentials may remain, safe to show, or None."""
+    try:
+        vault.remove_all()
+    except StoreError as error:
+        return str(error)
+    except Exception as error:  # the rest must still be deleted
+        log.debug("Why the credentials could not be removed: %s", type(error).__name__)
+        return _CREDENTIALS_KEPT
+    return None
+
+
+def _start_afresh(
+    services: Services, paths: DataPaths, state: DataState, problem: str | None
+) -> None:
+    """Brings the log and database back after a deletion, complete or not."""
+    services.updates.reset()
+    db = services.db
+    kept = os.path.lexists(paths.database)  # it could not be removed, so is not replaced
+    services.data_problem = paths.prepare()
+    if services.logging:
+        services.logging.reopen()
+    # Even if a folder is unusable: files left with no database would later read as lost data.
+    db.open(after_deletion=True)
+    if services.data_problem:
+        db.mark_unwritable(services.data_problem)
+    elif kept and state is DataState.DAMAGED and db.state is DataState.OK:
+        db.mark_damaged(problem or "The database is damaged.")

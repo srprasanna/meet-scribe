@@ -3,3 +3,134 @@
 Each adapter implements one of these; tests use fakes from tests/fakes.
 Add ports here as your OpenSpec changes introduce them.
 """
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Protocol
+
+
+class StoreError(Exception):
+    """A credential store operation did not happen. The message is safe to show."""
+
+
+class StoreUnavailable(StoreError):
+    """There is no usable credential store."""
+
+
+class StoreLocked(StoreError):
+    """The credential store is locked and was not unlocked."""
+
+
+class StoreAccessFailed(StoreError):
+    """The credential store denied or failed the operation."""
+
+
+class CredentialBackend(Protocol):
+    """The OS credential store. Operations raise `StoreError`."""
+
+    def problem(self) -> str | None:
+        """Say why the store cannot be used, or None when it can. Never prompts."""
+        ...
+
+    def get(self, name: str) -> str | None: ...
+
+    def set(self, name: str, value: str) -> None: ...
+
+    def delete(self, name: str) -> None:
+        """Remove an entry. An absent entry is not an error."""
+        ...
+
+
+class Vault(Protocol):
+    """Secrets by name. Operations raise `StoreError`."""
+
+    def problem(self) -> str | None:
+        """Say why the store cannot be used, or None when it can. Never prompts."""
+        ...
+
+    def save(self, name: str, secret: str) -> None: ...
+
+    def read(self, name: str) -> str | None:
+        """The secret, or None if none is stored."""
+        ...
+
+    def remove(self, name: str) -> None:
+        """Delete a secret. An absent one is not an error."""
+        ...
+
+    def remove_all(self) -> None: ...
+
+    def masked(self, name: str) -> str | None:
+        """The stored secret as it may be shown, or None if none is stored."""
+        ...
+
+
+class DataUnavailable(Exception):
+    """The app's data cannot be used. The message is safe to show."""
+
+
+class DataBeingReplaced(Exception):
+    """Nothing was saved. The message is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Nothing was saved, because your data was being deleted or restored. Try again."
+        )
+
+
+class RecordingState(Protocol):
+    """Whether a meeting is being recorded, which some operations must not interrupt."""
+
+    def is_recording(self) -> bool: ...
+
+
+class NeverRecording:
+    """The `RecordingState` of an app that cannot record yet."""
+
+    def is_recording(self) -> bool:
+        return False
+
+
+class SettingsStore(Protocol):
+    """Settings by key, with JSON values. Operations raise `DataUnavailable`."""
+
+    def get(self, key: str) -> Any | None:
+        """The value, or None if none is stored."""
+        ...
+
+    def set(self, key: str, value: Any) -> None: ...
+
+    def delete(self, key: str) -> None:
+        """Remove a setting. An absent one is not an error."""
+        ...
+
+
+class CredentialsRejected(Exception):
+    """The vendor does not accept the credentials."""
+
+
+class VendorUnreachable(Exception):
+    """The vendor could not be reached, or did not answer in time."""
+
+
+class VendorFailed(Exception):
+    """The vendor answered with an error that is not about the credentials."""
+
+
+class ConnectionTester(Protocol):
+    """Asks one vendor whether it accepts the credentials. Sends no meeting content."""
+
+    def test(self, credentials: Mapping[str, str], timeout: float) -> None:
+        """Return if they are accepted, within `timeout` seconds.
+
+        Otherwise raise `CredentialsRejected`, `VendorUnreachable` or `VendorFailed`.
+        """
+        ...
+
+
+class FolderOpener(Protocol):
+    """Shows a folder in the desktop's file manager."""
+
+    def open(self, path: Path) -> None:
+        """Raise `OSError` if the folder could not be opened."""
+        ...

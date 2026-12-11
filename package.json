@@ -7,7 +7,7 @@
     "build:sidecar": "uv run --group build python scripts/build_sidecar.py",
     "build": "pnpm build:sidecar && tauri build --config src-tauri/tauri.bundle.conf.json",
     "gen:api": "uv run python -m scribe.server.openapi && pnpm --dir ui gen:api",
-    "check": "uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest && pnpm --dir ui typecheck && pnpm --dir ui lint && pnpm --dir ui test && cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings"
+    "check": "uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest && pnpm --dir ui typecheck && pnpm --dir ui lint && pnpm --dir ui test && cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0"

@@ -17,6 +17,7 @@
         "height": 760,
         "resizable": true,
         "fullscreen": false,
+        "visible": false,
         "label": "main"
       }
     ],
@@ -42,6 +43,9 @@
     ]
   },
   "plugins": {
+    "shell": {
+      "open": "^https://github\\.com/srprasanna/meet-scribe/releases/"
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhGMUI0MzQxRENCODVBRTIKUldUaVdyamNRVU1iajNWM25pelV3WmYzUkxHRW9CVmhEYStjekxtWTVwNm9IS0xVUE5xNWVUU3kK",
       "endpoints": [
