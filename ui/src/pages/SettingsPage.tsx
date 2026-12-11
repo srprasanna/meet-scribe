@@ -4,6 +4,7 @@ import StartAtLogin from '../StartAtLogin'
 import DataPage from './DataPage'
 import DiagnosticsPage from './DiagnosticsPage'
 import ProvidersPage from './ProvidersPage'
+import UpdatesPage from './UpdatesPage'
 
 const sections = [
   { page: '/settings/data', name: 'Data' },
@@ -49,6 +50,7 @@ export default function SettingsPage({
       )}
       {page === '/settings/data' && <DataPage heading="h4" manage />}
       {page === '/settings/providers' && <ProvidersPage />}
+      {page === '/settings/updates' && <UpdatesPage />}
       {page === '/settings/diagnostics' && <DiagnosticsPage />}
     </>
   )

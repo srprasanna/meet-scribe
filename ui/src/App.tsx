@@ -10,6 +10,7 @@ import ResumeSetup from './onboarding/ResumeSetup'
 import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
+import { useAvailable } from './updates/useAvailable'
 
 type DataState = components['schemas']['DataState']
 type OnboardingView = components['schemas']['OnboardingView']
@@ -32,6 +33,7 @@ type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'e
 /** Everything that needs a running core. Mounted again for each core, so it checks again. */
 function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const core = useCore()
+  const available = useAvailable()
   const [check, setCheck] = useState<Check>({ kind: 'checking' })
   const [dataState, setDataState] = useState<DataState>()
   const [onboarding, setOnboarding] = useState<OnboardingView>()
@@ -95,6 +97,14 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
         <section role="status">
           <p>{newSteps.length === 1 ? 'A new setup step is available.' : 'New setup steps are available.'}</p>
           <ResumeSetup label="Open setup" onResume={resume} />
+        </section>
+      )}
+      {available && page !== '/settings/updates' && (
+        <section role="status">
+          <p>Version {available.version} of Meet Scribe is available.</p>
+          <button type="button" onClick={() => onPage('/settings/updates')}>
+            See what changed
+          </button>
         </section>
       )}
       {inSettings ? (

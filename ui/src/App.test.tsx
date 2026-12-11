@@ -6,6 +6,7 @@ import App from './App'
 import type { CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import type { components, paths } from './api/schema'
+import { checkForUpdate } from './api/updates'
 import { pickOpen, pickSave, quitApp, reloadApp } from './api/shell'
 import { fakeShell } from './test-shell'
 
@@ -13,6 +14,7 @@ type DataInfo = components['schemas']['DataInfo']
 type ApiError = components['schemas']['ApiError']
 
 vi.mock('./api/shell')
+vi.mock('./api/updates')
 vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn() }))
 
 const folder = 'C:\\Users\\u\\AppData\\Local\\meet-scribe'
@@ -35,9 +37,13 @@ function fakeCore(data: DataInfo | undefined) {
     posted: [] as string[],
     answer: (() => {}) as (body: unknown) => void,
     drop: () => {},
+    /** What `/updates` says. */
+    updates: { check_due: false, available: null } as object,
   }
   const answer = async (request: Request) => {
     const path = new URL(request.url).pathname
+    if (path === '/updates/result') return new Response(null, { status: 204 })
+    if (path === '/updates') return Response.json(core.updates)
     if (request.method === 'POST') {
       core.posted.push(path)
       return new Promise<Response>((resolve, reject) => {
@@ -255,4 +261,15 @@ test('reads the data again after restoring over damaged data', async () => {
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.getByText('Your backup was restored.')).toBeInTheDocument()
   expect(reloadApp).not.toHaveBeenCalled()
+})
+
+test('tells the user of an update found by a check, and shows its notes on the updates page', async () => {
+  fakeShell()
+  const core = fakeCore(usable)
+  core.updates = { check_due: true, available: null }
+  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
+  render(<App />)
+  expect(await screen.findByText('Version 0.2.0 of Meet Scribe is available.')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'See what changed' }))
+  expect(await screen.findByText('What changed')).toBeInTheDocument()
 })

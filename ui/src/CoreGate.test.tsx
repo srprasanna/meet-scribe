@@ -5,9 +5,11 @@ import CoreGate from './CoreGate'
 import { useCore, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
+import { checkForUpdate } from './api/updates'
 import { fakeShell } from './test-shell'
 
 vi.mock('./api/shell')
+vi.mock('./api/updates')
 vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn() }))
 
 beforeEach(() => {
@@ -78,6 +80,16 @@ test('shows where the logs are and offers to try again or quit when the core has
   expect(retryCore).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
   expect(quitApp).toHaveBeenCalledTimes(1)
+})
+
+test('still offers Check for updates when the core has failed, so an update can repair it', async () => {
+  fakeShell({ state: 'failed', reason: 'the core stopped', logDir: '' })
+  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.9.0', body: 'Repairs the core' } as never)
+  await show()
+  await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Check for updates' })))
+  expect(checkForUpdate).toHaveBeenCalledTimes(1)
+  expect(screen.getByText('Version 0.9.0 is available.')).toBeInTheDocument()
+  expect(screen.getByText('Repairs the core')).toBeInTheDocument()
 })
 
 test('names no log folder when there is none', async () => {
