@@ -185,3 +185,21 @@ def test_a_garbled_last_success_reads_as_none() -> None:
     rig = Rig()
     rig.settings.set("updates.last_success", "yesterday")
     assert rig.service.view().last_success is None
+
+
+@pytest.mark.parametrize("action", ["record", "reset"])
+def test_the_tray_is_told_without_the_service_lock_held(action: str) -> None:
+    rig = Rig()
+    held: list[bool] = []
+
+    class Watching(TrayMenu):
+        def set_update(self, version: str | None) -> None:
+            held.append(rig.service._lock.locked())  # pyright: ignore[reportPrivateUsage]
+            super().set_update(version)
+
+    rig.service._tray = Watching(rig.tray_lines.append)  # pyright: ignore[reportPrivateUsage]
+    if action == "record":
+        rig.service.record_result(True, AvailableUpdate("0.2.0", None))
+    else:
+        rig.service.reset()
+    assert held == [False]

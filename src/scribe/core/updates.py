@@ -117,16 +117,18 @@ class UpdateService:
             self._last_attempt = now
         if ok:
             self._settings.set(_LAST_SUCCESS, now.isoformat())
+        if not ok:
+            return
         with self._lock:
-            if ok:
-                self._available = available
-                self._tray.set_update(available.version if available else None)
+            self._available = available
+        # After the lock is let go: the tray writes to the shell, which may be slow to read.
+        self._tray.set_update(available.version if available else None)
 
     def reset(self) -> None:
         """Forgets the update found, as after all data is deleted."""
         with self._lock:
             self._available = None
-            self._tray.set_update(None)
+        self._tray.set_update(None)
 
     def _read_last_success(self) -> datetime | None:
         value = self._settings.get(_LAST_SUCCESS)
