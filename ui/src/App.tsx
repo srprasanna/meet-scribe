@@ -4,7 +4,7 @@ import CoreGate from './CoreGate'
 import { useCore, watchDataUnavailable } from './api/client'
 import type { components } from './api/schema'
 import { onNavigate } from './api/shell'
-import { Alert } from './components/ui/alert'
+import { Banner } from './components/Banner'
 import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
 import OnboardingFlow from './onboarding/OnboardingFlow'
@@ -99,15 +99,15 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
         </Button>
       </HStack>
       {newSteps.length > 0 && (
-        <Alert role="status" status="info" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+        <Banner role="status" status="info" mb="4">
           <Stack gap="2" align="flex-start">
             <Text>{newSteps.length === 1 ? 'A new setup step is available.' : 'New setup steps are available.'}</Text>
             <ResumeSetup label="Open setup" onResume={resume} />
           </Stack>
-        </Alert>
+        </Banner>
       )}
       {available && available.version !== postponed && page !== '/settings/updates' && (
-        <Alert role="status" status="info" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+        <Banner role="status" status="info" mb="4">
           <Stack gap="2" align="flex-start">
             <Text>Version {available.version} of Meet Scribe is available.</Text>
             <HStack gap="2">
@@ -119,7 +119,7 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
               </Button>
             </HStack>
           </Stack>
-        </Alert>
+        </Banner>
       )}
       {inSettings ? (
         <SettingsPage page={page} onNavigate={onPage} onResumeSetup={resume} />

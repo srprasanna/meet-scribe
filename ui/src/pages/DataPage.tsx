@@ -2,7 +2,7 @@ import { Code, Heading, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
-import { Alert } from '../components/ui/alert'
+import { Banner } from '../components/Banner'
 import DataControls from './DataControls'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -42,9 +42,9 @@ export default function DataPage({
   if (!info) return null
   if (info === 'failed') {
     return (
-      <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+      <Banner role="alert" status="error">
         Could not find out the state of your data.
-      </Alert>
+      </Banner>
     )
   }
   if (info.state === 'ok') {
@@ -62,7 +62,7 @@ export default function DataPage({
   }
   return (
     <>
-      <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px" mb="4">
+      <Banner role="alert" status="error" mb="4">
         <Stack gap="2">
           <Heading as={level} size={level === 'h2' ? 'xl' : 'md'}>
             {titles[info.state]}
@@ -74,7 +74,7 @@ export default function DataPage({
             </Text>
           )}
         </Stack>
-      </Alert>
+      </Banner>
       <DataControls canBackUp={false} />
     </>
   )

@@ -2,7 +2,7 @@ import { Button, Code, HStack, Stack, Text } from '@chakra-ui/react'
 import { useState } from 'react'
 import { coreError, useCore } from '../api/client'
 import { getCoreStatus, pickSave } from '../api/shell'
-import { Alert } from '../components/ui/alert'
+import { Banner } from '../components/Banner'
 
 type Note = { kind: 'status' | 'alert'; text: string; path?: string }
 
@@ -79,16 +79,13 @@ export default function DiagnosticsPage() {
         where it is saved and whether to share it.
       </Text>
       {note && (
-        <Alert
+        <Banner
           role={note.kind}
           status={note.kind === 'alert' ? 'error' : 'success'}
-          bg="bg.banner"
-          borderColor="border.banner"
-          borderWidth="1px"
         >
           {note.text}
           {note.path && <Code>{note.path}</Code>}
-        </Alert>
+        </Banner>
       )}
     </Stack>
   )

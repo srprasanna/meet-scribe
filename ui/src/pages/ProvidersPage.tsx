@@ -2,7 +2,7 @@ import { Heading, Stack, Text } from '@chakra-ui/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
-import { Alert } from '../components/ui/alert'
+import { Banner } from '../components/Banner'
 import VendorSettings from './VendorSettings'
 
 type Kind = components['schemas']['KindInfo']
@@ -38,15 +38,15 @@ export default function ProvidersPage() {
   return (
     <Stack gap="4">
       {storeProblem && (
-        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+        <Banner role="alert" status="error">
           {storeProblem}
-        </Alert>
+        </Banner>
       )}
       {!kinds && <Text>Loading providers…</Text>}
       {kinds === 'failed' && (
-        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+        <Banner role="alert" status="error">
           Could not load the providers.
-        </Alert>
+        </Banner>
       )}
       {Array.isArray(kinds) &&
         kinds.map(({ kind, vendors }) => (

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Stack } from '@chakra-ui/react'
 import { autostart } from './api/shell'
-import { Alert } from './components/ui/alert'
+import { Banner } from './components/Banner'
 import { Checkbox } from './components/ui/checkbox'
 
 /** `enabled` is only ever what the OS has just answered; without it no state is claimed. */
@@ -71,9 +71,9 @@ export default function StartAtLogin({
         </Checkbox>
       )}
       {view.error && (
-        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+        <Banner role="alert" status="error">
           {view.error}
-        </Alert>
+        </Banner>
       )}
     </Stack>
   )

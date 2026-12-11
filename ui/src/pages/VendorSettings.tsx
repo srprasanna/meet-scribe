@@ -2,7 +2,7 @@ import { Box, Button, Code, Heading, HStack, Input, Stack, Text } from '@chakra-
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
-import { Alert } from '../components/ui/alert'
+import { Banner } from '../components/Banner'
 import { Field as LabelledField } from '../components/ui/field'
 import Confirmation from '../Confirmation'
 import { operationOn, remove, save, testConnection, type Outcome, type Running } from '../provider-operations'
@@ -126,23 +126,20 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
       )}
       {running && <Text role="status">{underway[running.operation]}</Text>}
       {outcome?.error && (
-        <Alert role="alert" status="error" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+        <Banner role="alert" status="error">
           {outcome.error}
           {missing.length > 0 && ` Fill in: ${missing.join(', ')}.`}
-        </Alert>
+        </Banner>
       )}
       {outcome && !outcome.error && finished[outcome.operation] && <Text role="status">{finished[outcome.operation]}</Text>}
       {result && (
-        <Alert
+        <Banner
           role={result.status === 'ok' ? 'status' : 'alert'}
           status={result.status === 'ok' ? 'success' : 'error'}
-          bg="bg.banner"
-          borderColor="border.banner"
-          borderWidth="1px"
         >
           {result.message}
           {result.status === 'unreadable' && ' If this continues, remove them and add them again.'}
-        </Alert>
+        </Banner>
       )}
     </Stack>
   )

@@ -4,7 +4,7 @@ import { CoreContext, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
-import { Alert } from './components/ui/alert'
+import { Banner } from './components/Banner'
 import UpdatePanel from './updates/UpdatePanel'
 import { useUpdatesStore } from './updates/store'
 import { UpdatesRunner } from './updates/UpdatesRunner'
@@ -132,7 +132,7 @@ function CoreView({
     case 'failed':
       return (
         <>
-          <Alert role="alert" status="warning" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+          <Banner role="alert" status="warning">
             <Stack gap="2" align="flex-start">
               <Heading as="h2" size="md">
                 Meet Scribe's core has failed
@@ -147,7 +147,7 @@ function CoreView({
                 Try again
               </Button>
             </Stack>
-          </Alert>
+          </Banner>
           {/* An update may be what repairs it. */}
           <UpdatePanel />
         </>

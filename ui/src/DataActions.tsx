@@ -7,7 +7,7 @@ import { Button, Code, List, Progress, Stack, Text } from '@chakra-ui/react'
 import { useRef, useState, type ReactNode } from 'react'
 import { coreError, type CoreClient } from './api/client'
 import { autostart, reloadApp } from './api/shell'
-import { Alert } from './components/ui/alert'
+import { Banner } from './components/Banner'
 import { DataActionsContext, type DataActions } from './data-actions'
 
 type Outcome = { failed: boolean; message: string; items?: string[]; notes?: string[] }
@@ -77,12 +77,9 @@ async function deleteEverything(core: CoreClient): Promise<Outcome> {
 
 function Result({ outcome, onDismiss }: { outcome: Outcome; onDismiss: () => void }) {
   return (
-    <Alert
+    <Banner
       role={outcome.failed ? 'alert' : 'status'}
       status={outcome.failed ? 'error' : 'success'}
-      bg="bg.banner"
-      borderColor="border.banner"
-      borderWidth="1px"
       mb="4"
     >
       <Stack gap="2" align="flex-start">
@@ -103,7 +100,7 @@ function Result({ outcome, onDismiss }: { outcome: Outcome; onDismiss: () => voi
           Dismiss
         </Button>
       </Stack>
-    </Alert>
+    </Banner>
   )
 }
 
