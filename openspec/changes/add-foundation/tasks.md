@@ -73,11 +73,11 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 
 ## 11. Integration on built installers
 
-- [ ] 11.1 **[hardware]** Build on Windows and Linux with keyring backends as hidden imports, and verify the packaged core stores and reads a credential. (credential-vault: Secrets are kept only in the OS credential store)
-- [ ] 11.2 **[live]** Upgrade NSIS, MSI and AppImage installs from a published test release, confirming same installer type, restart on the new version, kept data and no file lock from the core; fix or file any gap. (app-updates: Installing requires consent; local-data: Upgrades migrate data automatically)
-- [ ] 11.3 **[live]** Check a `.deb` install, a tampered signature, an interrupted download, a read-only AppImage and a cancelled Windows installer. (app-updates: A failed update leaves the app usable; app-updates: Debian package installs are guided, not updated)
-- [ ] 11.4 **[hardware]** On installed Windows and Linux builds, check data and log locations, delete all with the app running, and no connections beyond update checks and connection tests. (local-data: The user can delete all app data; diagnostics: Problems are logged locally; diagnostics: No telemetry or usage analytics)
-- [ ] 11.5 Run `pnpm check` and `openspec validate add-foundation --strict` and put the output in the PR. (all requirements)
+- [ ] 11.1 **[hardware]** Build on Windows and Linux with keyring backends as hidden imports, and verify the packaged core stores and reads a credential. (credential-vault: Secrets are kept only in the OS credential store) ✓ Windows: packaged core runs and reports the credential store usable (no vendor yet to save a credential through). Open: Linux build, a real store and read.
+- [ ] 11.2 **[live]** Upgrade NSIS, MSI and AppImage installs from a published test release, confirming same installer type, restart on the new version, kept data and no file lock from the core; fix or file any gap. (app-updates: Installing requires consent; local-data: Upgrades migrate data automatically) ✓ NSIS 0.1.0 → 0.1.1 from published releases: same installer type, restart on 0.1.1, data kept, no file lock. Open: MSI, AppImage.
+- [ ] 11.3 **[live]** Check a `.deb` install, a tampered signature, an interrupted download, a read-only AppImage and a cancelled Windows installer. (app-updates: A failed update leaves the app usable; app-updates: Debian package installs are guided, not updated) ✓ tampered signature refused, nothing installed, app kept working (Windows). Open: `.deb`, interrupted download, read-only AppImage, cancelled installer.
+- [ ] 11.4 **[hardware]** On installed Windows and Linux builds, check data and log locations, delete all with the app running, and no connections beyond update checks and connection tests. (local-data: The user can delete all app data; diagnostics: Problems are logged locally; diagnostics: No telemetry or usage analytics) ✓ Windows: data and log locations, packaged core delete-all while running, no connections beyond the update check. Open: delete-all through the window, Linux.
+- [x] 11.5 Run `pnpm check` and `openspec validate add-foundation --strict` and put the output in the PR. (all requirements) ✓ output in the PR comments (https://github.com/srprasanna/meet-scribe/pull/1).
 
 ## Workflow follow-up
 
