@@ -66,7 +66,7 @@ Each task ends with the requirements it satisfies, as *capability: requirement*.
 
 ## 10. App updates
 
-- [ ] 10.1 Add core update settings and state: due at startup and every 24 hours, last success, install allowed, install type; verify tests with fake clock and recording state. If the data state prevents reading the preference, no automatic check is due. (app-updates: Automatic update checks; app-updates: Never interrupt a recording)
+- [x] 10.1 Add core update settings and state: due at startup and every 24 hours, last success, install allowed, install type; verify tests with fake clock and recording state. If the data state prevents reading the preference, no automatic check is due. (app-updates: Automatic update checks; app-updates: Never interrupt a recording)
 - [ ] 10.2 Drive checks from the UI (D8) with manual check, quiet automatic failure, release notes and the tray update item; verify UI tests with the updater mocked, including no notes and a failed core. (app-updates: Automatic update checks; app-updates: Checking on demand; app-updates: The user is told what changed)
 - [ ] 10.3 Add consent, postpone, `download()` then `install()` with a second permission check, stopping the core before install, failure messages, and the `.deb` guidance view; verify UI tests for each. (app-updates: Installing requires consent; app-updates: A failed update leaves the app usable; app-updates: Debian package installs are guided, not updated; app-updates: Never interrupt a recording)
 - [ ] 10.4 Add `CHANGELOG.md` and make the release workflow put its entry in the update feed (D18); verify a draft release's `latest.json` carries the notes. (app-updates: The user is told what changed)

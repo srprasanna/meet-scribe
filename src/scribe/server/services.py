@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import get_args
 
@@ -22,6 +23,7 @@ from scribe.core.ports import (
 from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.tray import TrayMenu
+from scribe.core.updates import UpdateService, utc_now
 from scribe.logs.redact import REDACTOR, Redactor
 from scribe.logs.setup import LoggingHandle
 from scribe.providers import BUILTIN_VENDORS
@@ -73,6 +75,14 @@ class Services:
     """None until logging is set up."""
     opener: FolderOpener = field(default_factory=SystemFolderOpener)
     redactor: Redactor = REDACTOR
+    clock: Callable[[], datetime] = utc_now
+    updates: UpdateService = field(init=False)
+    """Built from the fields above, so a copy made with `replace` follows them."""
+
+    def __post_init__(self) -> None:
+        self.updates = UpdateService(
+            self.db, self.recording, self.install_type, self.tray, self.clock
+        )
 
 
 def _print_line(line: str) -> None:
@@ -241,7 +251,7 @@ def _start_afresh(
     services: Services, paths: DataPaths, state: DataState, problem: str | None
 ) -> None:
     """Brings the log and database back after a deletion, complete or not."""
-    services.tray.set_update(None)
+    services.updates.reset()
     db = services.db
     kept = os.path.lexists(paths.database)  # it could not be removed, so is not replaced
     services.data_problem = paths.prepare()
