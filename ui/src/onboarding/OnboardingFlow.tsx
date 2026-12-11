@@ -1,3 +1,4 @@
+import { Button, Heading, HStack, List, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useRef, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
@@ -82,31 +83,27 @@ export default function OnboardingFlow({
 
   const Step = at === undefined ? undefined : STEP_COMPONENTS[at]
   return (
-    <section aria-label="Setup">
-      <h2>Set up Meet Scribe</h2>
-      <ol aria-label="Setup steps">
+    <Stack as="section" gap="4" aria-label="Setup">
+      <Heading as="h2" size="lg">Set up Meet Scribe</Heading>
+      <List.Root as="ol" aria-label="Setup steps">
         {view.steps
           .filter((s) => STEP_COMPONENTS[s.id])
           .map((s) => (
-            <li key={s.id} aria-current={s.id === at ? 'step' : undefined}>
+            <List.Item key={s.id} aria-current={s.id === at ? 'step' : undefined}>
               {STEP_NAMES[s.id] ?? s.id}: {outcomes[s.status]}
-            </li>
+            </List.Item>
           ))}
-      </ol>
-      {Step ? <Step key={at} done={() => void record('done')} skip={() => void record('skipped')} /> : <p>There is nothing left to set up.</p>}
-      {failed && <p role="alert">That could not be saved. Try again, skip this step or leave setup.</p>}
-      <p>
+      </List.Root>
+      {Step ? <Step key={at} done={() => void record('done')} skip={() => void record('skipped')} /> : <Text>There is nothing left to set up.</Text>}
+      {failed && <Text role="alert">That could not be saved. Try again, skip this step or leave setup.</Text>}
+      <HStack>
         {Step && (
-          <>
-            <button type="button" disabled={busy} onClick={() => void record('skipped')}>
-              Skip
-            </button>{' '}
-          </>
+          <Button disabled={busy} onClick={() => void record('skipped')}>
+            Skip
+          </Button>
         )}
-        <button type="button" onClick={() => leave(view)}>
-          Leave setup
-        </button>
-      </p>
-    </section>
+        <Button onClick={() => leave(view)}>Leave setup</Button>
+      </HStack>
+    </Stack>
   )
 }

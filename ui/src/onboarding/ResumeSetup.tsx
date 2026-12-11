@@ -1,3 +1,4 @@
+import { Button, Text } from '@chakra-ui/react'
 import { useEffect, useRef, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
@@ -29,10 +30,10 @@ export default function ResumeSetup({ label, onResume }: { label: string; onResu
 
   return (
     <>
-      <button type="button" disabled={busy} onClick={() => void resume()}>
+      <Button disabled={busy} onClick={() => void resume()}>
         {label}
-      </button>
-      {failed && <p role="alert">Setup could not be opened. Try again.</p>}
+      </Button>
+      {failed && <Text role="alert">Setup could not be opened. Try again.</Text>}
     </>
   )
 }
