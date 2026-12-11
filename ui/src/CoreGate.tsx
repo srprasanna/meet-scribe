@@ -1,8 +1,10 @@
+import { Button, Code, Heading, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { CoreContext, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
+import { Alert } from './components/ui/alert'
 import UpdatePanel from './updates/UpdatePanel'
 import { useUpdatesStore } from './updates/store'
 import { UpdatesRunner } from './updates/UpdatesRunner'
@@ -10,7 +12,7 @@ import { UpdatesRunner } from './updates/UpdatesRunner'
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 function Unavailable({ reason }: { reason: string }) {
-  return <p role="alert">Core unavailable: {reason}</p>
+  return <Text role="alert">Core unavailable: {reason}</Text>
 }
 
 type Connection = { run: number; client?: CoreClient; error?: string }
@@ -100,17 +102,15 @@ function Window({ children, ...state }: ReturnType<typeof useCoreState> & { chil
   return (
     <>
       {install.phase === 'installing' ? (
-        <p role="status">
+        <Text role="status">
           Installing Meet Scribe{update ? ` ${update.version}` : ''}. It restarts by itself when this is done.
-        </p>
+        </Text>
       ) : (
         <CoreView {...state}>{children}</CoreView>
       )}
-      <p>
-        <button type="button" onClick={() => void quitApp()}>
-          Quit
-        </button>
-      </p>
+      <Button type="button" onClick={() => void quitApp()}>
+        Quit
+      </Button>
     </>
   )
 }
@@ -126,31 +126,35 @@ function CoreView({
   if (error) return <Unavailable reason={error} />
   switch (status.state) {
     case 'starting':
-      return <p role="status">Starting Meet Scribe…</p>
+      return <Text role="status">Starting Meet Scribe…</Text>
     case 'restarting':
-      return <p role="status">The core stopped. Restarting the core (attempt {status.attempt})…</p>
+      return <Text role="status">The core stopped. Restarting the core (attempt {status.attempt})…</Text>
     case 'failed':
       return (
         <>
-          <section role="alert">
-            <h2>Meet Scribe's core has failed</h2>
-            <p>{status.reason}</p>
-            {status.logDir && (
-              <p>
-                Logs are in <code>{status.logDir}</code>
-              </p>
-            )}
-            <button type="button" onClick={() => void retryCore()}>
-              Try again
-            </button>
-          </section>
+          <Alert role="alert" status="warning" bg="bg.banner" borderColor="border.banner" borderWidth="1px">
+            <Stack gap="2" align="flex-start">
+              <Heading as="h2" size="md">
+                Meet Scribe's core has failed
+              </Heading>
+              <Text>{status.reason}</Text>
+              {status.logDir && (
+                <Text>
+                  Logs are in <Code>{status.logDir}</Code>
+                </Text>
+              )}
+              <Button type="button" onClick={() => void retryCore()}>
+                Try again
+              </Button>
+            </Stack>
+          </Alert>
           {/* An update may be what repairs it. */}
           <UpdatePanel />
         </>
       )
     case 'ready':
       if (connectionError) return <Unavailable reason={connectionError} />
-      if (!client) return <p>Connecting to core…</p>
+      if (!client) return <Text>Connecting to core…</Text>
       return (
         <CoreContext key={run} value={client}>
           <CoreQueryProvider>{children}</CoreQueryProvider>

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
+import { renderWithProviders } from './test-utils'
 import { vi } from 'vitest'
 import CoreGate from './CoreGate'
 import type { CoreClient } from './api/client'
@@ -24,7 +25,7 @@ test('a restarted core starts with an empty query cache', async () => {
   }
   const shell = fakeShell({ state: 'ready' })
   await act(async () =>
-    render(
+    renderWithProviders(
       <CoreGate>
         <Child />
       </CoreGate>,

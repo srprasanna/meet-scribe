@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { renderWithProviders } from '../test-utils'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import App from '../App'
@@ -100,7 +101,7 @@ const connected = () => screen.findByText('Core 0.1.0 connected')
 test('opens on the first step when the core says setup is open, and not the app', async () => {
   fakeShell()
   fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('button', { name: 'Finish first' })).toBeInTheDocument()
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
@@ -109,14 +110,14 @@ test('opens on the first step when the core says setup is open, and not the app'
 test('starts at the step the core names after an interrupted setup', async () => {
   fakeShell()
   fakeCore(viewOf(['done', 'skipped'], false))
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('button', { name: 'Finish third' })).toBeInTheDocument()
 })
 
 test('Skip records skipped and moves on, and the step is listed as not done', async () => {
   fakeShell()
   const core = fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await click('Skip')
   expect(await screen.findByRole('button', { name: 'Finish second' })).toBeInTheDocument()
@@ -127,7 +128,7 @@ test('Skip records skipped and moves on, and the step is listed as not done', as
 test('finishing a step records done and moves on; the last one shows the app', async () => {
   fakeShell()
   const core = fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   for (const name of ['first', 'second']) {
     await screen.findByRole('button', { name: `Finish ${name}` })
     await click(`Finish ${name}`)
@@ -147,7 +148,7 @@ test('finishing a step records done and moves on; the last one shows the app', a
 test('Leave setup posts leave and shows the app', async () => {
   fakeShell()
   const core = fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await click('Leave setup')
   expect(await connected()).toBeInTheDocument()
@@ -159,7 +160,7 @@ test('Leave setup shows the app even when the core does not answer', async () =>
   fakeShell()
   const core = fakeCore(viewOf([], false))
   core.leaveFails = true
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await click('Leave setup')
   expect(await connected()).toBeInTheDocument()
@@ -168,7 +169,7 @@ test('Leave setup shows the app even when the core does not answer', async () =>
 test('a closed view does not show the flow', async () => {
   fakeShell()
   fakeCore(viewOf(['skipped'], true))
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await connected()).toBeInTheDocument()
   expect(screen.queryByRole('region', { name: 'Setup' })).not.toBeInTheDocument()
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
@@ -178,7 +179,7 @@ test('a failed onboarding request does not keep the user out of the app', async 
   fakeShell()
   const core = fakeCore(viewOf([], false))
   core.onboardingFails = true
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await connected()).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
 })
@@ -187,7 +188,7 @@ test('a step that could not be recorded stays, says so, and can still be left', 
   fakeShell()
   const core = fakeCore(viewOf([], false))
   core.recordFails = true
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await click('Skip')
   expect(await screen.findByRole('alert')).toHaveTextContent('could not be saved')
@@ -201,7 +202,7 @@ test('a step that could not be recorded stays, says so, and can still be left', 
 test('Settings resumes setup at the first step not done, keeping the answers', async () => {
   const shell = fakeShell()
   const core = fakeCore(viewOf(['done', 'skipped'], true))
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   await click('Resume setup')
@@ -217,7 +218,7 @@ test('Settings resumes setup at the first step not done, keeping the answers', a
 test('a resumed flow does not offer a step the user has just skipped again', async () => {
   const shell = fakeShell()
   fakeCore(viewOf(['skipped', 'skipped', 'skipped'], true))
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   await click('Resume setup')
@@ -231,7 +232,7 @@ test('a resumed flow does not offer a step the user has just skipped again', asy
 test('setup that cannot be opened from Settings says so', async () => {
   const shell = fakeShell()
   const core = fakeCore(viewOf([], true))
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   core.onboardingFails = true
@@ -243,7 +244,7 @@ test('setup that cannot be opened from Settings says so', async () => {
 test('a new step is announced while the app stays usable', async () => {
   const shell = fakeShell()
   fakeCore(viewOf(['done', 'done', 'done'], true, ['third']))
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await connected()).toBeInTheDocument()
   expect(screen.getByRole('status')).toHaveTextContent('A new setup step is available.')
   await act(async () => shell.navigate('/settings'))
@@ -255,7 +256,7 @@ test('a new step is announced while the app stays usable', async () => {
 test('a new step the UI has no component for is not announced', async () => {
   fakeShell()
   fakeCore(viewOf([], true, ['unknown-step']))
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await connected()).toBeInTheDocument()
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
@@ -268,14 +269,14 @@ test('a step with no component is passed over', async () => {
     current: 'nobody',
     steps: [{ id: 'nobody', status: 'pending' }, ...core.view.steps],
   }
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('button', { name: 'Finish first' })).toBeInTheDocument()
 })
 
 test('with nothing left to offer the flow says so and can be left', async () => {
   const shell = fakeShell()
   fakeCore(viewOf(['done', 'done', 'done'], true))
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   await click('Resume setup')
@@ -288,7 +289,7 @@ test('with nothing left to offer the flow says so and can be left', async () => 
 test('Quit stays reachable in setup', async () => {
   fakeShell()
   fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await click('Quit')
   expect(quitApp).toHaveBeenCalled()
@@ -297,7 +298,7 @@ test('Quit stays reachable in setup', async () => {
 test('a page the shell asks for comes before setup, which is not closed for good', async () => {
   const shell = fakeShell()
   const core = fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Finish first' })
   await act(async () => shell.navigate('/settings/updates'))
   expect(await screen.findByRole('heading', { name: 'Updates' })).toBeInTheDocument()
@@ -307,7 +308,7 @@ test('a page the shell asks for comes before setup, which is not closed for good
 test('a page asked for while the core was starting comes before setup too', async () => {
   const shell = fakeShell({ state: 'starting' })
   fakeCore(viewOf([], false))
-  render(<App />)
+  renderWithProviders(<App />)
   await act(async () => shell.navigate('/settings'))
   await act(async () => shell.status({ state: 'ready' }))
   expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
@@ -317,7 +318,7 @@ test('setup does not open, and the data alert shows, while the data cannot be us
   fakeShell()
   const core = fakeCore(viewOf([], false))
   core.damaged = true
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Damaged.')
   expect(screen.queryByRole('region', { name: 'Setup' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Finish first' })).not.toBeInTheDocument()
@@ -329,7 +330,7 @@ test('setup follows restored data, which the user may already have been through'
   core.damaged = true
   core.restored = viewOf(['done', 'done', 'done'], true)
   vi.mocked(pickOpen).mockResolvedValue('/backups/b.zip')
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Restore a backup…' })
   await click('Restore a backup…')
   await click('Replace my data')
@@ -341,7 +342,7 @@ test('setup opens again after delete all, as on a first run', async () => {
   const shell = fakeShell()
   const core = fakeCore(viewOf(['skipped', 'skipped', 'skipped'], true))
   vi.mocked(autostart.disable).mockResolvedValue()
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings/data'))
   await click('Delete all data…')

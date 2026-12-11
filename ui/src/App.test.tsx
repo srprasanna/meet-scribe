@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import createClient from 'openapi-fetch'
 import { StrictMode } from 'react'
 import { vi } from 'vitest'
@@ -8,7 +8,7 @@ import { createCoreClient, getCoreEndpoint } from './api/core'
 import type { components, paths } from './api/schema'
 import { checkForUpdate } from './api/updates'
 import { pickOpen, pickSave, quitApp, reloadApp } from './api/shell'
-import { resetUpdatesStore } from './test-utils'
+import { renderWithProviders, resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -71,7 +71,7 @@ const connected = () => screen.findByText('Core 0.1.0 connected')
 test('shows core version and the data folder once connected', async () => {
   fakeShell()
   fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await connected()).toBeInTheDocument()
   expect(await screen.findByText(folder)).toBeInTheDocument()
 })
@@ -79,7 +79,7 @@ test('shows core version and the data folder once connected', async () => {
 test('shows only the data alert, and a way out, when the data cannot be used', async () => {
   fakeShell()
   fakeCore(damaged)
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('The database is damaged.')
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
@@ -92,14 +92,14 @@ test('offers Quit while the data is being checked', async () => {
   vi.mocked(createCoreClient).mockReturnValue(
     createClient<paths>({ baseUrl: 'http://127.0.0.1:1', fetch: () => new Promise<Response>(() => {}) }),
   )
-  await act(async () => render(<App />))
+  await act(async () => renderWithProviders(<App />))
   expect(screen.getByRole('button', { name: 'Quit' })).toBeInTheDocument()
 })
 
 test('does not carry on when the data state cannot be read', async () => {
   fakeShell()
   fakeCore(undefined)
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByRole('alert')).toHaveTextContent('Core unavailable')
   expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
@@ -109,7 +109,7 @@ test('does not carry on when the data state cannot be read', async () => {
 test('shows Settings, with Quit, when the shell asks for it', async () => {
   const shell = fakeShell()
   fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   expect(screen.getByRole('heading', { name: 'Settings' })).toBeInTheDocument()
@@ -121,7 +121,7 @@ test('shows Settings, with Quit, when the shell asks for it', async () => {
 test('remembers a page asked for while the core was starting', async () => {
   const shell = fakeShell({ state: 'starting' })
   fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await act(async () => shell.navigate('/settings/updates'))
   expect(screen.queryByRole('heading', { name: 'Updates' })).not.toBeInTheDocument()
   await act(async () => shell.status({ state: 'ready' }))
@@ -131,7 +131,7 @@ test('remembers a page asked for while the core was starting', async () => {
 test('reaches every page from inside the window', async () => {
   fakeShell()
   fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   for (const name of ['Providers', 'Updates', 'Diagnostics', 'Data']) {
@@ -148,7 +148,7 @@ test('stops listening for pages when it goes away, also in strict mode', async (
   const shell = fakeShell()
   fakeCore(usable)
   const view = await act(async () =>
-    render(
+    renderWithProviders(
       <StrictMode>
         <App />
       </StrictMode>,
@@ -162,7 +162,7 @@ test('stops listening for pages when it goes away, also in strict mode', async (
 test('switches to the data alert when a request finds the data unusable', async () => {
   const shell = fakeShell()
   const core = fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings'))
   core.data = damaged
@@ -177,7 +177,7 @@ test('switches to the data alert when a request finds the data unusable', async 
 test('does not re-read the data for another kind of conflict', async () => {
   fakeShell()
   const core = fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   // The page reads the data too: let it, before the answer changes.
   await screen.findByText(folder)
@@ -190,7 +190,7 @@ test('does not re-read the data for another kind of conflict', async () => {
 test('checks the data again after the core restarts', async () => {
   const shell = fakeShell()
   const core = fakeCore(usable)
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   core.data = damaged
   await act(async () => shell.status({ state: 'restarting', attempt: 1 }))
@@ -205,7 +205,7 @@ async function backingUp() {
   const shell = fakeShell()
   const core = fakeCore(usable)
   vi.mocked(pickSave).mockResolvedValue('C:\\backups\\b.zip')
-  render(<App />)
+  renderWithProviders(<App />)
   await connected()
   await act(async () => shell.navigate('/settings/data'))
   await screen.findByRole('button', { name: 'Back up…' })
@@ -252,7 +252,7 @@ test('reads the data again after restoring over damaged data', async () => {
   fakeShell()
   const core = fakeCore(damaged)
   vi.mocked(pickOpen).mockResolvedValue('C:\\backups\\b.zip')
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByRole('button', { name: 'Restore a backup…' })
   await click('Restore a backup…')
   await click('Replace my data')
@@ -270,7 +270,7 @@ test('tells the user of an update found by a check, and shows its notes on the u
   const core = fakeCore(usable)
   core.updates = { check_due: true, available: null }
   vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
-  render(<App />)
+  renderWithProviders(<App />)
   expect(await screen.findByText('Version 0.2.0 of Meet Scribe is available.')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'See what changed' }))
   expect(await screen.findByText('What changed')).toBeInTheDocument()
@@ -281,7 +281,7 @@ test('Later hides the notice in the main window but the update stays on the upda
   const core = fakeCore(usable)
   core.updates = { check_due: true, available: null }
   vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
-  render(<App />)
+  renderWithProviders(<App />)
   await screen.findByText('Version 0.2.0 of Meet Scribe is available.')
   fireEvent.click(screen.getByRole('button', { name: 'Later' }))
   expect(screen.queryByText('Version 0.2.0 of Meet Scribe is available.')).not.toBeInTheDocument()
