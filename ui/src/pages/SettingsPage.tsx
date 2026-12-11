@@ -1,3 +1,4 @@
+import { Box, Button, Heading, HStack } from '@chakra-ui/react'
 import type { components } from '../api/schema'
 import ResumeSetup from '../onboarding/ResumeSetup'
 import StartAtLogin from '../StartAtLogin'
@@ -25,27 +26,31 @@ export default function SettingsPage({
   const section = sections.find((s) => s.page === page)
   return (
     <>
-      <h2>Settings</h2>
-      <nav aria-label="Settings">
+      <Heading as="h2" size="xl" mb="3">
+        Settings
+      </Heading>
+      <HStack as="nav" aria-label="Settings" gap="2" mb="4">
         {sections.map((s) => (
-          <button
+          <Button
             key={s.page}
             type="button"
             aria-current={s.page === page ? 'page' : undefined}
             onClick={() => onNavigate(s.page)}
           >
             {s.name}
-          </button>
+          </Button>
         ))}
-      </nav>
+      </HStack>
       {section ? (
-        <h3>{section.name}</h3>
+        <Heading as="h3" size="lg" mb="3">
+          {section.name}
+        </Heading>
       ) : (
         <>
           <StartAtLogin />
-          <p>
+          <Box my="3">
             <ResumeSetup label="Resume setup" onResume={onResumeSetup} />
-          </p>
+          </Box>
         </>
       )}
       {page === '/settings/data' && <DataPage heading="h4" manage />}
