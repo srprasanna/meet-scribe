@@ -1,4 +1,4 @@
-import { createSystem, defaultConfig, defineConfig } from '@chakra-ui/react'
+import { createSystem, defaultConfig, defineConfig, defineRecipe } from '@chakra-ui/react'
 
 /**
  * The app's design system: the single place for colour, typography and spacing tokens and
@@ -11,7 +11,27 @@ const config = defineConfig({
   preflight: false,
   theme: {
     tokens: {},
-    semanticTokens: {},
+    semanticTokens: {
+      colors: {
+        // Status/alert banner surface and edge, shared by every screen's banner.
+        'bg.banner': { value: { _light: '{colors.orange.50}', _dark: '{colors.orange.950}' } },
+        'border.banner': { value: { _light: '{colors.orange.300}', _dark: '{colors.orange.700}' } },
+      },
+    },
+    recipes: {
+      banner: defineRecipe({
+        className: 'banner',
+        base: {
+          px: '3',
+          py: '2',
+          borderWidth: '1px',
+          borderRadius: 'md',
+          bg: 'bg.banner',
+          borderColor: 'border.banner',
+          color: 'fg',
+        },
+      }),
+    },
   },
 })
 
