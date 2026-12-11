@@ -11,6 +11,7 @@ from scribe.core.ports import DataUnavailable, StoreError, StoreLocked, StoreUna
 from scribe.server.services import Services
 from scribe.server.wording import data_problem
 from scribe.storage.files import FileStore
+from scribe.storage.wipe import DeleteRefused
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +75,12 @@ def _services_unavailable(request: Request, error: Exception) -> JSONResponse:
     return _response(503, "services-unavailable", str(error))
 
 
+def _delete_refused(request: Request, error: Exception) -> JSONResponse:
+    return _response(409, "delete-refused", str(error))
+
+
 def add_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(DeleteRefused, _delete_refused)
     app.add_exception_handler(DataUnavailable, _data_unavailable)
     app.add_exception_handler(StoreError, _store_failed)
     app.add_exception_handler(ServicesUnavailable, _services_unavailable)

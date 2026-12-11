@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
+import DataControls from './DataControls'
 
 type DataInfo = components['schemas']['DataInfo']
 
@@ -11,8 +12,17 @@ const titles: Record<Exclude<DataInfo['state'], 'ok'>, string> = {
   upgradeFailed: 'Your data could not be upgraded',
 }
 
-/** `heading` is the level that fits where the page is shown. */
-export default function DataPage({ heading: Heading = 'h2' }: { heading?: 'h2' | 'h4' }) {
+/**
+ * `heading` is the level that fits where the page is shown. With `manage`, usable data can be backed
+ * up, restored and deleted here; data that cannot be used always offers what may help.
+ */
+export default function DataPage({
+  heading: Heading = 'h2',
+  manage = false,
+}: {
+  heading?: 'h2' | 'h4'
+  manage?: boolean
+}) {
   const core = useCore()
   const [info, setInfo] = useState<DataInfo | 'failed'>()
 
@@ -36,18 +46,22 @@ export default function DataPage({ heading: Heading = 'h2' }: { heading?: 'h2' |
         <p>
           Kept on this computer in <code>{info.folder}</code>
         </p>
+        {manage && <DataControls canBackUp />}
       </section>
     )
   }
   return (
-    <section role="alert">
-      <Heading>{titles[info.state]}</Heading>
-      <p>{info.problem}</p>
-      {info.folder && (
-        <p>
-          Data folder: <code>{info.folder}</code>
-        </p>
-      )}
-    </section>
+    <>
+      <section role="alert">
+        <Heading>{titles[info.state]}</Heading>
+        <p>{info.problem}</p>
+        {info.folder && (
+          <p>
+            Data folder: <code>{info.folder}</code>
+          </p>
+        )}
+      </section>
+      <DataControls canBackUp={false} />
+    </>
   )
 }

@@ -26,7 +26,7 @@ export default function SettingsPage({ page, onNavigate }: { page: string; onNav
         ))}
       </nav>
       {section ? <h3>{section.name}</h3> : <StartAtLogin />}
-      {page === '/settings/data' && <DataPage heading="h4" />}
+      {page === '/settings/data' && <DataPage heading="h4" manage />}
     </>
   )
 }

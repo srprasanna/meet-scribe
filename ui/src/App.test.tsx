@@ -6,7 +6,7 @@ import App from './App'
 import type { CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import type { components, paths } from './api/schema'
-import { quitApp } from './api/shell'
+import { pickOpen, pickSave, quitApp, reloadApp } from './api/shell'
 import { fakeShell } from './test-shell'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -31,9 +31,20 @@ function fakeCore(data: DataInfo | undefined) {
     /** When set, `/health` answers 409 with this. */
     conflict: undefined as ApiError | undefined,
     client: undefined as unknown as CoreClient,
+    /** The paths posted to, and how to answer the latest. */
+    posted: [] as string[],
+    answer: (() => {}) as (body: unknown) => void,
+    drop: () => {},
   }
   const answer = async (request: Request) => {
     const path = new URL(request.url).pathname
+    if (request.method === 'POST') {
+      core.posted.push(path)
+      return new Promise<Response>((resolve, reject) => {
+        core.answer = (body) => resolve(Response.json(body))
+        core.drop = () => reject(new TypeError('connection lost'))
+      })
+    }
     if (path === '/data') return core.data ? Response.json(core.data) : Response.json({}, { status: 503 })
     if (core.conflict) return Response.json(core.conflict, { status: 409 })
     return Response.json({ status: 'ok', version: '0.1.0' })
@@ -172,4 +183,71 @@ test('checks the data again after the core restarts', async () => {
   await act(async () => shell.status({ state: 'restarting', attempt: 1 }))
   await act(async () => shell.status({ state: 'ready' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('The database is damaged.')
+})
+
+const click = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
+
+/** In Settings, with a backup under way. */
+async function backingUp() {
+  const shell = fakeShell()
+  const core = fakeCore(usable)
+  vi.mocked(pickSave).mockResolvedValue('C:\\backups\\b.zip')
+  render(<App />)
+  await connected()
+  await act(async () => shell.navigate('/settings/data'))
+  await screen.findByRole('button', { name: 'Back up…' })
+  await click('Back up…')
+  await vi.waitFor(() => expect(core.posted).toEqual(['/data/backup']))
+  return { shell, core }
+}
+
+const saved = { ok: true, error: null, missing: [] }
+
+test('keeps an operation and its result while the user is on other pages', async () => {
+  const { shell, core } = await backingUp()
+  await act(async () => shell.navigate('/'))
+  expect(screen.getByRole('status')).toHaveTextContent('Saving a backup')
+  await act(async () => shell.navigate('/settings/data'))
+  expect(await screen.findByRole('button', { name: 'Back up…' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Delete all data…' })).toBeDisabled()
+  await act(async () => shell.navigate('/settings/updates'))
+  await act(async () => core.answer(saved))
+  expect(await screen.findByText('Your backup was saved.')).toBeInTheDocument()
+  expect(core.posted).toHaveLength(1)
+})
+
+test('keeps an operation when the view changes to the data alert', async () => {
+  const { core } = await backingUp()
+  core.data = damaged
+  core.conflict = { code: 'data-unavailable', detail: 'Damaged.', missing: [] }
+  await act(() => core.client.GET('/health'))
+  expect(await screen.findByRole('button', { name: 'Restore a backup…' })).toBeDisabled()
+  expect(screen.getByRole('status')).toHaveTextContent('Saving a backup')
+  await act(async () => core.answer({ ok: false, error: 'The data is damaged.', missing: [] }))
+  expect(await screen.findByText('The data is damaged.')).toBeInTheDocument()
+})
+
+test('keeps what happened when the core restarts during an operation', async () => {
+  const { shell, core } = await backingUp()
+  await act(async () => shell.status({ state: 'restarting', attempt: 1 }))
+  await act(async () => core.drop())
+  await act(async () => shell.status({ state: 'ready' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('whether the backup was saved')
+})
+
+test('reads the data again after restoring over damaged data', async () => {
+  fakeShell()
+  const core = fakeCore(damaged)
+  vi.mocked(pickOpen).mockResolvedValue('C:\\backups\\b.zip')
+  render(<App />)
+  await screen.findByRole('button', { name: 'Restore a backup…' })
+  await click('Restore a backup…')
+  await click('Replace my data')
+  await vi.waitFor(() => expect(core.posted).toEqual(['/data/restore']))
+  core.data = usable
+  await act(async () => core.answer({ ok: true, error: null }))
+  expect(await connected()).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByText('Your backup was restored.')).toBeInTheDocument()
+  expect(reloadApp).not.toHaveBeenCalled()
 })

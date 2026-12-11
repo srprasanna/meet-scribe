@@ -3,6 +3,8 @@ import CoreGate from './CoreGate'
 import { useCore, watchDataUnavailable } from './api/client'
 import type { components } from './api/schema'
 import { onNavigate } from './api/shell'
+import { DataActionsProvider } from './DataActions'
+import { useDataActions } from './data-actions'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
 
@@ -68,6 +70,12 @@ function Pages({ page, onPage }: { page: string; onPage: (page: string) => void 
   )
 }
 
+/** Mounted again when the data may have changed, so that everything reads it again. */
+function CurrentPages(props: Parameters<typeof Pages>[0]) {
+  const { version } = useDataActions()
+  return <Pages key={version} {...props} />
+}
+
 export default function App() {
   // Held above the core gate, so a page asked for while the core is not ready is not lost.
   const [page, setPage] = useState('/')
@@ -86,9 +94,11 @@ export default function App() {
   return (
     <main>
       <h1>Meet Scribe</h1>
-      <CoreGate>
-        <Pages page={page} onPage={setPage} />
-      </CoreGate>
+      <DataActionsProvider>
+        <CoreGate>
+          <CurrentPages page={page} onPage={setPage} />
+        </CoreGate>
+      </DataActionsProvider>
     </main>
   )
 }
