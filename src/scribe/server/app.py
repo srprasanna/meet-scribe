@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 import scribe
 from scribe.server.errors import add_error_handlers
-from scribe.server.routes import data
+from scribe.server.routes import data, providers
 from scribe.server.services import Services
 
 # Origins the Tauri webview uses (Windows: http(s)://tauri.localhost, Linux/macOS: tauri://localhost)
@@ -60,5 +60,6 @@ def create_app(
         return Health(status="ok", version=scribe.__version__)
 
     app.include_router(data.router)
+    app.include_router(providers.router)
 
     return app

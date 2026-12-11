@@ -4,7 +4,7 @@
  * request is given up on, because the core carries on with it.
  */
 import { useRef, useState, type ReactNode } from 'react'
-import type { CoreClient } from './api/client'
+import { coreError, type CoreClient } from './api/client'
 import { autostart, reloadApp } from './api/shell'
 import { DataActionsContext, type DataActions } from './data-actions'
 
@@ -12,13 +12,6 @@ type Outcome = { failed: boolean; message: string; items?: string[]; notes?: str
 
 const done = (message: string): Outcome => ({ failed: false, message })
 const failed = (message: string): Outcome => ({ failed: true, message })
-
-/** The core's own words, from an error that is in its form. */
-function coreError(error: unknown): { code: string; detail: string } | undefined {
-  if (typeof error !== 'object' || !error || !('code' in error) || !('detail' in error)) return undefined
-  const { code, detail } = error
-  return typeof code === 'string' && typeof detail === 'string' ? { code, detail } : undefined
-}
 
 const unanswered = (unknown: string) => `There was no answer from the core, so it is not known ${unknown}.`
 

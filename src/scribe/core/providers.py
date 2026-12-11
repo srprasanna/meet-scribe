@@ -10,8 +10,8 @@ here may be called from the event loop.
 
 import logging
 import threading
-from collections.abc import Mapping
-from contextlib import suppress
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
@@ -25,7 +25,7 @@ from scribe.core.ports import (
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.core.registry import ProviderKind, ProviderRegistry, VendorDeclaration
 
 _log = logging.getLogger(__name__)
 
@@ -66,6 +66,13 @@ class UnknownVendor(Exception):
 class NotConfigured(Exception):
     def __init__(self) -> None:
         super().__init__("This vendor is not set up.")
+
+
+class DataBeingReplaced(Exception):
+    def __init__(self) -> None:
+        super().__init__(
+            "Nothing was saved, because your data was being deleted or restored. Try again."
+        )
 
 
 class _Test(TypedDict):
@@ -165,13 +172,30 @@ class ProviderService:
         # Both by vendor id, and used only with the lock held.
         self._changes: dict[str, int] = {}
         self._attempts: dict[str, list[_Attempt]] = {}
+        # Raised on entering and on leaving `paused`, so odd while inside it.
+        self._pauses = 0
+
+    @contextmanager
+    def paused(self) -> Generator[None]:
+        """Keeps operations out while the stored data is deleted or replaced.
+
+        Waits for those under way, except for a vendor being asked. A save asked for before the
+        block ends is refused, or it would put credentials back. Take this before the database's
+        lock, which operations take while they hold this one.
+        """
+        with self._lock:
+            self._pauses += 1
+            try:
+                yield
+            finally:
+                self._pauses += 1
 
     def save(self, vendor_id: str, values: Mapping[str, str]) -> None:
         """Replace the vendor's credentials with `values`. The vendor is not contacted.
 
         A blank value is no value: an optional one saved earlier is removed. Raises
-        `MissingFields` with nothing changed. If anything else fails, what was saved before is
-        put back, as far as the store allows.
+        `MissingFields` or `DataBeingReplaced` with nothing changed. If anything else fails, what
+        was saved before is put back, as far as the store allows.
         """
         vendor = self._vendor(vendor_id)
         given = {f.id: values[f.id] for f in vendor.fields if values.get(f.id, "").strip()}
@@ -184,7 +208,12 @@ class ProviderService:
         )
         new = {_name(vendor_id, f.id): given.get(f.id) for f in vendor.fields if f.secret}
 
+        pauses = self._pauses
+        if pauses % 2:
+            raise DataBeingReplaced
         with self._lock:
+            if pauses != self._pauses:
+                raise DataBeingReplaced
             key = _key(vendor_id)
             # Data that cannot be used must be found out before any secret is written.
             self._settings.get(key)
@@ -288,12 +317,24 @@ class ProviderService:
 
         A locked or missing store is asked only once, so that the user is not prompted again.
         """
-        vendor = self._vendor(vendor_id)
+        return self._status(self._vendor(vendor_id), closed=False)[0]
+
+    def statuses(self) -> dict[str, VendorStatus]:
+        """The `status` of every vendor, by id. A closed store is asked only once in all."""
+        statuses: dict[str, VendorStatus] = {}
+        closed = False
+        for kind in ProviderKind:
+            for vendor in self._registry.vendors(kind):
+                statuses[vendor.id], closed = self._status(vendor, closed)
+        return statuses
+
+    def _status(self, vendor: VendorDeclaration, closed: bool) -> tuple[VendorStatus, bool]:
+        """`closed` says that the store is not to be asked, and is returned for the next."""
         with self._lock:
-            record: _Record | None = self._settings.get(_key(vendor_id))
+            record: _Record | None = self._settings.get(_key(vendor.id))
             if record is None:
-                return VendorStatus(False, {}, {}, None)
-            masked = self._masked(vendor, record)
+                return VendorStatus(False, {}, {}, None), closed
+            masked, closed = self._masked(vendor, record, closed)
         values = {
             f.id: record["values"][f.id]
             for f in vendor.fields
@@ -304,12 +345,8 @@ class ProviderService:
             f.id in (masked if f.secret else values) for f in vendor.fields if f.required
         )
         test = record.get("test") if configured and not removing else None
-        return VendorStatus(
-            configured,
-            values,
-            masked,
-            ConnectionResult(test["status"], test["message"]) if test else None,
-        )
+        result = ConnectionResult(test["status"], test["message"]) if test else None
+        return VendorStatus(configured, values, masked, result), closed
 
     def _vendor(self, vendor_id: str) -> VendorDeclaration:
         vendor = self._registry.get(vendor_id)
@@ -341,10 +378,11 @@ class ProviderService:
                 return None
         return credentials
 
-    def _masked(self, vendor: VendorDeclaration, record: _Record) -> dict[str, str | None]:
+    def _masked(
+        self, vendor: VendorDeclaration, record: _Record, closed: bool
+    ) -> tuple[dict[str, str | None], bool]:
         """The saved secrets that are still stored, or cannot be told not to be."""
         masked: dict[str, str | None] = {}
-        closed = False
         for field in vendor.fields:
             if not field.secret or field.id not in record["secrets"]:
                 continue
@@ -359,7 +397,7 @@ class ProviderService:
             else:
                 if shown is not None:
                     masked[field.id] = shown
-        return masked
+        return masked, closed
 
     def _put(self, name: str, secret: str | None) -> None:
         if secret is None:

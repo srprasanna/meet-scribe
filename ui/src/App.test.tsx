@@ -47,6 +47,8 @@ function fakeCore(data: DataInfo | undefined) {
     }
     if (path === '/data') return core.data ? Response.json(core.data) : Response.json({}, { status: 503 })
     if (core.conflict) return Response.json(core.conflict, { status: 409 })
+    if (path === '/providers') return Response.json({ kinds: [] })
+    if (path === '/credential-store') return Response.json({ usable: true, problem: null })
     return Response.json({ status: 'ok', version: '0.1.0' })
   }
   vi.mocked(createCoreClient).mockImplementation(
@@ -168,6 +170,8 @@ test('does not re-read the data for another kind of conflict', async () => {
   const core = fakeCore(usable)
   render(<App />)
   await connected()
+  // The page reads the data too: let it, before the answer changes.
+  await screen.findByText(folder)
   core.data = damaged
   core.conflict = { code: 'recording', detail: 'Busy.', missing: [] }
   await act(() => core.client.GET('/health'))

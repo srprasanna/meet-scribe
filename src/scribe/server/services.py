@@ -4,7 +4,7 @@ import contextlib
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import get_args
@@ -17,8 +17,11 @@ from scribe.core.ports import (
     StoreError,
     Vault,
 )
+from scribe.core.providers import ProviderService
+from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.tray import TrayMenu
 from scribe.logs.setup import LoggingHandle
+from scribe.providers import BUILTIN_VENDORS
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.database import Database, DataState
@@ -59,6 +62,8 @@ class Services:
     files: FileStore | None
     """None when there is no data folder."""
     recording: RecordingState
+    registry: ProviderRegistry
+    providers: ProviderService
     logging: LoggingHandle | None = None
     """None until logging is set up."""
 
@@ -78,10 +83,12 @@ def build_services(
     env: Mapping[str, str],
     emit: Callable[[str], None] = _print_line,
     backend: CredentialBackend | None = None,
+    vendors: Iterable[VendorDeclaration] | None = None,
 ) -> Services:
     """Never raises for an unusable data folder or database: the core still serves and reports it.
 
-    The only place a vault is built: its lock works only if there is exactly one.
+    The only place a vault and a provider service are built: each has a lock that works only if
+    there is exactly one.
     """
     install_type: InstallType = next(
         (name for name in get_args(InstallType) if name == env.get(INSTALL_TYPE_ENV)), "unknown"
@@ -99,7 +106,19 @@ def build_services(
         data_problem = f"No data folder: {DATA_DIR_ENV} is not set"
         db.mark_unwritable(data_problem)
     files = FileStore(db, paths.files) if paths else None
-    return Services(paths, data_problem, install_type, tray, vault, db, files, NeverRecording())
+    registry = ProviderRegistry(BUILTIN_VENDORS if vendors is None else vendors)
+    return Services(
+        paths,
+        data_problem,
+        install_type,
+        tray,
+        vault,
+        db,
+        files,
+        NeverRecording(),
+        registry,
+        ProviderService(registry, vault, db),
+    )
 
 
 def _open_data(paths: DataPaths, db: Database) -> str | None:
@@ -131,7 +150,7 @@ def restore(services: Services, source: Path) -> None:
         raise refused("There is no data folder to restore a backup into.")
     refuse_if_recording(services.recording)  # a recording must not be waited for below
     refuse_if_inside(source, paths.root)  # before anything in there is removed
-    with files.paused(), db.locked():
+    with files.paused(), services.providers.paused(), db.locked():
         if db.state is DataState.UNWRITABLE:
             # Look again: it may be readable now, and hold what must not be restored over.
             services.data_problem = _open_data(paths, db)
@@ -167,7 +186,7 @@ def delete_all(services: Services) -> DeleteResult:
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with files.paused(), db.locked():
+    with files.paused(), services.providers.paused(), db.locked():
         _refuse_delete_if_recording(services)
         credentials_problem = _remove_credentials(services.vault)
         state, problem = db.state, db.problem

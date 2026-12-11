@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { useCore } from '../api/client'
 import { pickOpen, pickSave } from '../api/shell'
+import Confirmation from '../Confirmation'
 import { useDataActions } from '../data-actions'
 
 type Question = { kind: 'restore'; source: string } | { kind: 'delete' }
@@ -9,41 +10,6 @@ function backupName() {
   const now = new Date()
   const two = (n: number) => String(n).padStart(2, '0')
   return `meet-scribe-backup-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}.zip`
-}
-
-type ConfirmationProps = {
-  title: string
-  action: string
-  disabled: boolean
-  onConfirm: () => void
-  onCancel: () => void
-  children: ReactNode
-}
-
-function Confirmation({ title, action, disabled, onConfirm, onCancel, children }: ConfirmationProps) {
-  const id = useId()
-  return (
-    <div
-      role="alertdialog"
-      aria-labelledby={`${id}title`}
-      aria-describedby={`${id}text`}
-      onKeyDown={(event) => event.key === 'Escape' && onCancel()}
-    >
-      <p id={`${id}title`}>
-        <strong>{title}</strong>
-      </p>
-      <div id={`${id}text`}>{children}</div>
-      <p>
-        {/* Focused, so that a key pressed by habit changes nothing. */}
-        <button type="button" autoFocus onClick={onCancel}>
-          Cancel
-        </button>{' '}
-        <button type="button" disabled={disabled} onClick={onConfirm}>
-          {action}
-        </button>
-      </p>
-    </div>
-  )
 }
 
 /** Backup, restore and delete. `canBackUp` is false while the data cannot be used. */

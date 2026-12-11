@@ -13,6 +13,14 @@ export function useCore(): CoreClient {
   return client
 }
 
+/** The core's own words, from an error that is in its form. */
+export function coreError(error: unknown): { code: string; detail: string; missing: string[] } | undefined {
+  if (typeof error !== 'object' || !error || !('code' in error) || !('detail' in error)) return undefined
+  const { code, detail } = error
+  const missing = 'missing' in error && Array.isArray(error.missing) ? error.missing.map(String) : []
+  return typeof code === 'string' && typeof detail === 'string' ? { code, detail, missing } : undefined
+}
+
 /**
  * Calls `onUnavailable` whenever a request is refused because the data cannot be used.
  * Returns a function that stops watching.

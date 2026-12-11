@@ -13,6 +13,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from scribe.core.ports import DataUnavailable, StoreError, StoreLocked, StoreUnavailable
+from scribe.core.providers import (
+    DataBeingReplaced,
+    MissingFields,
+    NotConfigured,
+    UnknownVendor,
+)
+from scribe.secrets.vault import SecretRejected
 from scribe.server.services import Services
 from scribe.server.wording import data_problem
 from scribe.storage.files import FileStore
@@ -52,8 +59,11 @@ def require_files(services: Annotated[Services, Depends(require_services)]) -> F
     return services.files
 
 
-def _response(status: int, code: str, detail: str) -> JSONResponse:
-    return JSONResponse(ApiError(code=code, detail=detail).model_dump(), status_code=status)
+def _response(
+    status: int, code: str, detail: str, missing: list[str] | None = None
+) -> JSONResponse:
+    error = ApiError(code=code, detail=detail, missing=missing or [])
+    return JSONResponse(error.model_dump(), status_code=status)
 
 
 def _invalid_request(request: Request, error: Exception) -> JSONResponse:
@@ -98,7 +108,29 @@ def _delete_refused(request: Request, error: Exception) -> JSONResponse:
     return _response(409, "delete-refused", str(error))
 
 
+def _missing_fields(request: Request, error: Exception) -> JSONResponse:
+    assert isinstance(error, MissingFields)
+    return _response(422, "missing-fields", str(error), error.fields)
+
+
+# Errors whose own message is what the user is told.
+_TOLD: dict[type[Exception], tuple[int, str]] = {
+    UnknownVendor: (404, "unknown-vendor"),
+    NotConfigured: (409, "not-configured"),
+    DataBeingReplaced: (409, "data-busy"),
+    SecretRejected: (422, "secret-rejected"),
+}
+
+
+def _told(request: Request, error: Exception) -> JSONResponse:
+    status, code = _TOLD[type(error)]
+    return _response(status, code, str(error))
+
+
 def add_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(MissingFields, _missing_fields)
+    for kind in _TOLD:
+        app.add_exception_handler(kind, _told)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(DeleteRefused, _delete_refused)
     app.add_exception_handler(DataUnavailable, _data_unavailable)
