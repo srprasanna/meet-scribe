@@ -4,9 +4,9 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 
 ## 1. Foundation
 
-- [ ] 1.1 Add Chakra snippets with the CLI (from `ui/`): `dialog`, `toaster`, `tooltip`, `field`, `checkbox`, `switch` (only those used), into `src/components/ui/`
+- [x] 1.1 Add Chakra snippets with the CLI (from `ui/`): `dialog`, `toaster`, `tooltip`, `field`, `checkbox`, `switch` (only those used), into `src/components/ui/`
 - [ ] 1.2 Add semantic tokens and the repeated banner recipe to `src/theme/system.ts`; add a `resetUpdatesStore` helper to `src/test-utils.tsx` once task 2.1 exists
-- [ ] 1.3 Record the baseline: `pnpm test`, `pnpm typecheck`, `pnpm lint` all green before any change
+- [x] 1.3 Record the baseline: `pnpm test`, `pnpm typecheck`, `pnpm lint` all green before any change
 
 ## 2. Updates store
 
