@@ -5,6 +5,7 @@ Add ports here as your OpenSpec changes introduce them.
 """
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Protocol
 
 
@@ -124,4 +125,12 @@ class ConnectionTester(Protocol):
 
         Otherwise raise `CredentialsRejected`, `VendorUnreachable` or `VendorFailed`.
         """
+        ...
+
+
+class FolderOpener(Protocol):
+    """Shows a folder in the desktop's file manager."""
+
+    def open(self, path: Path) -> None:
+        """Raise `OSError` if the folder could not be opened."""
         ...

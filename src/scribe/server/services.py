@@ -5,7 +5,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import get_args
 
@@ -13,6 +13,7 @@ from scribe.core.datadir import DataPaths, InstallType
 from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
     CredentialBackend,
+    FolderOpener,
     NeverRecording,
     RecordingState,
     StoreError,
@@ -21,6 +22,7 @@ from scribe.core.ports import (
 from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.tray import TrayMenu
+from scribe.logs.redact import REDACTOR, Redactor
 from scribe.logs.setup import LoggingHandle
 from scribe.providers import BUILTIN_VENDORS
 from scribe.secrets.keyring_backend import KeyringBackend
@@ -39,6 +41,7 @@ from scribe.storage.restore import (
     swap_in,
 )
 from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
+from scribe.system.opener import SystemFolderOpener
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +71,8 @@ class Services:
     onboarding: Onboarding
     logging: LoggingHandle | None = None
     """None until logging is set up."""
+    opener: FolderOpener = field(default_factory=SystemFolderOpener)
+    redactor: Redactor = REDACTOR
 
 
 def _print_line(line: str) -> None:
