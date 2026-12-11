@@ -65,48 +65,50 @@ export default function VendorSettings({ vendor, onChanged }: { vendor: Vendor; 
         <Text>To replace the credentials, enter the secrets again. An optional secret left empty is removed.</Text>
       )}
       {/* The core says which values are missing, so the browser does not check first. */}
-      <Stack as="form" gap="3" noValidate onSubmit={submit}>
-        {vendor.fields.map((field) => (
-          <Box key={field.id}>
-            <LabelledField label={`${field.label}${field.required ? '' : ' (optional)'}`}>
-              <Input
-                type={field.secret ? 'password' : 'text'}
-                autoComplete="off"
-                spellCheck={false}
-                required={field.required}
-                disabled={busy}
-                value={value(field)}
-                onChange={(event) => setDraft({ ...draft, [field.id]: event.target.value })}
-              />
-            </LabelledField>
-            {field.id in vendor.masked &&
-              (vendor.masked[field.id] ? (
-                <Text as="span">
-                  Saved: <Code>{vendor.masked[field.id]}</Code>
-                </Text>
-              ) : (
-                <Text as="span">
-                  A secret is saved but could not be read. Unlock your credential store and try again. If it still cannot
-                  be read, remove these credentials and add them again.
-                </Text>
-              ))}
-          </Box>
-        ))}
-        <HStack gap="2">
-          <Button type="submit" disabled={busy}>
-            Save
-          </Button>
-          {vendor.configured && (
-            <Button type="button" variant="outline" disabled={busy} onClick={() => begin(testConnection(core, vendor.id))}>
-              Test connection
+      <Stack asChild gap="3">
+        <form noValidate onSubmit={submit}>
+          {vendor.fields.map((field) => (
+            <Box key={field.id}>
+              <LabelledField label={`${field.label}${field.required ? '' : ' (optional)'}`}>
+                <Input
+                  type={field.secret ? 'password' : 'text'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  required={field.required}
+                  disabled={busy}
+                  value={value(field)}
+                  onChange={(event) => setDraft({ ...draft, [field.id]: event.target.value })}
+                />
+              </LabelledField>
+              {field.id in vendor.masked &&
+                (vendor.masked[field.id] ? (
+                  <Text as="span">
+                    Saved: <Code>{vendor.masked[field.id]}</Code>
+                  </Text>
+                ) : (
+                  <Text as="span">
+                    A secret is saved but could not be read. Unlock your credential store and try again. If it still cannot
+                    be read, remove these credentials and add them again.
+                  </Text>
+                ))}
+            </Box>
+          ))}
+          <HStack gap="2">
+            <Button type="submit" disabled={busy}>
+              Save
             </Button>
-          )}
-          {stored && (
-            <Button type="button" variant="outline" disabled={busy || asking} onClick={() => setAsking(true)}>
-              Remove…
-            </Button>
-          )}
-        </HStack>
+            {vendor.configured && (
+              <Button type="button" variant="outline" disabled={busy} onClick={() => begin(testConnection(core, vendor.id))}>
+                Test connection
+              </Button>
+            )}
+            {stored && (
+              <Button type="button" variant="outline" disabled={busy || asking} onClick={() => setAsking(true)}>
+                Remove…
+              </Button>
+            )}
+          </HStack>
+        </form>
       </Stack>
       {asking && (
         <Confirmation
