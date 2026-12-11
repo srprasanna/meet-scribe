@@ -47,7 +47,12 @@ export default function AutoCheck({ core }: { core: CoreClient }) {
   return (
     <Stack gap="2">
       {autoCheck !== undefined && (
-        <Checkbox ref={input.ref}checked={autoCheck} disabled={saving} onCheckedChange={(e) => void change(e.checked === true)}>
+        <Checkbox
+          ref={input.ref}
+          checked={autoCheck}
+          disabled={saving}
+          onCheckedChange={(e) => void change(e.checked === true)}
+        >
           Check for updates automatically
         </Checkbox>
       )}
