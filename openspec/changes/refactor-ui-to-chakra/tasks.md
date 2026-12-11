@@ -18,7 +18,7 @@ No spec deltas (`skip_specs: true`); requirements are unchanged. Run `pnpm check
 ## 3. Screens (one commit each, in this order)
 
 - [x] 3.1 `App.tsx` shell, nav, banners; `CoreGate.tsx` (starting, restarting, failed, quit)
-- [ ] 3.2 `updates/*` and `pages/UpdatesPage.tsx` (replace the inline `style` with a Chakra `pre` box)
+- [x] 3.2 `updates/*` and `pages/UpdatesPage.tsx` (replace the inline `style` with a Chakra `pre` box)
 - [ ] 3.3 `Confirmation.tsx`, `DataActions.tsx`, `pages/DataPage.tsx`, `pages/DataControls.tsx` (Dialog snippet; focus still lands on Cancel)
 - [ ] 3.4 `pages/DiagnosticsPage.tsx`, `pages/SettingsPage.tsx`, `pages/ProvidersPage.tsx`, `pages/VendorSettings.tsx`
 - [ ] 3.5 `onboarding/*` and `StartAtLogin.tsx`
