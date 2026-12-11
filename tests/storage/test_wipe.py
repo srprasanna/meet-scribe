@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -678,3 +679,97 @@ def test_permission_denied_on_linux(services: Services, root: Path, start: Start
     assert (result.ok, result.remaining) == (False, [f"files/{MEETING}"])
     services.db.close()
     assert start().db.state is DataState.OK
+
+
+def test_the_database_goes_after_what_depends_on_it_and_before_its_side_files(
+    services: Services, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted, no copy of the database is left to read as lost data."""
+    services.db.close()
+    assert services.logging is not None
+    services.logging.close()
+    for name in [
+        "backup-0.tmp",
+        "scribe.db-journal",
+        "scribe.db-shm",
+        "scribe.db-wal",
+        "scribe.db.new",
+        "scribe.pre-v0.db",
+        "zz",
+    ]:
+        write(root / "db" / name)
+    removed: list[str] = []
+    unlink = Path.unlink
+
+    def record(self: Path, missing_ok: bool = False) -> None:
+        if self.parent == root / "db":
+            removed.append(self.name)
+        unlink(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", record)
+    assert remove_data(DataPaths(root)) == []
+    assert removed == [
+        "backup-0.tmp",
+        "scribe.db.new",
+        "scribe.pre-v0.db",
+        "zz",
+        "scribe.db",
+        "scribe.db-journal",
+        "scribe.db-shm",
+        "scribe.db-wal",
+    ]
+
+
+windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="only Windows refuses to delete read-only files"
+)
+
+
+def read_only(path: Path) -> bool:
+    return not path.stat().st_mode & stat.S_IWRITE
+
+
+@windows_only
+@pytest.mark.parametrize("name", ["files/old.flac", "db.old/scribe.db", "logs/shell.log"])
+def test_a_read_only_file_is_deleted(services: Services, root: Path, name: str) -> None:
+    write(root / name).chmod(stat.S_IREAD)
+    result = delete_all(services)
+    assert (result.ok, result.remaining) == (True, [])
+
+
+@windows_only
+def test_a_read_only_file_with_another_name_keeps_its_attribute(
+    services: Services, root: Path, outside: Path
+) -> None:
+    """The attribute belongs to the file, so clearing it would change the other name too."""
+    os.link(outside / "keep.txt", root / "files" / "linked")
+    (outside / "keep.txt").chmod(stat.S_IREAD)
+    try:
+        result = delete_all(services)
+        assert (result.ok, result.remaining) == (False, ["files/linked"])
+        assert read_only(outside / "keep.txt")
+        assert_untouched(outside)
+    finally:
+        (outside / "keep.txt").chmod(stat.S_IWRITE)
+
+
+@windows_only
+def test_a_read_only_file_that_is_also_held_open(services: Services, root: Path) -> None:
+    held = write(root / "files" / "held")
+    with held.open("rb"):
+        held.chmod(stat.S_IREAD)
+        result = delete_all(services)
+    assert (result.ok, result.remaining) == (False, ["files/held"])
+
+
+def test_the_tray_update_item_goes_after_an_error_midway(
+    services: Services, lines: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(paths: DataPaths) -> list[str]:
+        raise RuntimeError("midway")
+
+    monkeypatch.setattr("scribe.server.services.remove_data", fail)
+    services.tray.set_update("9.9.9")
+    with pytest.raises(RuntimeError):
+        delete_all(services)
+    assert "9.9.9" not in lines[-1]

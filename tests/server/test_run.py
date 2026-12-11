@@ -1,14 +1,26 @@
 import json
+import logging
 import os
 import subprocess
 import sys
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from scribe.server import run
 from scribe.server.services import Services
+
+
+@pytest.fixture(autouse=True)
+def leave_logging_as_it_was() -> Iterator[None]:
+    """`serve` sets up logging for the whole process."""
+    root = logging.getLogger()
+    level, raise_exceptions = root.level, logging.raiseExceptions
+    yield
+    root.setLevel(level)
+    logging.raiseExceptions = raise_exceptions
 
 
 def test_sidecar_prints_ready_serves_health_and_exits_on_stdin_close() -> None:

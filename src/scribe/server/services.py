@@ -178,7 +178,6 @@ def delete_all(services: Services) -> DeleteResult:
             remaining = remove_data(paths)
         finally:
             _start_afresh(services, paths, state, problem)
-    services.tray.set_update(None)
     # Counts only: the names of what remains say what meetings were.
     if remaining:
         log.warning("Delete all: %d items could not be removed", len(remaining))
@@ -213,6 +212,7 @@ def _start_afresh(
     services: Services, paths: DataPaths, state: DataState, problem: str | None
 ) -> None:
     """Brings the log and database back after a deletion, complete or not."""
+    services.tray.set_update(None)
     db = services.db
     kept = os.path.lexists(paths.database)  # it could not be removed, so is not replaced
     services.data_problem = paths.prepare()

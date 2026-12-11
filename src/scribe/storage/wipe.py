@@ -9,6 +9,8 @@ import logging
 import os
 import re
 import stat
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -120,19 +122,47 @@ def _remove(path: Path, name: str, left: list[str]) -> None:
             if len(left) == before:
                 path.rmdir()
         # Not a link, nor a file with another name elsewhere: emptying would reach that.
-        elif name == _SHELL_LOG and stat.S_ISREG(status.st_mode) and status.st_nlink == 1:
-            os.truncate(path, 0)
+        elif name == _SHELL_LOG and _is_sole_file(status):
+            _despite_read_only(path, status, lambda: os.truncate(path, 0))
         else:
-            path.unlink(missing_ok=True)
+            _despite_read_only(path, status, lambda: path.unlink(missing_ok=True))
     except FileNotFoundError, NotADirectoryError:
         return
     except OSError as error:
         _kept(name, error, left)
 
 
+def _is_sole_file(status: os.stat_result) -> bool:
+    """A regular file, not a link, with no other name."""
+    return stat.S_ISREG(status.st_mode) and status.st_nlink == 1
+
+
+def _despite_read_only(path: Path, status: os.stat_result, remove: Callable[[], None]) -> None:
+    """Windows never removes or empties a read-only file, so the attribute is cleared and it is
+    tried once more. Not with another name elsewhere, which would lose the attribute too.
+    """
+    try:
+        remove()
+    except PermissionError:
+        read_only = not status.st_mode & stat.S_IWRITE
+        if not (sys.platform == "win32" and read_only and _is_sole_file(status)):
+            raise
+        path.chmod(stat.S_IWRITE)
+        remove()
+
+
+def _removal_order(entry: Path) -> tuple[int, str]:
+    """In `db`: what is only of use with the database, then it, then what SQLite keeps beside it.
+    Interrupted, no copy is left without the database, which would read as lost data.
+    """
+    if entry.name == _DATABASE:
+        return 1, entry.name
+    return 2 if entry.name.startswith(_DATABASE + "-") else 0, entry.name
+
+
 def _empty(folder: Path, name: str, left: list[str]) -> None:
-    # The database first: if it stays, what belongs to it stays with it.
-    entries = sorted(folder.iterdir(), key=lambda entry: (entry.name != _DATABASE, entry.name))
+    # If the database stays, what belongs to it stays with it.
+    entries = sorted(folder.iterdir(), key=_removal_order if name == "db" else None)
     for entry in entries:
         inner = f"{name}/{entry.name}"
         if name == "db" and entry.name in _SIDECARS and f"db/{_DATABASE}" in left:
