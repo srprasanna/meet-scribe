@@ -144,8 +144,8 @@ export function DataActionsProvider({ children }: { children: ReactNode }) {
       {progress && (
         <Stack role="status" gap="2" mb="4">
           <Text>{progress} This can take several minutes.</Text>
-          <Progress.Root aria-label={progress} value={null}>
-            <Progress.Track>
+          <Progress.Root value={null}>
+            <Progress.Track aria-label={progress}>
               <Progress.Range />
             </Progress.Track>
           </Progress.Root>

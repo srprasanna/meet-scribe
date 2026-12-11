@@ -332,6 +332,7 @@ test('shows progress and allows nothing else until the answer comes, however lon
   await click(backUp)
   expect(screen.getByRole('status')).toHaveTextContent('Saving a backup')
   expect(screen.getByRole('progressbar')).toBeInTheDocument()
+  expect(screen.getByRole('progressbar', { name: 'Saving a backup…' })).toBeInTheDocument()
   for (const name of [backUp, restore, deleteAll]) expect(button(name)).toBeDisabled()
   vi.useFakeTimers()
   await act(() => vi.advanceTimersByTimeAsync(60 * 60 * 1000))
