@@ -178,8 +178,9 @@ class ProviderService:
 
         Lock order: this, then `Onboarding.paused`, then `FileStore.paused`, then
         `Database.locked`. This one is first because it can wait without limit for the credential
-        store, which must not happen while files are kept from being saved. Operations take the
-        database's lock while they hold it.
+        store, which must not happen while files are kept from being saved: delete-all removes the
+        credentials inside this block alone, and takes the others only afterwards. Operations take
+        the database's lock while they hold it.
         """
         with self._lock:
             self._pauses += 1

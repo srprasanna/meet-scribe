@@ -206,17 +206,21 @@ def delete_all(services: Services) -> DeleteResult:
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with services.providers.paused(), services.onboarding.paused(), files.paused(), db.locked():
+    with services.providers.paused():
         _refuse_delete_if_recording(services)
+        # Before the other locks are taken: the credential store can make this wait without limit,
+        # and nothing else may be kept waiting for it. No save can put credentials back meanwhile,
+        # as providers stay paused until the data is gone too.
         credentials_problem = _remove_credentials(services.vault)
-        state, problem = db.state, db.problem
-        db.close()
-        if services.logging:
-            services.logging.close()
-        try:
-            remaining = remove_data(paths)
-        finally:
-            _start_afresh(services, paths, state, problem)
+        with services.onboarding.paused(), files.paused(), db.locked():
+            state, problem = db.state, db.problem
+            db.close()
+            if services.logging:
+                services.logging.close()
+            try:
+                remaining = remove_data(paths)
+            finally:
+                _start_afresh(services, paths, state, problem)
     # Counts only: the names of what remains say what meetings were.
     if remaining:
         log.warning("Delete all: %d items could not be removed", len(remaining))

@@ -227,3 +227,37 @@ def test_other_requests_are_answered_while_one_waits_for_the_data(
             assert statuses == [200]
         waiting.join(10)
     assert answered == [200]
+
+
+def test_data_requests_are_answered_while_delete_waits_for_the_credential_store(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, services = running
+    waiting_on_store, release = threading.Event(), threading.Event()
+    remove_all = services.vault.remove_all
+
+    def slow_remove_all() -> None:
+        waiting_on_store.set()
+        release.wait(10)
+        remove_all()
+
+    monkeypatch.setattr(services.vault, "remove_all", slow_remove_all)
+    with client:
+        deleting, answered = in_thread(
+            lambda: client.post("/data/delete", json={"confirm": True}).status_code
+        )
+        try:
+            assert waiting_on_store.wait(5)
+            others, statuses = in_thread(
+                lambda: max(
+                    client.get(path).status_code
+                    for path in ("/health", "/updates/settings", "/onboarding")
+                )
+            )
+            others.join(5)
+            assert statuses == [200]
+        finally:
+            release.set()
+        deleting.join(10)
+    assert answered == [200]
+    assert services.db.get("theme") is None
