@@ -41,9 +41,9 @@
 
 - [x] 6.1 `scripts/build_sidecar.py`: `--add-data` for the migrations folder and hidden imports (D11). Verify: `pnpm build:sidecar` on this machine, then run the frozen core with a temporary `SCRIBE_DATA_DIR`; `db/scribe.db` is at the latest generation with an `alembic_version` row.
 - [x] 6.2 `ci.yml` Python job: add `uv run alembic check` after `pyright`. Verify: step passes locally; fails if a model is edited without a revision.
-- [ ] 6.3 `ci.yml` bundle job smoke step: start the frozen core with a temp `SCRIBE_DATA_DIR`, wait for READY (confirm in `server/run.py` and `services.py` that the database is opened before READY; if not, wait for the file), then check with the runner's Python that `PRAGMA user_version` equals the number of files in `versions/`. Verify: step passes on both OS legs. Implemented and verified locally on Windows (negative control included). To be ticked after the bundle job passes on both OS legs on main or a manual workflow_dispatch run.
+- [x] 6.3 `ci.yml` bundle job smoke step: start the frozen core with a temp `SCRIBE_DATA_DIR`, wait for READY (confirm in `server/run.py` and `services.py` that the database is opened before READY; if not, wait for the file), then check with the runner's Python that `PRAGMA user_version` equals the number of files in `versions/`. Verify: step passes on both OS legs. Passed on both OS legs (workflow_dispatch run 49372950963, bundle ubuntu-22.04 deb and windows-latest nsis).
 
 ## 7. Finish
 
 - [x] 7.1 `uv run ruff check .`, `ruff format --check .`, `pyright`, `pytest`, `alembic check`, `pnpm check` all pass.
-- [ ] 7.2 Plan in `docs/plans/YYYY-MM-DD-refactor-storage-to-sqlalchemy.md` references this change id; `superpowers:verification-before-completion` evidence in the PR; `openspec validate refactor-storage-to-sqlalchemy --strict` passes; then `openspec archive refactor-storage-to-sqlalchemy`. Pending: PR evidence, the 6.3 CI run, then archive after merge.
+- [x] 7.2 Plan in `docs/plans/YYYY-MM-DD-refactor-storage-to-sqlalchemy.md` references this change id; `superpowers:verification-before-completion` evidence in the PR; `openspec validate refactor-storage-to-sqlalchemy --strict` passes; then `openspec archive refactor-storage-to-sqlalchemy`. Evidence is in PR #7.
