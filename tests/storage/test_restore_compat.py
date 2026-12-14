@@ -23,11 +23,6 @@ from tests.storage.helpers import opened
 from tests.storage.revisions import make_script_location
 
 FIXTURE_FILES = {"a.flac": b"first recording", "日本語.flac": b"second recording"}
-# What the revisions create, as SQLite records it.
-ALEMBIC_TABLE = (
-    "CREATE TABLE alembic_version (\n\tversion_num VARCHAR(32) NOT NULL, \n"
-    "\tCONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)\n)"
-)
 
 
 def data_root(tmp_path: Path) -> Path:
@@ -157,38 +152,91 @@ def test_schema_check_refuses_anything_added(statement: str, tmp_path: Path) -> 
     assert not (root / "restore-staging").exists()
 
 
-def add_alembic_version(table: str) -> Callable[[sqlite3.Connection], object]:
-    def add(conn: sqlite3.Connection) -> None:
-        conn.execute(table)
-        conn.execute("INSERT INTO alembic_version VALUES (?)", (generation_revision(1),))
+def legacy_backup_with(tmp_path: Path, *statements: str) -> Path:
+    """The v0.1.1 fixture backup (no `alembic_version`), its database changed by `statements`."""
 
-    return add
+    def change(conn: sqlite3.Connection) -> None:
+        for statement in statements:
+            conn.execute(statement)
 
-
-def test_schema_check_ignores_alembic_version_only(tmp_path: Path) -> None:
-    shutil.copyfile(FIXTURES / "v0.1.1" / "backup.zip", tmp_path / "legacy.zip")
-    backup = rewrite(
-        tmp_path / "legacy.zip",
-        tmp_path / "stamped.zip",
-        tmp_path / "work",
-        add_alembic_version(ALEMBIC_TABLE),
+    return rewrite(
+        FIXTURES / "v0.1.1" / "backup.zip", tmp_path / "changed.zip", tmp_path / "work", change
     )
-    staging = stage(backup, data_root(tmp_path))
+
+
+STAMP = f"INSERT INTO alembic_version VALUES ('{generation_revision(1)}')"
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        None,  # as made by v0.1.x
+        # As Alembic writes it, and as another Alembic or SQLAlchemy release might.
+        "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL,"
+        " CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))",
+        "create table alembic_version(version_num varchar(64) not null primary key)",
+        'CREATE TABLE "alembic_version" (\n  "version_num" TEXT NOT NULL,\n'
+        '  PRIMARY KEY ("version_num")\n)',
+    ],
+)
+def test_schema_check_ignores_alembic_version_only(table: str | None, tmp_path: Path) -> None:
+    statements = () if table is None else (table, STAMP)
+    staging = stage(legacy_backup_with(tmp_path, *statements), data_root(tmp_path))
     assert stamped(staging / "db" / "scribe.db") == [(generation_revision(1),)]
 
 
-def test_schema_check_refuses_another_alembic_version_table(tmp_path: Path) -> None:
-    root = data_root(tmp_path)
-    backup = rewrite(
-        FIXTURES / "v0.1.1" / "backup.zip",
-        tmp_path / "other.zip",
-        tmp_path / "work",
-        add_alembic_version(
-            "CREATE TABLE alembic_version(version_num TEXT CHECK (version_num != ''))"
+def test_schema_check_accepts_an_empty_alembic_version(tmp_path: Path) -> None:
+    database = tmp_path / "scribe.db"
+    shutil.copyfile(FIXTURES / "v0.1.1" / "scribe.db", database)
+    with closing(sqlite3.connect(database)) as conn:
+        conn.execute("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+        conn.commit()
+    restore._check_schema(database)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize(
+    "statements",
+    [
+        # Another shape.
+        ("CREATE TABLE alembic_version(version_num TEXT NOT NULL PRIMARY KEY, extra TEXT)",),
+        ("CREATE TABLE alembic_version(version_num TEXT NOT NULL)", STAMP),
+        ("CREATE TABLE alembic_version(version_num TEXT PRIMARY KEY)", STAMP),
+        ("CREATE TABLE alembic_version(revision TEXT NOT NULL PRIMARY KEY)",),
+        (
+            "CREATE TABLE alembic_version(version_num TEXT NOT NULL PRIMARY KEY,"
+            " hidden_x TEXT GENERATED ALWAYS AS (version_num) VIRTUAL)",
+            STAMP,
         ),
-    )
+        ("CREATE TABLE alembic_version(version_num TEXT CHECK (version_num != ''))", STAMP),
+        # More than one revision.
+        (
+            "CREATE TABLE alembic_version(version_num TEXT NOT NULL PRIMARY KEY)",
+            STAMP,
+            "INSERT INTO alembic_version VALUES ('other')",
+        ),
+        # Other objects with its names, or on it.
+        ("CREATE VIEW alembic_version AS SELECT 1 AS version_num",),
+        (
+            "CREATE TABLE alembic_version(version_num TEXT NOT NULL PRIMARY KEY)",
+            STAMP,
+            "CREATE INDEX extra ON alembic_version(version_num)",
+        ),
+        (
+            "CREATE TABLE alembic_version(version_num TEXT NOT NULL PRIMARY KEY)",
+            STAMP,
+            "CREATE TRIGGER t AFTER INSERT ON alembic_version BEGIN DELETE FROM files; END",
+        ),
+        ("CREATE TRIGGER alembic_version AFTER INSERT ON settings BEGIN DELETE FROM files; END",),
+    ],
+)
+def test_schema_check_refuses_another_alembic_version(
+    statements: tuple[str, ...], tmp_path: Path
+) -> None:
+    root = data_root(tmp_path)
+    backup = legacy_backup_with(tmp_path, *statements)
     with pytest.raises(RestoreRefused, match="not a complete, readable backup"):
         stage(backup, root)
+    assert not (root / "restore-staging").exists()
 
 
 def test_newer_backup_is_refused(tmp_path: Path) -> None:

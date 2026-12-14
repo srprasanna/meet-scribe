@@ -456,9 +456,12 @@ def _check_schema(database: Path) -> None:
     """Refuses a database holding anything but what the app's own revisions create.
 
     SQLite would run another's triggers, views and constraints, so this comes before any use of
-    the database: reading the list of them runs none. Alembic's `alembic_version` table and its
-    index may be missing, as in backups made by v0.1.x, or present exactly as the revisions make
-    them (D9); anything else of that name, such as a trigger, is refused like any other.
+    the database: reading the list of them runs none.
+
+    Alembic's `alembic_version` table and its primary-key index are left out of the comparison on
+    both sides (D9): backups made by v0.1.x lack them, and their SQL text is Alembic's to change.
+    The table, if there, is checked by its shape instead. Anything else with those names or on
+    that table, such as a trigger, view or index, is still compared and so refused.
     """
     try:
         with closing(sqlite3.connect(database)) as conn:
@@ -468,17 +471,14 @@ def _check_schema(database: Path) -> None:
             if version < 1:
                 raise RestoreRefused(_DAMAGED)
             found = _schema(conn)
+            if not _alembic_table_is_sound(conn, found):
+                raise RestoreRefused(_INVALID)
     except sqlite3.Error as error:
         raise RestoreRefused(_DAMAGED) from error
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
         migrate(conn, SCRIPT_LOCATION, target=version)
         expected = _schema(conn)
-    # Alembic's table and its index, exactly as the revisions make them, may be there or not.
-    alembic = [row for row in expected if row[1] in _ALEMBIC_NAMES]
-    others = [row for row in expected if row[1] not in _ALEMBIC_NAMES]
-    if [row for row in found if row not in alembic] != others:
-        raise RestoreRefused(_INVALID)
-    if any(row in found for row in alembic) and not all(row in found for row in alembic):
+    if _without_alembic(found) != _without_alembic(expected):
         raise RestoreRefused(_INVALID)
 
 
@@ -488,7 +488,28 @@ def _schema(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
-_ALEMBIC_NAMES = frozenset({"alembic_version", "sqlite_autoindex_alembic_version_1"})
+# The rows of Alembic's own table and of its primary-key index, by (type, name).
+_ALEMBIC_ROWS = frozenset(
+    {("table", "alembic_version"), ("index", "sqlite_autoindex_alembic_version_1")}
+)
+
+
+def _without_alembic(schema: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return [row for row in schema if (row[0], row[1]) not in _ALEMBIC_ROWS]
+
+
+def _alembic_table_is_sound(conn: sqlite3.Connection, schema: list[tuple[Any, ...]]) -> bool:
+    """True if there is no `alembic_version` table, or it has the shape Alembic gives it: the
+    single column `version_num`, NOT NULL and the primary key, holding at most one row.
+    """
+    if ("table", "alembic_version") not in {(row[0], row[1]) for row in schema}:
+        return True
+    # `table_xinfo`, unlike `table_info`, also lists hidden and generated columns.
+    columns = conn.execute("PRAGMA table_xinfo(alembic_version)").fetchall()
+    # (cid, name, type, notnull, dflt_value, pk, hidden)
+    if [(c[1], c[3], c[5]) for c in columns] != [("version_num", 1, 1)]:
+        return False
+    return conn.execute("SELECT count(*) FROM alembic_version").fetchone()[0] <= 1
 
 
 def _open_and_check(database: Path, names: Sequence[str]) -> None:
