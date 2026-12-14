@@ -45,5 +45,5 @@
 
 ## 7. Finish
 
-- [ ] 7.1 `uv run ruff check .`, `ruff format --check .`, `pyright`, `pytest`, `alembic check`, `pnpm check` all pass.
-- [ ] 7.2 Plan in `docs/plans/YYYY-MM-DD-refactor-storage-to-sqlalchemy.md` references this change id; `superpowers:verification-before-completion` evidence in the PR; `openspec validate refactor-storage-to-sqlalchemy --strict` passes; then `openspec archive refactor-storage-to-sqlalchemy`.
+- [x] 7.1 `uv run ruff check .`, `ruff format --check .`, `pyright`, `pytest`, `alembic check`, `pnpm check` all pass.
+- [ ] 7.2 Plan in `docs/plans/YYYY-MM-DD-refactor-storage-to-sqlalchemy.md` references this change id; `superpowers:verification-before-completion` evidence in the PR; `openspec validate refactor-storage-to-sqlalchemy --strict` passes; then `openspec archive refactor-storage-to-sqlalchemy`. Pending: PR evidence, the 6.3 CI run, then archive after merge.
