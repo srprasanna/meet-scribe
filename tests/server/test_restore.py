@@ -451,3 +451,33 @@ def test_restore_refused_while_job_stuck(services: Services, backup: Path) -> No
     finally:
         kind.release.set()
         services.jobs.stop()
+
+
+def test_restore_waits_for_a_backup_while_jobs_wait_for_the_database(
+    services: Services, backup: Path
+) -> None:
+    release = threading.Event()
+    services.jobs = JobRunner(
+        services.job_store,
+        JobRegistry([FakeKind(block=release)]),
+        services.clock,
+        tick_s=3600.0,
+        pause_timeout_s=0.2,
+    )
+    services.jobs.start()
+    try:
+        services.jobs.submit("fake")
+        services.jobs.tick()
+        with services.db.locked():  # as a backup in progress holds it
+            release.set()
+            ticking, _ = in_thread(services.jobs.tick)
+            ticking.join(0.1)
+            restoring, restored = in_thread(lambda: restore(services, backup))
+            restoring.join(0.6)
+            assert restoring.is_alive() and restored == []
+        restoring.join(10)
+        ticking.join(10)
+    finally:
+        services.jobs.stop()
+    assert restored == [None]
+    assert state_of(services) == NEW

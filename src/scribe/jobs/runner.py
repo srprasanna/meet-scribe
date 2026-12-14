@@ -142,9 +142,10 @@ def _columns(timing: _Timing) -> dict[str, Any]:
 class JobRunner:
     """Schedules, claims, runs, retries and cancels jobs.
 
-    State shared between threads (`_running`, `_cancel_asked`, `_asked_to_stop`, `_interrupting`,
-    `_pauses`) is guarded by `_lock`; `_idle` is notified whenever a job leaves `_running`. Passes
-    over the store (`tick`, applying schedule declarations) are serialised by `_pass_lock`.
+    State shared between threads (`_running`, `_settling`, `_cancel_asked`, `_asked_to_stop`,
+    `_interrupting`, `_pauses`) is guarded by `_lock`; `_idle` is notified whenever a job leaves
+    `_running` or starts settling. Passes over the store (`tick`, applying schedule declarations)
+    are serialised by `_pass_lock`.
     """
 
     def __init__(
@@ -171,6 +172,8 @@ class JobRunner:
         self._lock = threading.Lock()
         self._idle = threading.Condition(self._lock)
         self._running: dict[int, JobContext] = {}
+        self._settling: set[int] = set()
+        """Running jobs whose work has ended, while their result is stored."""
         self._cancel_asked: set[int] = set()
         """Running jobs the user cancelled."""
         self._asked_to_stop: set[int] = set()
@@ -239,20 +242,24 @@ class JobRunner:
     def paused(self) -> Generator[None]:
         """Keeps jobs from running while the stored data is deleted or replaced.
 
-        Stops claiming, asks every running job to stop and waits up to `pause_timeout_s` for them;
-        they go back to pending without using an attempt. If one does not stop in time, claiming
-        goes on and `JobsBusy` is raised before the block runs. When the block ends, the data may
+        Stops claiming, asks every running job to stop and waits up to `pause_timeout_s` for their
+        work to end; they go back to pending without using an attempt. If one does not stop in
+        time, claiming goes on and `JobsBusy` is raised before the block runs. Waiting for the
+        database is not counted: a scheduler pass under way, and storing the result of work that
+        has ended, are waited for however long they take, as they only wait for the database's
+        lock (held, for example, by a backup) and then end. When the block ends, the data may
         be new: every remembered schedule is written to it again, and jobs it holds as running are
         made pending, before claiming goes on.
 
-        Holds no lock during the block (a count, and a wait on `_idle`), and jobs never take the
-        locks below, so it cannot deadlock with them. Lock order, everywhere:
+        Holds no lock during the block (a count, and a wait on `_idle`). Lock order, everywhere:
         `ProviderService.paused`, this, `Onboarding.paused`, `FileStore.paused`,
         `Database.locked`. It comes before `Onboarding.paused` because a job can be inside
         `Onboarding.changing()`, which must be left to end before onboarding is paused; delete-all
         enters it before removing the credentials, so that a refusal leaves everything in place.
+        The caller holds `ProviderService`'s lock for the whole pause, so a job kind must not
+        call a `ProviderService` method that takes it (`test`, `save`, `remove`) without first
+        checking `ctx.cancelled`: it would wait until the pause times out and is refused.
         """
-        deadline = monotonic() + self._pause_timeout_s
         with self._lock:
             self._pauses += 1
             for job_id, ctx in self._running.items():
@@ -261,12 +268,17 @@ class JobRunner:
         stopped = False
         try:
             # A pass under way may still hand out what it claimed; later ones see the count.
-            if self._pass_lock.acquire(timeout=max(deadline - monotonic(), 0.0)):
-                self._pass_lock.release()
-                with self._idle:
-                    stopped = self._idle.wait_for(
-                        lambda: not self._running, timeout=max(deadline - monotonic(), 0.0)
-                    )
+            # Not timed: it can only be waiting for the database.
+            with self._pass_lock:
+                pass
+            with self._idle:
+                # Only work still under way counts against the time allowed.
+                if self._idle.wait_for(
+                    lambda: self._running.keys() <= self._settling,
+                    timeout=self._pause_timeout_s,
+                ):
+                    self._idle.wait_for(lambda: not self._running)
+                    stopped = True
         finally:
             if not stopped:
                 with self._lock:
@@ -395,6 +407,8 @@ class JobRunner:
 
     def _settle(self, job: JobRecord, kind: JobKind, ctx: JobContext, outcome: Outcome) -> None:
         with self._lock:
+            self._settling.add(job.id)
+            self._idle.notify_all()
             user_cancelled = job.id in self._cancel_asked
             stopped = self._interrupting or job.id in self._asked_to_stop
         # Asked to stop, a job may end with a retry: its call to a vendor was cut short.
@@ -413,6 +427,7 @@ class JobRunner:
                 self._running.pop(job.id, None)
                 self._cancel_asked.discard(job.id)
                 self._asked_to_stop.discard(job.id)
+                self._settling.discard(job.id)
                 self._idle.notify_all()
         if record is not None:
             self._changed(record)

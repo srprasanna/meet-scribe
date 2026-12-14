@@ -18,7 +18,7 @@ from scribe.server.app import create_app
 from scribe.server.services import Services
 from scribe.storage.files import FileStore
 from tests.fakes.recording import FakeRecording
-from tests.jobs.fake_kind import Stubborn, TouchesSettings
+from tests.jobs.fake_kind import FakeKind, Stubborn, TouchesSettings
 from tests.server.conftest import TOKEN, ClientWith
 
 CHOSEN = "quarterly review backup.zip"
@@ -341,3 +341,32 @@ def _settled(services: Services, job_id: int) -> bool:
             return True
         threading.Event().wait(0.01)
     return False
+
+
+def test_delete_all_waits_for_a_backup_while_jobs_wait_for_the_database(running: Running) -> None:
+    """A scheduler pass or a job's result blocked on the database (held, as by a backup) is not
+    a job that will not stop: delete-all waits for it however long, then goes ahead.
+    """
+    client, services = running
+    release = threading.Event()
+    kind = FakeKind(block=release)
+    runner = runner_with(services, kind, pause_timeout_s=0.2)
+    runner.start()
+    try:
+        runner.submit("fake")
+        runner.tick()
+        with services.db.locked():  # as a backup in progress holds it
+            release.set()  # the job ends; storing its result waits for the database
+            ticking, _ = in_thread(lambda: (runner.tick(), 0)[1])  # a pass waits too
+            ticking.join(0.1)
+            deleting, answered = in_thread(
+                lambda: client.post("/data/delete", json={"confirm": True}).status_code
+            )
+            deleting.join(0.6)  # three times the pause timeout
+            assert deleting.is_alive() and answered == []
+        deleting.join(10)
+        ticking.join(10)
+    finally:
+        runner.stop()
+    assert answered == [200]
+    assert services.db.get("theme") is None
