@@ -99,8 +99,9 @@ def test_released_backups_restore(tag: str, tmp_path: Path) -> None:
         assert db.get("theme") == "dark" and db.get("unicode") == "café"
     finally:
         db.close()
-    assert stamped(database) == [(generation_revision(1),)]
-    assert user_version(database) == 1
+    # Generation 1 backups are upgraded on restore.
+    assert stamped(database) == [(generation_revision(latest_generation()),)]
+    assert user_version(database) == latest_generation()
     assert {p.name: p.read_bytes() for p in (staging / "files").iterdir()} == FIXTURE_FILES
 
 
@@ -109,8 +110,9 @@ def test_a_backup_made_now_keeps_the_manifest_meaning(tmp_path: Path) -> None:
     with ZipFile(backup) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         copy = Path(archive.extract("db/scribe.db", tmp_path / "unpacked"))
-    assert manifest["schema_version"] == 1 == user_version(copy) == latest_generation()
-    assert stamped(copy) == [(generation_revision(1),)]
+    latest = latest_generation()
+    assert manifest["schema_version"] == user_version(copy) == latest
+    assert stamped(copy) == [(generation_revision(latest),)]
     staging = stage(backup, data_root(tmp_path))
     assert (staging / "files" / "a.flac").read_bytes() == b"abc"
 
@@ -182,7 +184,7 @@ STAMP = f"INSERT INTO alembic_version VALUES ('{generation_revision(1)}')"
 def test_schema_check_ignores_alembic_version_only(table: str | None, tmp_path: Path) -> None:
     statements = () if table is None else (table, STAMP)
     staging = stage(legacy_backup_with(tmp_path, *statements), data_root(tmp_path))
-    assert stamped(staging / "db" / "scribe.db") == [(generation_revision(1),)]
+    assert stamped(staging / "db" / "scribe.db") == [(generation_revision(latest_generation()),)]
 
 
 def test_schema_check_accepts_an_empty_alembic_version(tmp_path: Path) -> None:

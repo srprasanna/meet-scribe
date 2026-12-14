@@ -19,7 +19,7 @@ from scribe.storage import restore
 from scribe.storage.backup import create_backup
 from scribe.storage.database import Database, DataState
 from scribe.storage.files import FileStore
-from scribe.storage.migrator import latest_generation
+from scribe.storage.migrator import SCRIPT_LOCATION, latest_generation
 from scribe.storage.restore import RestoreRefused, stage_restore
 from tests.fakes.recording import FakeRecording
 from tests.storage.helpers import digest_tree, opened
@@ -70,10 +70,10 @@ class Env(NamedTuple):
         return digest_tree(self.root / "db"), digest_tree(self.root / "files")
 
 
-def make_data(root: Path) -> tuple[Database, FileStore]:
+def make_data(root: Path, script_location: Path = SCRIPT_LOCATION) -> tuple[Database, FileStore]:
     for folder in (root / "db", root / "files"):
         folder.mkdir(parents=True)
-    db = opened(root / "db")
+    db = opened(root / "db", script_location)
     return db, FileStore(db, root / "files")
 
 
@@ -462,9 +462,18 @@ def test_interruption_removes_the_staging_folder(env: Env, monkeypatch: pytest.M
 SECOND_STEP = ("CREATE TABLE later(x)",)
 
 
+def make_generation_1_backup(env: Env, tmp_path: Path) -> None:
+    """Replaces the backup with one as released versions made them."""
+    db, files = make_data(tmp_path / "gen1-data", make_script_location(tmp_path / "gen1"))
+    db.set("theme", "dark")
+    assert create_backup(db, files, tmp_path / "gen1-data", env.backup).ok
+    db.close()
+
+
 def test_older_backup_is_upgraded(
     env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    make_generation_1_backup(env, tmp_path)
     monkeypatch.setattr(restore, "SCRIPT_LOCATION", make_script_location(tmp_path, SECOND_STEP))
     staging = env.stage()
     with closing(sqlite3.connect(staging / "db" / "scribe.db")) as conn:
@@ -473,6 +482,7 @@ def test_older_backup_is_upgraded(
 
 
 def test_failing_upgrade(env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    make_generation_1_backup(env, tmp_path)
     monkeypatch.setattr(restore, "SCRIPT_LOCATION", make_script_location(tmp_path, ("nonsense",)))
     assert "upgraded" in env.refused()
 

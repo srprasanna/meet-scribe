@@ -45,7 +45,13 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 include = ["src", "tests", "scripts"]
 pythonVersion = "3.15"
 typeCheckingMode = "standard"
-strict = ["src/scribe/core", "src/scribe/providers"]
+strict = [
+  "src/scribe/core",
+  "src/scribe/providers",
+  "src/scribe/jobs",
+  "src/scribe/events",
+  "src/scribe/notifications",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -11,7 +11,7 @@ import pytest
 
 from scribe.core.ports import DataUnavailable
 from scribe.storage.database import Database, DataState
-from scribe.storage.migrator import generation_revision
+from scribe.storage.migrator import generation_revision, latest_generation
 from tests.storage.fixtures import FIXTURES, RELEASES
 from tests.storage.helpers import opened
 from tests.storage.revisions import make_script_location
@@ -66,9 +66,13 @@ def test_released_database_opens_intact_and_stamped(tag: str, tmp_path: Path) ->
     finally:
         db.close()
     assert data(path) == before
-    assert query(path, "SELECT version_num FROM alembic_version") == [(generation_revision(1),)]
-    assert user_version(path) == 1
-    assert [p.name for p in db_dir.iterdir()] == ["scribe.db"]
+    latest = latest_generation()
+    assert query(path, "SELECT version_num FROM alembic_version") == [
+        (generation_revision(latest),)
+    ]
+    assert user_version(path) == latest
+    # Released data is generation 1: it was upgraded, after a copy of it was made.
+    assert sorted(p.name for p in db_dir.iterdir()) == ["scribe.db", "scribe.pre-v1.db"]
 
 
 def test_an_adopted_database_is_not_touched_on_reopen(tmp_path: Path) -> None:
@@ -102,7 +106,12 @@ def test_released_database_is_upgraded_on_open(tag: str, tmp_path: Path) -> None
 def test_newer_generation_is_refused_untouched(tmp_path: Path) -> None:
     db_dir = tmp_path / "db"
     db_dir.mkdir()
-    opened(db_dir, generation_2(tmp_path)).close()
+    # One generation past the real latest.
+    newer = make_script_location(
+        tmp_path / "newer", ("CREATE TABLE extra(x)",), ("CREATE TABLE extra2(x)",)
+    )
+    assert latest_generation(newer) > latest_generation()
+    opened(db_dir, newer).close()
     path = db_dir / "scribe.db"
     before = path.read_bytes()
     db = opened(db_dir)
@@ -138,6 +147,7 @@ def test_unknown_alembic_revision_is_reported_not_altered(tmp_path: Path) -> Non
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE alembic_version(version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
         conn.execute("INSERT INTO alembic_version VALUES ('zzzz')")
+        conn.execute(f"PRAGMA user_version = {latest_generation()}")  # nothing to upgrade
         conn.commit()
     before = path.read_bytes()
     db = opened(db_dir)
@@ -182,7 +192,9 @@ os._exit(1)
     finally:
         db.close()
     assert data(path) == before
-    assert query(path, "SELECT version_num FROM alembic_version") == [(generation_revision(1),)]
+    assert query(path, "SELECT version_num FROM alembic_version") == [
+        (generation_revision(latest_generation()),)
+    ]
 
 
 @pytest.mark.parametrize("folder", ["a%b", "a%(here)s"])

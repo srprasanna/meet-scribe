@@ -11,6 +11,7 @@ import pytest
 
 from scribe.core.ports import DataUnavailable
 from scribe.storage.database import Database, DataState
+from scribe.storage.migrator import latest_generation
 from tests.storage.helpers import digest_tree, opened
 
 
@@ -56,7 +57,7 @@ def assert_refused(db: Database, state: DataState) -> None:
         db.delete("k")
 
 
-@pytest.mark.parametrize("version", [2, 99, -1])
+@pytest.mark.parametrize("version", [latest_generation() + 1, 99, -1])
 def test_newer_is_untouched(tmp_path: Path, version: int) -> None:
     make_db(tmp_path, version)
     before = digest_tree(tmp_path)

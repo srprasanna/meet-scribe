@@ -80,7 +80,7 @@ def test_baseline_statements_are_verbatim() -> None:
 
 
 def test_fresh_migration_matches_the_released_schema(memory: sqlite3.Connection) -> None:
-    migrate(memory)
+    migrate(memory, target=1)
     with closing(_connect(FIXTURES / "v0.1.1" / "scribe.db")) as released:
         expected = _schema(released)
     assert _schema(memory) == expected
@@ -125,7 +125,7 @@ def test_released_database_is_stamped_and_keeps_its_data(tag: str, tmp_path: Pat
     with closing(_connect(path)) as conn:
         before = _data(conn)
         schema = _schema(conn)
-        migrate(conn)
+        migrate(conn, target=1)
         assert _data(conn) == before
         assert _schema(conn) == schema
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
@@ -134,7 +134,7 @@ def test_released_database_is_stamped_and_keeps_its_data(tag: str, tmp_path: Pat
         assert _version(conn) == 1
     stamped = path.read_bytes()
     with closing(_connect(path)) as conn:
-        migrate(conn)
+        migrate(conn, target=1)
     assert path.read_bytes() == stamped
 
 
