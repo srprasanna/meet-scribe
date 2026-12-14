@@ -10,6 +10,7 @@ dependencies = [
     "fastapi>=0.165.2",
     "keyring>=25.7.0",
     "sqlalchemy>=2.1",
+    "tzdata>=2026.6",
     "uvicorn>=0.32",
 ]
 
