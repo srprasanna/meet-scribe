@@ -37,4 +37,8 @@ def default_sender(install_type: InstallType) -> NotificationSender:
         from scribe.system.notifications.windows import WindowsNotifier
 
         return WindowsNotifier(install_type)
+    if sys.platform.startswith("linux"):
+        from scribe.system.notifications.linux import LinuxNotifier
+
+        return LinuxNotifier()
     return UnavailableSender("Desktop notifications are not supported yet")

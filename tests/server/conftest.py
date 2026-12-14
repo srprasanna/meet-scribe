@@ -10,6 +10,7 @@ from scribe.core.registry import VendorDeclaration
 from scribe.server.app import create_app
 from scribe.server.services import DATA_DIR_ENV, Services, build_services
 from tests.fakes.credentials import FakeBackend
+from tests.fakes.notifier import FakeNotifier
 
 TOKEN = "test-token"
 
@@ -31,7 +32,8 @@ def client_with() -> Iterator[ClientWith]:
         services = build_services(
             env, emit=lambda line: None, backend=FakeBackend(), vendors=vendors
         )
-        services = replace(services, **overrides)
+        # Never let a server test raise a real notification on a developer machine.
+        services = replace(services, **{"sender": FakeNotifier(), **overrides})
         built.append(services)
         app = create_app(TOKEN, services)
         return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}), services

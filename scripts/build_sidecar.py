@@ -21,6 +21,8 @@ WINDOWS_TOAST_ARGS = (
     if sys.platform == "win32"
     else []
 )
+# jeepney is imported lazily by the Linux adapter, so name it.
+LINUX_NOTIFY_ARGS = ["--hidden-import", "jeepney"] if sys.platform.startswith("linux") else []
 
 
 def target_triple() -> str:
@@ -55,6 +57,7 @@ def main() -> None:
             "--hidden-import",
             "sqlalchemy.dialects.sqlite",
             *WINDOWS_TOAST_ARGS,
+            *LINUX_NOTIFY_ARGS,
             str(ROOT / "src" / "scribe" / "__main__.py"),
         ],
         check=True,
