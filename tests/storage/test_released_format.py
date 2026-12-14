@@ -10,11 +10,9 @@ from zipfile import ZipFile
 import pytest
 
 from scribe.storage.database import Database, DataState
-from scribe.storage.migrations import MIGRATIONS
 from scribe.storage.restore import stage_restore
 from tests.fakes.recording import FakeRecording
 from tests.storage.fixtures import FIXTURES, RELEASES
-from tests.storage.fixtures.v1_migrations import V1_STATEMENTS
 
 
 @pytest.mark.parametrize("tag", RELEASES)
@@ -23,11 +21,6 @@ def test_fixture_database_is_generation_1(tag: str) -> None:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert tables == {"settings", "files"}
-
-
-@pytest.mark.parametrize("tag", RELEASES)
-def test_fixture_statements_match_current_migrations(tag: str) -> None:
-    assert MIGRATIONS[0] == V1_STATEMENTS
 
 
 @pytest.mark.parametrize("tag", RELEASES)

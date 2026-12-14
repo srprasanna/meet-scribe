@@ -1,13 +1,12 @@
 import hashlib
-from collections.abc import Sequence
 from pathlib import Path
 
 from scribe.storage.database import Database
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import SCRIPT_LOCATION
 
 
-def opened(db_dir: Path, migrations: Sequence[Sequence[str]] = MIGRATIONS) -> Database:
-    db = Database(db_dir / "scribe.db", migrations)
+def opened(db_dir: Path, script_location: Path = SCRIPT_LOCATION) -> Database:
+    db = Database(db_dir / "scribe.db", script_location)
     db.open()
     return db
 

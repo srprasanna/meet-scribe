@@ -23,12 +23,22 @@ SCRIPT_LOCATION: Path = Path(__file__).parent / "migrations"
 
 
 def _chain(script_location: Path) -> list[str]:
-    """Revision ids from the baseline (generation 1) to the head."""
+    """Revision ids from the baseline (generation 1) to the head.
+
+    Raises `RuntimeError` unless the revisions form one linear chain: one head, and every revision
+    with a single parent (no merge), so that position in the chain is the generation.
+    """
     script = ScriptDirectory(str(script_location))
     heads = script.get_heads()
     if len(heads) != 1:
         raise RuntimeError(f"revisions must form one chain, found heads {heads}")
-    chain = [rev.revision for rev in script.walk_revisions()]
+    revisions = list(script.walk_revisions())
+    for rev in revisions:
+        if isinstance(rev.down_revision, (tuple, list)):
+            raise RuntimeError(
+                f"revisions must form one chain, {rev.revision} merges {rev.down_revision}"
+            )
+    chain = [rev.revision for rev in revisions]
     chain.reverse()
     return chain
 
@@ -86,7 +96,15 @@ def migrate(
     `alembic_version` table) is first stamped with the revision of its generation (D8). All of it
     happens in one `BEGIN IMMEDIATE` transaction; on any exception it is rolled back and the
     exception re-raised, leaving `conn` open and the database unchanged.
+
+    Raises `RuntimeError`, touching nothing, if `conn` has a transaction open or does not leave
+    transactions to its caller (`isolation_level` not None): rolling back on failure would
+    otherwise end the caller's transaction too.
     """
+    if conn.isolation_level is not None:
+        raise RuntimeError("migrate needs a connection opened with isolation_level=None")
+    if conn.in_transaction:
+        raise RuntimeError("migrate cannot run inside an open transaction")
     revision = "head" if target is None else generation_revision(target, script_location)
     config = make_config(conn, script_location)
     with connect(conn) as connection:

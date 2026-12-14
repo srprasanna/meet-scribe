@@ -1,4 +1,4 @@
-"""The app's one SQLite database (design D1, D10).
+"""The app's one SQLite database (design D1, D7, D8, D10, D12).
 
 A database that cannot be used is a state, not an exception: the core still serves and reports it.
 Secrets are never stored here.
@@ -8,14 +8,14 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from scribe.core.ports import DataUnavailable
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import SCRIPT_LOCATION, latest_generation, migrate
 
 _FILE_MANAGER_FILES = frozenset({"desktop.ini", ".directory", "thumbs.db", ".ds_store"})
 
@@ -31,17 +31,20 @@ class DataState(StrEnum):
 class Database:
     """Implements `SettingsStore`. One connection, shared by all threads behind a lock."""
 
-    def __init__(self, path: Path | None, migrations: Sequence[Sequence[str]] = MIGRATIONS) -> None:
-        """`path` is None when there is no data folder."""
+    def __init__(self, path: Path | None, script_location: Path = SCRIPT_LOCATION) -> None:
+        """`path` is None when there is no data folder. `script_location` is the folder of
+        Alembic revisions; tests pass one with more generations.
+        """
         self.path = path
-        self._migrations = migrations
+        self._script_location = script_location
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
         self.state = DataState.UNWRITABLE
         self.problem: str | None = "The database is not open."
 
     def open(self, after_deletion: bool = False) -> None:
-        """Creates or upgrades the database. Never raises: see `state` and `problem`.
+        """Creates or upgrades the database to the latest revision. Never raises: see `state` and
+        `problem`. The only place that migrates (D12).
 
         With `after_deletion`, the user having deleted all data, a new database is made even if
         some of the old files could not be removed.
@@ -55,8 +58,9 @@ class Database:
             conn = None
             upgrading = False
             try:
+                latest = latest_generation(self._script_location)
                 if present(path):
-                    refusal = _examine(path, len(self._migrations))
+                    refusal = _examine(path, latest)
                 elif left := _leftover(path, after_deletion):
                     refusal = _damaged(path, f"it is missing, but {left.name} is still there")
                 else:
@@ -67,10 +71,11 @@ class Database:
                     return
                 conn = _connect(path)
                 version = _version(conn)
-                if version < len(self._migrations):
+                if version < latest:
                     upgrading = True
                     _copy(conn, path.with_name(f"{path.stem}.pre-v{version}.db"))
-                    _migrate(conn, self._migrations)
+                # Also when current: a database from v0.1.x is stamped with its revision (D8).
+                migrate(conn, self._script_location)
             except Exception as error:
                 if conn:
                     conn.close()  # rolls back an unfinished migration
@@ -179,7 +184,7 @@ class Database:
         new = path.with_name(path.name + ".new")
         _remove(new)
         with closing(_connect(new, "rwc")) as conn:
-            _migrate(conn, self._migrations)
+            migrate(conn, self._script_location)
         os.replace(new, path)
 
     def _report(self, path: Path, error: Exception, upgrading: bool) -> None:
@@ -295,16 +300,6 @@ def _connect(path: Path, mode: str = "rw") -> sqlite3.Connection:
 
 def _version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
-
-
-def _migrate(conn: sqlite3.Connection, migrations: Sequence[Sequence[str]]) -> None:
-    """All pending steps and the new version, or nothing. On failure, close the connection."""
-    conn.execute("BEGIN IMMEDIATE")
-    for step in migrations[_version(conn) :]:
-        for statement in step:
-            conn.execute(statement)
-    conn.execute(f"PRAGMA user_version = {len(migrations)}")
-    conn.execute("COMMIT")
 
 
 def _remove(path: Path) -> None:

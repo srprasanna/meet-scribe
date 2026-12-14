@@ -33,7 +33,7 @@ from scribe.core.ports import RecordingState
 from scribe.storage.backup import FORMAT, is_inside
 from scribe.storage.database import Database, DataState, present
 from scribe.storage.files import check_name, discard, sync_folder
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import SCRIPT_LOCATION, latest_generation, migrate
 
 log = logging.getLogger(__name__)
 
@@ -427,7 +427,7 @@ def _listed(archive: ZipFile, entries: dict[str, ZipInfo]) -> list[str]:
         raise RestoreRefused(_NEWER_BACKUP)
     if type(version) is not int or version < 1:
         raise RestoreRefused(_INVALID)
-    if version > len(MIGRATIONS):
+    if version > latest_generation(SCRIPT_LOCATION):
         raise RestoreRefused(_NEWER_BACKUP)
     listed: object = manifest.get("files")
     if not isinstance(listed, list):
@@ -453,27 +453,33 @@ def _extract(archive: ZipFile, info: ZipInfo, target: Path) -> None:
 
 
 def _check_schema(database: Path) -> None:
-    """Refuses a database holding anything but what the app's own steps create.
+    """Refuses a database holding anything but what the app's own revisions create.
 
     SQLite would run another's triggers, views and constraints, so this comes before any use of
-    the database: reading the list of them runs none.
+    the database: reading the list of them runs none. Alembic's `alembic_version` table and its
+    index may be missing, as in backups made by v0.1.x, or present exactly as the revisions make
+    them (D9); anything else of that name, such as a trigger, is refused like any other.
     """
     try:
         with closing(sqlite3.connect(database)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > len(MIGRATIONS):
+            if version > latest_generation(SCRIPT_LOCATION):
                 raise RestoreRefused(_NEWER_BACKUP)
             if version < 1:
                 raise RestoreRefused(_DAMAGED)
             found = _schema(conn)
     except sqlite3.Error as error:
         raise RestoreRefused(_DAMAGED) from error
-    with closing(sqlite3.connect(":memory:")) as conn:
-        for step in MIGRATIONS[:version]:
-            for statement in step:
-                conn.execute(statement)
-        if found != _schema(conn):
-            raise RestoreRefused(_INVALID)
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        migrate(conn, SCRIPT_LOCATION, target=version)
+        expected = _schema(conn)
+    # Alembic's table and its index, exactly as the revisions make them, may be there or not.
+    alembic = [row for row in expected if row[1] in _ALEMBIC_NAMES]
+    others = [row for row in expected if row[1] not in _ALEMBIC_NAMES]
+    if [row for row in found if row not in alembic] != others:
+        raise RestoreRefused(_INVALID)
+    if any(row in found for row in alembic) and not all(row in found for row in alembic):
+        raise RestoreRefused(_INVALID)
 
 
 def _schema(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
@@ -482,9 +488,12 @@ def _schema(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
+_ALEMBIC_NAMES = frozenset({"alembic_version", "sqlite_autoindex_alembic_version_1"})
+
+
 def _open_and_check(database: Path, names: Sequence[str]) -> None:
     """Checks and upgrades the staged database as the app would, then checks what it lists."""
-    db = Database(database, MIGRATIONS)
+    db = Database(database, SCRIPT_LOCATION)
     try:
         db.open()
         if db.state is not DataState.OK:

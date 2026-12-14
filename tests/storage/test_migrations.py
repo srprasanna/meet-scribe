@@ -185,3 +185,38 @@ def test_models_match_columns() -> None:
         assert released_unique == model_unique == {("path",)}
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("problem", ["transaction", "isolation_level"])
+def test_migrate_refuses_a_caller_transaction(tmp_path: Path, problem: str) -> None:
+    path = _copy_fixture("v0.1.1", tmp_path)
+    if problem == "transaction":
+        conn = _connect(path)
+        conn.execute("BEGIN")
+        conn.execute("INSERT INTO settings VALUES ('callers', '1')")
+    else:
+        conn = sqlite3.connect(path)  # the driver's default: it opens transactions itself
+    with closing(conn):
+        with pytest.raises(RuntimeError):
+            migrate(conn)
+        assert not _has_alembic_table(conn)
+        if problem == "transaction":
+            # The caller's transaction and its write are still there.
+            assert conn.in_transaction
+            assert conn.execute("SELECT value FROM settings WHERE key = 'callers'").fetchone()
+
+
+def test_a_merge_in_the_revisions_is_refused(tmp_path: Path) -> None:
+    loc = make_script_location(tmp_path, ("CREATE TABLE t2(x)",))
+    base = generation_revision(2, loc)
+    template = (
+        "revision = {rev!r}\ndown_revision = {down!r}\nbranch_labels = None\ndepends_on = None\n\n"
+        "def upgrade() -> None:\n    pass\n\n\ndef downgrade() -> None:\n    pass\n"
+    )
+    for rev, down in (("003a", base), ("003b", base), ("0004", ("003a", "003b"))):
+        (loc / "versions" / f"{rev}_merge.py").write_text(
+            template.format(rev=rev, down=down), encoding="utf-8"
+        )
+    assert len(ScriptDirectory(str(loc)).get_heads()) == 1
+    with pytest.raises(RuntimeError, match="one chain"):
+        latest_generation(loc)
