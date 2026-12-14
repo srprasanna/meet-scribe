@@ -4,9 +4,10 @@ Each adapter implements one of these; tests use fakes from tests/fakes.
 Add ports here as your OpenSpec changes introduce them.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 
 class StoreError(Exception):
@@ -134,3 +135,48 @@ class FolderOpener(Protocol):
     def open(self, path: Path) -> None:
         """Raise `OSError` if the folder could not be opened."""
         ...
+
+
+MAX_NOTIFICATION_ACTIONS = 3
+
+
+@dataclass(frozen=True)
+class NotificationAction:
+    id: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Notification:
+    id: str
+    title: str
+    body: str
+    actions: tuple[NotificationAction, ...] = ()
+
+    def __post_init__(self) -> None:
+        if len(self.actions) > MAX_NOTIFICATION_ACTIONS:
+            raise ValueError(f"A notification has at most {MAX_NOTIFICATION_ACTIONS} actions")
+
+
+@dataclass(frozen=True)
+class SenderCapabilities:
+    available: bool
+    actions: bool
+    reason: str | None = None
+
+
+SendResult = Literal["sent", "refused", "unavailable"]
+
+
+class NotificationSender(Protocol):
+    """Shows desktop notifications and reports what the user did with them."""
+
+    def capabilities(self) -> SenderCapabilities: ...
+
+    def send(self, notification: Notification) -> SendResult: ...
+
+    def set_activation_handler(self, handler: Callable[[str, str | None], None]) -> None:
+        """`handler(notification_id, action_id)`; `action_id` is None for a body click."""
+        ...
+
+    def close(self) -> None: ...
