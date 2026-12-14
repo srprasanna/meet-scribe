@@ -1,5 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
+import { CoreEventsListener } from '../events/useCoreEvents'
 import { createQueryClient } from './query-client'
 
 /**
@@ -9,5 +10,8 @@ import { createQueryClient } from './query-client'
  */
 export function CoreQueryProvider({ children }: { children: ReactNode }) {
   const [client] = useState(createQueryClient)
-  return <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  return <QueryClientProvider client={client}>
+      <CoreEventsListener />
+      {children}
+    </QueryClientProvider>
 }

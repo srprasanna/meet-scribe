@@ -45,7 +45,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: API types are up to date with the Python core
         if: runner.os == 'Linux' # line-ending neutral check; one OS is enough
-        run: pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts
+        run: pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts ui/src/api/events.zod.ts
       - run: pnpm --dir ui typecheck
       - run: pnpm --dir ui lint
       - run: pnpm --dir ui test
