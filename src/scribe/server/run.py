@@ -39,6 +39,22 @@ log = logging.getLogger(__name__)
 TOKEN_ENV = "SCRIBE_CORE_TOKEN"
 
 
+class _Server(uvicorn.Server):
+    """Ends the event streams before waiting for connections to close.
+
+    A stream stays open until the core ends it, so without this a graceful shutdown (stdin
+    closed, a signal) would wait on every open window.
+    """
+
+    def __init__(self, config: uvicorn.Config, services: Services) -> None:
+        super().__init__(config)
+        self._services = services
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._services.events.close()
+        await super().shutdown(sockets)
+
+
 def _watch_stdin(server: uvicorn.Server) -> None:
     try:
         while sys.stdin.read(1024):
@@ -65,6 +81,7 @@ def serve() -> int:
         log.critical("The core stopped unexpectedly", exc_info=True)
         raise
     finally:
+        services.events.close()  # ends any stream still open, before the server's state is gone
         services.jobs.stop()  # before the database it uses is closed
         services.db.close()
         logs.close()
@@ -84,7 +101,7 @@ def _run(services: Services) -> int:
     app = create_app(token, services, allowed_origins_for(services.install_type))
     # log_config=None: uvicorn's errors go to the handlers set up above.
     config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
+    server = _Server(config, services)
 
     ready: dict[str, object] = {"port": port}
     if env_token is None:

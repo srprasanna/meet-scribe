@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from scribe.core.datadir import InstallType
 from scribe.core.updates import AvailableUpdate
+from scribe.events.models import SettingsChanged, UpdateChanged
 from scribe.server.errors import ERROR_RESPONSES, require_services
 from scribe.server.services import Services
 
@@ -74,6 +75,7 @@ def save_check_result(result: CheckResult, services: Running) -> None:
         services.updates.record_result(
             result.ok, AvailableUpdate(found.version, found.notes) if found else None
         )
+    services.events.publish(UpdateChanged())
 
 
 @router.get("/updates/settings", operation_id="updateSettings")
@@ -86,3 +88,4 @@ def save_update_settings(change: UpdateSettingsChange, services: Running) -> Non
     # Held apart from delete all and restore, or the choice could land in the new data.
     with services.onboarding.changing():
         services.updates.set_auto_check(change.auto_check)
+    services.events.publish(SettingsChanged(area="updates"))

@@ -25,8 +25,11 @@ from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import UpdateService, utc_now
+from scribe.events.bus import EventBus
+from scribe.events.models import JobChanged
 from scribe.jobs.base import JobKind
 from scribe.jobs.kinds import builtin_job_kinds
+from scribe.jobs.records import JobRecord
 from scribe.jobs.registry import JobRegistry
 from scribe.jobs.runner import JobRunner, JobsBusy
 from scribe.logs.redact import REDACTOR, Redactor
@@ -84,6 +87,8 @@ class Services:
     clock: Callable[[], datetime] = utc_now
     job_kinds: Callable[[JobStore, Callable[[], datetime]], Iterable[JobKind]] = builtin_job_kinds
     """Builds the kinds of job the runner knows; tests give their own."""
+    events: EventBus = field(default_factory=EventBus)
+    """Tells open windows what changed. Closed on shutdown so their streams end."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
     job_store: JobStore = field(init=False)
@@ -96,8 +101,15 @@ class Services:
         )
         self.job_store = JobStore(self.db)
         self.jobs = JobRunner(
-            self.job_store, JobRegistry(self.job_kinds(self.job_store, self.clock)), self.clock
+            self.job_store,
+            JobRegistry(self.job_kinds(self.job_store, self.clock)),
+            self.clock,
+            on_change=self._job_changed,
         )
+
+    def _job_changed(self, job: JobRecord) -> None:
+        # Ids and enums only: the error text stays out of events.
+        self.events.publish(JobChanged(job_id=job.id, kind=job.kind, status=job.status))
 
 
 def _print_line(line: str) -> None:
