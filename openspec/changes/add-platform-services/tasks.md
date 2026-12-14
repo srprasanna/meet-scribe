@@ -4,9 +4,9 @@ Requirement names refer to the specs in this change. Python tests use fakes; not
 
 ## 1. Job storage and migration
 
-- [ ] 1.1 Add `jobs` and `job_schedules` ORM models in `src/scribe/storage/models/jobs.py` and storage functions returning pydantic types; verify with storage tests for claim, status change and prune. (Jobs are stored and survive restarts)
-- [ ] 1.2 Draft Alembic revision `0002_jobs` with `--autogenerate`, review by hand, batch mode, set `PRAGMA user_version = 2`; verify `alembic check` passes and `user_version` is 2 after upgrade. (Jobs are stored and survive restarts)
-- [ ] 1.3 Add upgrade tests: a generation-1 database with settings and files upgrades to 2 with data intact, and a generation-1 backup restores and upgrades; verify they pass. (Upgrade from an earlier version)
+- [x] 1.1 Add `jobs` and `job_schedules` ORM models in `src/scribe/storage/models/jobs.py` and storage functions returning pydantic types; verify with storage tests for claim, status change and prune. (Jobs are stored and survive restarts)
+- [x] 1.2 Draft Alembic revision `0002_jobs` with `--autogenerate`, review by hand, batch mode, set `PRAGMA user_version = 2`; verify `alembic check` passes and `user_version` is 2 after upgrade. (Jobs are stored and survive restarts)
+- [x] 1.3 Add upgrade tests: a generation-1 database with settings and files upgrades to 2 with data intact, and a generation-1 backup restores and upgrades; verify they pass. (Upgrade from an earlier version)
 
 ## 2. Job runner and kinds
 
