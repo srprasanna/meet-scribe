@@ -1,7 +1,7 @@
 ## 1. Capture the released format (before any code change)
 
-- [ ] 1.1 For each of the tags v0.1.0 and v0.1.1 (git worktree, their own code): create a database with settings rows and `files` rows, and a backup zip made with that version's backup function, into `tests/storage/fixtures/<tag>/` (`scribe.db`, `backup.zip`), plus `tests/storage/fixtures/v1_migrations.py` holding today's `MIGRATIONS` statements and `tests/storage/fixtures/README.md` saying how they were made. Verify: files exist, `PRAGMA user_version` is 1, no `alembic_version` table, and the current code (`Database.open`, `restore`) opens and restores them.
-- [ ] 1.2 Commit the fixtures on their own, before 2.x.
+- [x] 1.1 For each of the tags v0.1.0 and v0.1.1 (git worktree, their own code): create a database with settings rows and `files` rows, and a backup zip made with that version's backup function, into `tests/storage/fixtures/<tag>/` (`scribe.db`, `backup.zip`), plus `tests/storage/fixtures/v1_migrations.py` holding today's `MIGRATIONS` statements and `tests/storage/fixtures/README.md` saying how they were made. Verify: files exist, `PRAGMA user_version` is 1, no `alembic_version` table, and the current code (`Database.open`, `restore`) opens and restores them.
+- [x] 1.2 Commit the fixtures on their own, before 2.x.
 
 ## 2. Dependencies, models, revisions
 
