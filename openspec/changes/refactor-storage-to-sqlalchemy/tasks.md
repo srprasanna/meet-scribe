@@ -39,7 +39,7 @@
 ## 6. Bundle and CI
 
 - [ ] 6.1 `scripts/build_sidecar.py`: `--add-data` for the migrations folder and hidden imports (D11). Verify: `pnpm build:sidecar` on this machine, then run the frozen core with a temporary `SCRIBE_DATA_DIR`; `db/scribe.db` is at the latest generation with an `alembic_version` row.
-- [ ] 6.2 `ci.yml` Python job: add `uv run alembic check` after `pyright`. Verify: step passes locally; fails if a model is edited without a revision.
+- [x] 6.2 `ci.yml` Python job: add `uv run alembic check` after `pyright`. Verify: step passes locally; fails if a model is edited without a revision.
 - [ ] 6.3 `ci.yml` bundle job smoke step: start the frozen core with a temp `SCRIBE_DATA_DIR`, wait for READY (confirm in `server/run.py` and `services.py` that the database is opened before READY; if not, wait for the file), then check with the runner's Python that `PRAGMA user_version` equals the number of files in `versions/`. Verify: step passes on both OS legs.
 
 ## 7. Finish
