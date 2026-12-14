@@ -5,11 +5,11 @@
 
 ## 2. Dependencies, models, revisions
 
-- [ ] 2.1 Add `sqlalchemy>=2.1` and `alembic` to `pyproject.toml`, update `uv.lock`. Verify: `uv sync` and `uv run python -c "import sqlalchemy, alembic"`.
-- [ ] 2.2 Write models `Setting` and `FileRow` in `src/scribe/storage/models/` (`DeclarativeBase`, `Mapped`, `mapped_column`), one module per area. Verify: unit test compares model columns, nullability and uniqueness with the fixture schema.
-- [ ] 2.3 Create `src/scribe/storage/migrations/` (`env.py`, `script.py.mako`, `versions/0001_baseline.py`) and the in-memory `Config` builder (D4). Baseline runs the two statements from the fixture verbatim and `PRAGMA user_version = 1`. Verify: test that a fresh database's `sqlite_master` equals the fixture database's, row for row, and that the statements equal `v1_migrations.py`.
-- [ ] 2.4 Add the dev-only repo-root `alembic.ini` (not bundled, not read by the core). Verify: `uv run alembic check` reports no changes.
-- [ ] 2.5 `latest_generation()` and a test that revisions form one chain and each sets `user_version` to previous+1 (D5).
+- [x] 2.1 Add `sqlalchemy>=2.1` and `alembic` to `pyproject.toml`, update `uv.lock`. Verify: `uv sync` and `uv run python -c "import sqlalchemy, alembic"`.
+- [x] 2.2 Write models `Setting` and `FileRow` in `src/scribe/storage/models/` (`DeclarativeBase`, `Mapped`, `mapped_column`), one module per area. Verify: unit test compares model columns, nullability and uniqueness with the fixture schema.
+- [x] 2.3 Create `src/scribe/storage/migrations/` (`env.py`, `script.py.mako`, `versions/0001_baseline.py`) and the in-memory `Config` builder (D4). Baseline runs the two statements from the fixture verbatim and `PRAGMA user_version = 1`. Verify: test that a fresh database's `sqlite_master` equals the fixture database's, row for row, and that the statements equal `v1_migrations.py`.
+- [x] 2.4 Add the dev-only repo-root `alembic.ini` (not bundled, not read by the core). Verify: `uv run alembic check` reports no changes.
+- [x] 2.5 `latest_generation()` and a test that revisions form one chain and each sets `user_version` to previous+1 (D5).
 
 ## 3. Database on SQLAlchemy
 
