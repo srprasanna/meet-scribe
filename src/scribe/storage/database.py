@@ -192,7 +192,10 @@ class Database:
     def _attach(self, conn: sqlite3.Connection) -> None:
         """Makes `conn` the one connection, with an engine on top of it. Hold the lock."""
         # Only `conn`, ever: `StaticPool` calls the creator once, and nothing else may connect.
-        engine = create_engine("sqlite://", creator=lambda: conn, poolclass=StaticPool)
+        # hide_parameters: values can be the user's data, and errors are reported and logged.
+        engine = create_engine(
+            "sqlite://", creator=lambda: conn, poolclass=StaticPool, hide_parameters=True
+        )
         event.listen(engine, "begin", _begin)
         self._conn, self._engine = conn, engine
 
@@ -215,7 +218,7 @@ class Database:
                     raise
                 raise driver_error from error
             self.close()
-            self.state, self.problem = _damaged(self.path, error)
+            self.state, self.problem = _damaged(self.path, driver_error)
             raise DataUnavailable(self.problem) from error
 
     def _create(self, path: Path) -> None:
@@ -227,15 +230,17 @@ class Database:
         os.replace(new, path)
 
     def _report(self, path: Path, error: Exception, upgrading: bool) -> None:
+        # The driver's own words, as before SQLAlchemy: its wrapper adds the SQL and a web link.
+        reason = _driver_error(error)
         if _is_damage(error):
-            self.state, self.problem = _damaged(path, error)
+            self.state, self.problem = _damaged(path, reason)
         elif upgrading:
             self.state = DataState.UPGRADE_FAILED
             self.problem = (
-                f"Could not upgrade the database {path}, which was left as it was: {error}"
+                f"Could not upgrade the database {path}, which was left as it was: {reason}"
             )
         else:
-            self.mark_unwritable(f"Cannot use the database {path}: {error}")
+            self.mark_unwritable(f"Cannot use the database {path}: {reason}")
 
 
 def _begin(connection: Connection) -> None:

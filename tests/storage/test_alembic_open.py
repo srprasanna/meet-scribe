@@ -141,7 +141,7 @@ def test_unknown_alembic_revision_is_reported_not_altered(tmp_path: Path) -> Non
         conn.commit()
     before = path.read_bytes()
     db = opened(db_dir)
-    assert db.state is not DataState.OK and db.problem
+    assert db.state is DataState.UNWRITABLE and db.problem
     with pytest.raises(DataUnavailable):
         db.get("theme")
     assert path.read_bytes() == before
@@ -185,6 +185,18 @@ os._exit(1)
     assert query(path, "SELECT version_num FROM alembic_version") == [(generation_revision(1),)]
 
 
+@pytest.mark.parametrize("folder", ["a%b", "a%(here)s"])
+def test_revisions_in_a_folder_with_a_percent_sign(tmp_path: Path, folder: str) -> None:
+    """The frozen core's revisions are in the temp folder, whose path can hold `%`."""
+    location = make_script_location(tmp_path / folder)
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    db = opened(db_dir, location)
+    assert db.state is DataState.OK and db.problem is None
+    db.close()
+    assert user_version(db_dir / "scribe.db") == 1
+
+
 def test_data_folder_with_spaces_and_non_ascii(tmp_path: Path) -> None:
     db_dir = tmp_path / "données média"
     db_dir.mkdir()
@@ -205,3 +217,41 @@ def test_database_recreated_after_deletion_is_at_the_latest_generation(tmp_path:
     assert db.state is DataState.OK
     db.close()
     assert user_version(db_dir / "scribe.db") == 2
+
+
+SQLALCHEMY_DETAIL = ("[SQL:", "[parameters", "sqlalche.me")
+
+
+def test_upgrade_failure_is_reported_in_the_driver_s_words(tmp_path: Path) -> None:
+    db_dir = tmp_path / "db"
+    path = copy_fixture("v0.1.1", db_dir)
+    bad = opened(db_dir, generation_2(tmp_path, "CREATE TABLE extra(x)", "NOT SQL"))
+    assert bad.state is DataState.UPGRADE_FAILED and bad.problem is not None
+    # As worded before SQLAlchemy was underneath: the sqlite3 error alone.
+    assert bad.problem == (
+        f'Could not upgrade the database {path}, which was left as it was: near "NOT": syntax error'
+    )
+    for detail in SQLALCHEMY_DETAIL:
+        assert detail not in bad.problem
+
+
+@pytest.mark.parametrize("operation", ["get", "set"])
+def test_damage_found_while_running_is_reported_in_the_driver_s_words(
+    tmp_path: Path, operation: str
+) -> None:
+    db = opened(tmp_path)
+    db.set("secret-key", "secret-value" * 1000)
+    db.close_connection_cache()
+    content = (tmp_path / "scribe.db").read_bytes()
+    (tmp_path / "scribe.db").write_bytes(content[:100] + b"\xff" * (len(content) - 100))
+    with pytest.raises(DataUnavailable) as raised:
+        if operation == "get":
+            db.get("secret-key")
+        else:
+            db.set("secret-key", "other-secret")
+    assert db.state is DataState.DAMAGED and db.problem
+    assert db.problem.startswith(f"The database {tmp_path / 'scribe.db'} is damaged: ")
+    assert "\n" not in db.problem
+    for detail in (*SQLALCHEMY_DETAIL, "secret"):
+        assert detail not in db.problem
+        assert detail not in str(raised.value)

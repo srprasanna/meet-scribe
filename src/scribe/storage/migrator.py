@@ -63,7 +63,9 @@ def make_config(conn: sqlite3.Connection, script_location: Path = SCRIPT_LOCATIO
     which owns the transaction.
     """
     config = Config()
-    config.set_main_option("script_location", str(script_location))
+    # Options go through ConfigParser interpolation: a `%` in the path (the frozen core's revisions
+    # are under the user's temporary folder) must be escaped.
+    config.set_main_option("script_location", str(script_location).replace("%", "%%"))
     config.attributes["connection"] = conn
     return config
 
@@ -80,6 +82,7 @@ def connect(conn: sqlite3.Connection) -> Iterator[Connection]:
         creator=lambda: conn,
         poolclass=StaticPool,
         pool_reset_on_return=None,
+        hide_parameters=True,  # values can be the user's data; errors are reported and logged
     )
     with engine.connect() as connection:
         yield connection
