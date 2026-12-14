@@ -9,6 +9,7 @@ import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
 import OnboardingFlow from './onboarding/OnboardingFlow'
 import ResumeSetup from './onboarding/ResumeSetup'
+import NoticeBanner from './notifications/NoticeBanner'
 import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
@@ -106,6 +107,7 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
           </Stack>
         </Banner>
       )}
+      <NoticeBanner />
       {available && available.version !== postponed && page !== '/settings/updates' && (
         <Banner role="status" status="info" mb="4">
           <Stack gap="2" align="flex-start">

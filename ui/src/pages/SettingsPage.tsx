@@ -1,5 +1,6 @@
 import { Box, Button, Heading, HStack } from '@chakra-ui/react'
 import type { components } from '../api/schema'
+import NotificationSettings from '../notifications/NotificationSettings'
 import ResumeSetup from '../onboarding/ResumeSetup'
 import StartAtLogin from '../StartAtLogin'
 import DataPage from './DataPage'
@@ -48,6 +49,7 @@ export default function SettingsPage({
       ) : (
         <>
           <StartAtLogin />
+          <NotificationSettings />
           <Box my="3">
             <ResumeSetup label="Resume setup" onResume={onResumeSetup} />
           </Box>
