@@ -28,7 +28,7 @@ Requirement names refer to the specs in this change. Python tests use fakes; not
 
 ## 4. Notifications
 
-- [ ] 4.1 Add `NotificationSender` Protocol and types to `src/scribe/core/ports.py`, the base class in `src/scribe/system/notifications/base.py`, and `tests/fakes/notifier.py`; verify base-class tests for dedupe, once-only actions and failure mapping. (Action buttons run their action)
+- [x] 4.1 Add `NotificationSender` Protocol and types to `src/scribe/core/ports.py`, the base class in `src/scribe/system/notifications/base.py`, and `tests/fakes/notifier.py`; verify base-class tests for dedupe, once-only actions and failure mapping. (Action buttons run their action)
 - [ ] 4.2 Implement the Windows adapter with `windows-toasts` using identity `com.srprasanna.meetscribe` for `nsis`/`msi` and `available=False` otherwise; verify with a stubbed WinRT layer covering installed, development and refused cases. (Windows needs the installed app)
 - [ ] 4.3 Implement the Linux adapter with `jeepney`: `Notify`, `GetCapabilities`, `ActionInvoked`, `NotificationClosed`; verify against recorded D-Bus message fixtures for actions supported, not supported and no server. (Native notifications with actions; In-app fallback)
 - [ ] 4.4 Add `tests/system/notifications/test_contract.py` over the fake and both adapters; verify it passes without OS access. (Native notifications with actions)
