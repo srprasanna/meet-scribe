@@ -11,12 +11,12 @@ Requirement names refer to the specs in this change. Python tests use fakes; not
 ## 2. Job runner and kinds
 
 - [x] 2.1 Implement `JobKind` base, `JobSettings`, `JobContext`, error mapping and the `BUILTIN_JOB_KINDS` registry in `src/scribe/jobs/`; verify with unit tests for backoff, max attempts, immediate stop on `CredentialsRejected`/`JobCannotSucceed` and safe error text. (Failed jobs are retried; New job kinds only add their work; Job status is readable)
-- [ ] 2.2 Implement `JobRunner` (scheduler thread, pool, per-kind concurrency, claim transaction, startup recovery of `running` rows, one run after missed recurring slots); verify with fake-clock tests. (One-off and recurring jobs; Concurrency is limited per kind; Jobs stay off the request path)
-- [ ] 2.3 Implement cancellation of pending and running jobs and cancelling a schedule; verify with tests including a finished job. (Jobs can be cancelled)
+- [x] 2.2 Implement `JobRunner` (scheduler thread, pool, per-kind concurrency, claim transaction, startup recovery of `running` rows, one run after missed recurring slots); verify with fake-clock tests. (One-off and recurring jobs; Concurrency is limited per kind; Jobs stay off the request path)
+- [x] 2.3 Implement cancellation of pending and running jobs and cancelling a schedule; verify with tests including a finished job. (Jobs can be cancelled)
 - [ ] 2.4 Implement `JobRunner.paused()`, wire it into the delete and restore flows in the documented lock order, update the lock-order docstring in `ProviderService.paused`; verify with tests for running, stuck and post-restore cases. (Jobs do not run while data is deleted or restored)
 - [x] 2.5 Add `tests/jobs/test_contract.py` parametrised over every registered kind plus a fake, including a run-twice idempotence check; verify it passes. (New job kinds only add their work)
 - [ ] 2.6 Add `/jobs` routes (list, get, cancel) with pydantic models, run `pnpm gen:api` and commit `schema.d.ts`; verify route tests and that CI's stale check passes. (Job status is readable)
-- [ ] 2.7 Add the `JobCannotSucceed` and unknown-kind handling; verify a stored job of an unknown kind is failed without blocking others. (New job kinds only add their work)
+- [x] 2.7 Add the `JobCannotSucceed` and unknown-kind handling; verify a stored job of an unknown kind is failed without blocking others. (New job kinds only add their work)
 
 ## 3. Core events
 
