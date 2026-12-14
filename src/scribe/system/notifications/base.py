@@ -2,6 +2,7 @@
 
 import abc
 import logging
+import threading
 from collections import OrderedDict
 from collections.abc import Callable
 
@@ -26,6 +27,7 @@ class PlatformNotifier(abc.ABC):
     def __init__(self) -> None:
         self._handler: Callable[[str, str | None], None] | None = None
         self._seen: OrderedDict[tuple[str, str | None], None] = OrderedDict()
+        self._seen_lock = threading.Lock()
 
     @abc.abstractmethod
     def _probe(self) -> SenderCapabilities:
@@ -77,11 +79,12 @@ class PlatformNotifier(abc.ABC):
         if handler is None:
             return
         key = (notification_id, action_id)
-        if key in self._seen:
-            return
-        self._seen[key] = None
-        while len(self._seen) > _SEEN_LIMIT:
-            self._seen.popitem(last=False)
+        with self._seen_lock:
+            if key in self._seen:
+                return
+            self._seen[key] = None
+            while len(self._seen) > _SEEN_LIMIT:
+                self._seen.popitem(last=False)
         try:
             handler(notification_id, action_id)
         except Exception:

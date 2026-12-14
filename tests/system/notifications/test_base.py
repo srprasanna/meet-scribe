@@ -1,4 +1,6 @@
 import logging
+import threading
+from collections.abc import Callable
 
 import pytest
 
@@ -109,3 +111,42 @@ def test_notification_over_three_actions_rejected() -> None:
     with pytest.raises(ValueError):
         Notification("n", "t", "b", acts)
     Notification("n", "t", "b", acts[:3])
+
+
+def _run_threads(count: int, work: Callable[[int], None]) -> None:
+    barrier = threading.Barrier(count)
+    errors: list[BaseException] = []
+
+    def target(n: int) -> None:
+        try:
+            barrier.wait()
+            work(n)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=target, args=(n,)) for n in range(count)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert errors == []
+
+
+def test_concurrent_activation_runs_handler_once() -> None:
+    t = Tiny()
+    calls: list[str] = []
+    t.set_activation_handler(lambda i, a: calls.append(i))
+    _run_threads(16, lambda n: t.activate("n1", "a"))
+    assert calls == ["n1"]
+
+
+def test_concurrent_distinct_activations_do_not_raise() -> None:
+    t = Tiny()
+    t.set_activation_handler(lambda i, a: None)
+
+    def work(n: int) -> None:
+        for i in range(500):
+            t.activate(f"{n}-{i}")
+
+    _run_threads(8, work)
+    assert len(t._seen) == 256
