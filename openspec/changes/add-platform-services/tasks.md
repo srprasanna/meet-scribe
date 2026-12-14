@@ -39,9 +39,9 @@ Requirement names refer to the specs in this change. Python tests use fakes; not
 
 ## 5. Shell SHOW line
 
-- [ ] 5.1 Core: add the shared locked writer in `src/scribe/core/shell_link.py`, emit `SHOW {json}` from the notification service on body click and from the Install handler; verify tests of the exact lines, including page validation. (Clicking the notification opens the app)
-- [ ] 5.2 Rust: parse `SHOW` in `core_process.rs`, show/unminimise/focus the window and emit the navigate event; reject non-path pages; verify `cargo test`, `cargo fmt`, `cargo clippy -D warnings` with no `unwrap()`. (The core can ask the shell to show the window)
-- [ ] 5.3 Update the "Core protocol" paragraph in CLAUDE.md with `SHOW`; verify the text names the line, its `page` rule and that both sides' tests exist. (The core can ask the shell to show the window)
+- [x] 5.1 Core: add the shared locked writer in `src/scribe/core/shell_link.py`, emit `SHOW {json}` from the notification service on body click and from the Install handler; verify tests of the exact lines, including page validation. (Clicking the notification opens the app)
+- [x] 5.2 Rust: parse `SHOW` in `core_process.rs`, show/unminimise/focus the window and emit the navigate event; reject non-path pages; verify `cargo test`, `cargo fmt`, `cargo clippy -D warnings` with no `unwrap()`. (The core can ask the shell to show the window)
+- [x] 5.3 Update the "Core protocol" paragraph in CLAUDE.md with `SHOW`; verify the text names the line, its `page` rule and that both sides' tests exist. (The core can ask the shell to show the window)
 
 ## 6. Update check as a job, and the Updates page
 
