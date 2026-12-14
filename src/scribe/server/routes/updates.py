@@ -88,4 +88,6 @@ def save_update_settings(change: UpdateSettingsChange, services: Running) -> Non
     # Held apart from delete all and restore, or the choice could land in the new data.
     with services.onboarding.changing():
         services.updates.set_auto_check(change.auto_check)
+    # Reads the choice back, so it follows what was stored, after the data lock is let go.
+    services.updates_schedule_sync()
     services.events.publish(SettingsChanged(area="updates"))

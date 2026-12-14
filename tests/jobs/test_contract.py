@@ -4,6 +4,7 @@ import threading
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
+import httpx2
 import pytest
 
 from scribe.jobs.base import JobContext, JobKind
@@ -23,8 +24,25 @@ class FakeStore:
         return 0
 
 
+class FakeUpdates:
+    def record_result(self, ok: bool, available: object) -> None:
+        pass
+
+
 def _builtin() -> list[JobKind]:
-    return list(builtin_job_kinds(FakeStore(), lambda: NOW))  # type: ignore[arg-type]
+    return list(
+        builtin_job_kinds(
+            FakeStore(),  # type: ignore[arg-type]
+            lambda: NOW,
+            updates=FakeUpdates(),
+            feed_url="https://feeds.example.invalid/latest.json",
+            http=lambda: httpx2.Client(
+                transport=httpx2.MockTransport(
+                    lambda request: httpx2.Response(200, json={"version": "0.1.0", "platforms": {}})
+                )
+            ),
+        )
+    )
 
 
 FACTORIES: Sequence[Callable[[], JobKind]] = [lambda k=k: k for k in _builtin()] + [FakeKind]

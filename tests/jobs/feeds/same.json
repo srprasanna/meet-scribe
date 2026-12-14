@@ -1,0 +1,8 @@
+{
+  "version": "0.1.0",
+  "notes": "Nothing new.",
+  "platforms": {
+    "windows-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0.exe"},
+    "linux-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0.AppImage"}
+  }
+}

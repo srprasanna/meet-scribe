@@ -11,10 +11,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import get_args
 
+import httpx2
+
+import scribe
 from scribe.core.datadir import DataPaths, InstallType
 from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
     CredentialBackend,
+    DataUnavailable,
     FolderOpener,
     NeverRecording,
     NotificationSender,
@@ -28,12 +32,13 @@ from scribe.core.shell_link import LineWriter, ShellLink
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import UpdateService, utc_now
 from scribe.events.bus import EventBus
-from scribe.events.models import JobChanged
+from scribe.events.models import JobChanged, UpdateChanged
 from scribe.jobs.base import JobKind
 from scribe.jobs.kinds import builtin_job_kinds
+from scribe.jobs.kinds.update_check import default_client
 from scribe.jobs.records import JobRecord
 from scribe.jobs.registry import JobRegistry
-from scribe.jobs.runner import JobRunner, JobsBusy
+from scribe.jobs.runner import JobRunner, JobsBusy, UnknownJobKind
 from scribe.logs.redact import REDACTOR, Redactor
 from scribe.logs.setup import LoggingHandle
 from scribe.notifications.categories import BUILTIN_CATEGORIES
@@ -63,7 +68,9 @@ log = logging.getLogger(__name__)
 
 DATA_DIR_ENV = "SCRIBE_DATA_DIR"
 INSTALL_TYPE_ENV = "SCRIBE_INSTALL_TYPE"
+UPDATE_FEED_ENV = "SCRIBE_UPDATE_FEED"
 
+_DAY_MINUTES = 24 * 60
 _DELETE_RECORDING = (
     "Data cannot be deleted while a recording is in progress. Stop the recording, then try again."
 )
@@ -95,8 +102,12 @@ class Services:
     opener: FolderOpener = field(default_factory=SystemFolderOpener)
     redactor: Redactor = REDACTOR
     clock: Callable[[], datetime] = utc_now
-    job_kinds: Callable[[JobStore, Callable[[], datetime]], Iterable[JobKind]] = builtin_job_kinds
-    """Builds the kinds of job the runner knows; tests give their own."""
+    job_kinds: Callable[[JobStore, Callable[[], datetime]], Iterable[JobKind]] | None = None
+    """Builds the kinds of job the runner knows; None means the built-in ones. Tests give theirs."""
+    update_feed: str | None = None
+    """Where the release feed is, from the shell. None: update checks are not set up."""
+    http: Callable[[], httpx2.Client] = default_client
+    """Makes the client for update checks; tests give one over a mock transport."""
     events: EventBus = field(default_factory=EventBus)
     """Tells open windows what changed. Closed on shutdown so their streams end."""
     sender: NotificationSender | None = None
@@ -118,7 +129,7 @@ class Services:
         self.job_store = JobStore(self.db)
         self.jobs = JobRunner(
             self.job_store,
-            JobRegistry(self.job_kinds(self.job_store, self.clock)),
+            JobRegistry(self._make_job_kinds()),
             self.clock,
             on_change=self._job_changed,
         )
@@ -133,6 +144,42 @@ class Services:
             lambda page: self.show_window(page),
             redact=lambda text: self.redactor.redact(text, logging.INFO),
         )
+
+    def _make_job_kinds(self) -> Iterable[JobKind]:
+        if self.job_kinds is not None:
+            return self.job_kinds(self.job_store, self.clock)
+        return builtin_job_kinds(
+            self.job_store,
+            self.clock,
+            updates=self.updates,
+            feed_url=self.update_feed,
+            app_version=scribe.__version__,
+            http=lambda: self.http(),  # looked up late, so tests can replace it
+            update_changed=lambda: self.events.publish(UpdateChanged()),
+        )
+
+    def schedule_jobs(self) -> None:
+        """Declares the recurring jobs. The first runs are due at once, as at startup."""
+        try:
+            self.jobs.schedule_every("jobs.prune", "default", _DAY_MINUTES)
+        except UnknownJobKind:
+            log.debug("No job cleanup is scheduled: the kind is not known")
+        self.updates_schedule_sync()
+
+    def updates_schedule_sync(self) -> None:
+        """Makes the update check run every 24 hours if automatic checks are on, else not at all."""
+        try:
+            on = self.updates.auto_check()
+        except DataUnavailable:
+            on = True  # a check then fails soft; turning it off later still works
+        try:
+            self.jobs.schedule_every("updates.check", "default", _DAY_MINUTES)
+            if on:
+                self.jobs.enable_schedule("updates.check", "default")
+            else:
+                self.jobs.disable_schedule("updates.check", "default")
+        except UnknownJobKind:
+            log.debug("No update check is scheduled: the kind is not known")
 
     def _job_changed(self, job: JobRecord) -> None:
         # Ids and enums only: the error text stays out of events.
@@ -194,6 +241,7 @@ def build_services(
         ProviderService(registry, vault, db),
         Onboarding(db),
         show_window=shell.show,
+        update_feed=env.get(UPDATE_FEED_ENV) or None,
     )
 
 

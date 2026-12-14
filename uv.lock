@@ -362,6 +362,7 @@ source = { editable = "." }
 dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "jeepney", marker = "sys_platform == 'linux'" },
     { name = "keyring" },
     { name = "sqlalchemy" },
@@ -375,7 +376,6 @@ build = [
     { name = "pyinstaller" },
 ]
 dev = [
-    { name = "httpx2" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "ruff" },
@@ -385,6 +385,7 @@ dev = [
 requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "fastapi", specifier = ">=0.165.2" },
+    { name = "httpx2", specifier = ">=2.18.1" },
     { name = "jeepney", marker = "sys_platform == 'linux'", specifier = ">=0.9" },
     { name = "keyring", specifier = ">=25.7.0" },
     { name = "sqlalchemy", specifier = ">=2.1" },
@@ -396,7 +397,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 build = [{ name = "pyinstaller", specifier = ">=6.22.3" }]
 dev = [
-    { name = "httpx2", specifier = ">=2.18.1" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.8" },

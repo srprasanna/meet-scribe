@@ -8,6 +8,7 @@ requires-python = ">=3.15,<3.16"
 dependencies = [
     "alembic>=1.20.1",
     "fastapi>=0.165.2",
+    "httpx2>=2.18.1",
     "jeepney>=0.9 ; sys_platform == 'linux'",
     "keyring>=25.7.0",
     "sqlalchemy>=2.1",
@@ -27,7 +28,6 @@ dev = [
     "pytest>=8",
     "ruff>=0.8",
     "pyright>=1.1.390",
-    "httpx2>=2.18.1",
 ]
 
 [build-system]

@@ -30,6 +30,7 @@ use crate::window;
 const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
 const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
 const INSTALL_TYPE_ENV: &str = "SCRIBE_INSTALL_TYPE";
+const UPDATE_FEED_ENV: &str = "SCRIBE_UPDATE_FEED";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a core may take to shut down once its stdin is closed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -228,10 +229,14 @@ impl Host for AppHost {
             log::warn!("{e}");
             PathBuf::new()
         });
-        let command = core_command(app)?
+        let mut command = core_command(app)?
             .env(TOKEN_ENV, &token)
             .env(DATA_DIR_ENV, data_dir)
             .env(INSTALL_TYPE_ENV, install_type_name(bundle_type()));
+        // Absent when the config has no endpoint: the core then reports checks as not set up.
+        if let Some(feed) = update_feed(app.config().plugins.0.get("updater")) {
+            command = command.env(UPDATE_FEED_ENV, feed);
+        }
         // The core is a child of `uv` or of the PyInstaller bootloader, so only killing the
         // whole tree is sure to end it.
         let (events, tree) = process_tree::spawn(command.into()).map_err(|e| format!("spawn failed: {e}"))?;
@@ -556,6 +561,16 @@ fn install_type_name(bundle: Option<BundleType>) -> &'static str {
     }
 }
 
+/// The first endpoint the updater plugin is configured with: where the core checks for updates.
+fn update_feed(updater: Option<&serde_json::Value>) -> Option<String> {
+    updater?
+        .get("endpoints")?
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -565,6 +580,22 @@ fn new_token() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_feed_env_comes_from_updater_config() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid config");
+        let feed = update_feed(config.pointer("/plugins/updater"));
+        assert_eq!(
+            feed.as_deref(),
+            Some("https://github.com/srprasanna/meet-scribe/releases/latest/download/latest.json")
+        );
+        let two = serde_json::json!({"endpoints": ["https://a.example/x", "https://b.example/y"]});
+        assert_eq!(update_feed(Some(&two)).as_deref(), Some("https://a.example/x"));
+        assert_eq!(update_feed(Some(&serde_json::json!({"endpoints": []}))), None);
+        assert_eq!(update_feed(Some(&serde_json::json!({"endpoints": [1]}))), None);
+        assert_eq!(update_feed(None), None);
+    }
 
     #[test]
     fn install_type_name_covers_every_arm() {
