@@ -82,6 +82,8 @@ def serve() -> int:
         raise
     finally:
         services.events.close()  # ends any stream still open, before the server's state is gone
+        if services.sender:
+            services.sender.close()
         services.jobs.stop()  # before the database it uses is closed
         services.db.close()
         logs.close()

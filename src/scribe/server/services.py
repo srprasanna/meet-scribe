@@ -17,6 +17,7 @@ from scribe.core.ports import (
     CredentialBackend,
     FolderOpener,
     NeverRecording,
+    NotificationSender,
     RecordingState,
     StoreError,
     Vault,
@@ -34,6 +35,8 @@ from scribe.jobs.registry import JobRegistry
 from scribe.jobs.runner import JobRunner, JobsBusy
 from scribe.logs.redact import REDACTOR, Redactor
 from scribe.logs.setup import LoggingHandle
+from scribe.notifications.categories import BUILTIN_CATEGORIES
+from scribe.notifications.service import NotificationService
 from scribe.providers import BUILTIN_VENDORS
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
@@ -52,6 +55,7 @@ from scribe.storage.restore import (
     swap_in,
 )
 from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
+from scribe.system.notifications import default_sender
 from scribe.system.opener import SystemFolderOpener
 
 log = logging.getLogger(__name__)
@@ -64,6 +68,11 @@ _DELETE_RECORDING = (
 )
 _DELETE_NO_FOLDER = "There is no data folder, so nothing was deleted."
 _CREDENTIALS_KEPT = "The stored credentials could not be removed."
+
+
+def _log_show_window(page: str | None) -> None:
+    """Until the shell can be asked, which a later change adds."""
+    log.debug("Show window requested")
 
 
 @dataclass
@@ -89,11 +98,17 @@ class Services:
     """Builds the kinds of job the runner knows; tests give their own."""
     events: EventBus = field(default_factory=EventBus)
     """Tells open windows what changed. Closed on shutdown so their streams end."""
+    sender: NotificationSender | None = None
+    """None until `__post_init__` picks the one for this platform; tests give a fake."""
+    show_window: Callable[[str | None], None] = field(default=_log_show_window)
+    """Asks the shell to show the window, on this page if given."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
     job_store: JobStore = field(init=False)
     jobs: JobRunner = field(init=False)
     """Built like `updates`, and not started: `serve` starts and stops it."""
+    notifications: NotificationService = field(init=False)
+    """Built like `updates`; takes over the activation handler of `sender`."""
 
     def __post_init__(self) -> None:
         self.updates = UpdateService(
@@ -105,6 +120,17 @@ class Services:
             JobRegistry(self.job_kinds(self.job_store, self.clock)),
             self.clock,
             on_change=self._job_changed,
+        )
+
+        if self.sender is None:
+            self.sender = default_sender(self.install_type)
+        self.notifications = NotificationService(
+            self.sender,
+            self.db,
+            BUILTIN_CATEGORIES,
+            lambda event: self.events.publish(event),  # looked up late, so tests can replace it
+            lambda page: self.show_window(page),
+            redact=lambda text: self.redactor.redact(text, logging.INFO),
         )
 
     def _job_changed(self, job: JobRecord) -> None:
