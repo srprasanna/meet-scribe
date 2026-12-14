@@ -1,4 +1,4 @@
-"""The app's one SQLite database (design D1, D10).
+"""The app's one SQLite database (design D1, D7, D8, D10, D12).
 
 A database that cannot be used is a state, not an exception: the core still serves and reports it.
 Secrets are never stored here.
@@ -8,14 +8,21 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import Connection, Engine, create_engine, delete, event
+from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
 from scribe.core.ports import DataUnavailable
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import SCRIPT_LOCATION, latest_generation, migrate
+from scribe.storage.models import Setting
 
 _FILE_MANAGER_FILES = frozenset({"desktop.ini", ".directory", "thumbs.db", ".ds_store"})
 
@@ -29,19 +36,27 @@ class DataState(StrEnum):
 
 
 class Database:
-    """Implements `SettingsStore`. One connection, shared by all threads behind a lock."""
+    """Implements `SettingsStore`. One connection, shared by all threads behind a lock.
 
-    def __init__(self, path: Path | None, migrations: Sequence[Sequence[str]] = MIGRATIONS) -> None:
-        """`path` is None when there is no data folder."""
+    SQLAlchemy sits on top of that connection (D1): the engine's `StaticPool` hands out the very
+    `sqlite3` connection that `transaction()` and `snapshot()` use, so there is still only one.
+    """
+
+    def __init__(self, path: Path | None, script_location: Path = SCRIPT_LOCATION) -> None:
+        """`path` is None when there is no data folder. `script_location` is the folder of
+        Alembic revisions; tests pass one with more generations.
+        """
         self.path = path
-        self._migrations = migrations
+        self._script_location = script_location
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+        self._engine: Engine | None = None
         self.state = DataState.UNWRITABLE
         self.problem: str | None = "The database is not open."
 
     def open(self, after_deletion: bool = False) -> None:
-        """Creates or upgrades the database. Never raises: see `state` and `problem`.
+        """Creates or upgrades the database to the latest revision. Never raises: see `state` and
+        `problem`. The only place that migrates (D12).
 
         With `after_deletion`, the user having deleted all data, a new database is made even if
         some of the old files could not be removed.
@@ -55,8 +70,9 @@ class Database:
             conn = None
             upgrading = False
             try:
+                latest = latest_generation(self._script_location)
                 if present(path):
-                    refusal = _examine(path, len(self._migrations))
+                    refusal = _examine(path, latest)
                 elif left := _leftover(path, after_deletion):
                     refusal = _damaged(path, f"it is missing, but {left.name} is still there")
                 else:
@@ -67,16 +83,17 @@ class Database:
                     return
                 conn = _connect(path)
                 version = _version(conn)
-                if version < len(self._migrations):
+                if version < latest:
                     upgrading = True
                     _copy(conn, path.with_name(f"{path.stem}.pre-v{version}.db"))
-                    _migrate(conn, self._migrations)
+                # Also when current: a database from v0.1.x is stamped with its revision (D8).
+                migrate(conn, self._script_location)
             except Exception as error:
                 if conn:
                     conn.close()  # rolls back an unfinished migration
                 self._report(path, error, upgrading)
                 return
-            self._conn = conn
+            self._attach(conn)
             self.state, self.problem = DataState.OK, None
 
     def close(self) -> None:
@@ -84,6 +101,9 @@ class Database:
         database can read OK; every operation raises `DataUnavailable` until it is opened again.
         """
         with self._lock:
+            if self._engine:
+                self._engine.dispose()  # closes the connection the pool holds
+                self._engine = None
             if self._conn:
                 self._conn.close()
                 self._conn = None
@@ -91,12 +111,11 @@ class Database:
     def close_connection_cache(self) -> None:
         """Reconnects without checking the file again, so the next read comes from disk."""
         with self._lock:
-            conn = self._usable()
-            conn.close()
-            self._conn = None
+            self._usable()
+            self.close()
             if self.path:
                 try:
-                    self._conn = _connect(self.path)
+                    self._attach(_connect(self.path))
                 except sqlite3.Error as error:
                     raise DataUnavailable(
                         f"Cannot use the database {self.path}: {error}"
@@ -130,6 +149,18 @@ class Database:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
 
+    @contextmanager
+    def session(self) -> Iterator[Session]:
+        """A short ORM session: commits when the block ends, or rolls back if it raises, and is
+        closed before this returns. Holds the lock throughout. Cannot be nested in `transaction()`.
+        """
+        with self._lock, self._watching_for_damage() as conn:
+            if conn.in_transaction:
+                raise RuntimeError("A session cannot be opened inside a transaction")
+            assert self._engine is not None  # attached with the connection
+            with Session(self._engine) as session, session.begin():
+                yield session
+
     def snapshot(self, dest: Path) -> None:
         """Writes a consistent copy to `dest`, which appears only once it is complete."""
         with self._lock, self._watching_for_damage() as conn:
@@ -139,22 +170,34 @@ class Database:
             _copy(conn, dest)
 
     def get(self, key: str) -> Any | None:
-        with self.transaction() as conn:
-            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        return None if row is None else json.loads(row[0])
+        with self.session() as session:
+            row = session.get(Setting, key)
+            text = None if row is None else row.value
+        return None if text is None else json.loads(text)
 
     def set(self, key: str, value: Any) -> None:
+        # Before the session, so that a refused value writes nothing.
         text = json.dumps(value, allow_nan=False)
-        with self.transaction() as conn:
-            conn.execute(
-                "INSERT INTO settings(key, value) VALUES (?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, text),
-            )
+        upsert = insert(Setting).values(key=key, value=text)
+        upsert = upsert.on_conflict_do_update(
+            index_elements=[Setting.key], set_={"value": upsert.excluded.value}
+        )
+        with self.session() as session:
+            session.execute(upsert)
 
     def delete(self, key: str) -> None:
-        with self.transaction() as conn:
-            conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+        with self.session() as session:
+            session.execute(delete(Setting).where(Setting.key == key))
+
+    def _attach(self, conn: sqlite3.Connection) -> None:
+        """Makes `conn` the one connection, with an engine on top of it. Hold the lock."""
+        # Only `conn`, ever: `StaticPool` calls the creator once, and nothing else may connect.
+        # hide_parameters: values can be the user's data, and errors are reported and logged.
+        engine = create_engine(
+            "sqlite://", creator=lambda: conn, poolclass=StaticPool, hide_parameters=True
+        )
+        event.listen(engine, "begin", _begin)
+        self._conn, self._engine = conn, engine
 
     def _usable(self) -> sqlite3.Connection:
         if self.state is not DataState.OK or self._conn is None:
@@ -167,11 +210,15 @@ class Database:
         conn = self._usable()
         try:
             yield conn
-        except sqlite3.DatabaseError as error:
-            if not _is_damage(error) or self.path is None:
-                raise
+        except (sqlite3.DatabaseError, DBAPIError) as error:
+            driver_error = _driver_error(error)
+            if not _is_damage(driver_error) or self.path is None:
+                # Callers see the driver's own error, as before SQLAlchemy was underneath.
+                if driver_error is error:
+                    raise
+                raise driver_error from error
             self.close()
-            self.state, self.problem = _damaged(self.path, error)
+            self.state, self.problem = _damaged(self.path, driver_error)
             raise DataUnavailable(self.problem) from error
 
     def _create(self, path: Path) -> None:
@@ -179,24 +226,40 @@ class Database:
         new = path.with_name(path.name + ".new")
         _remove(new)
         with closing(_connect(new, "rwc")) as conn:
-            _migrate(conn, self._migrations)
+            migrate(conn, self._script_location)
         os.replace(new, path)
 
     def _report(self, path: Path, error: Exception, upgrading: bool) -> None:
+        # The driver's own words, as before SQLAlchemy: its wrapper adds the SQL and a web link.
+        reason = _driver_error(error)
         if _is_damage(error):
-            self.state, self.problem = _damaged(path, error)
+            self.state, self.problem = _damaged(path, reason)
         elif upgrading:
             self.state = DataState.UPGRADE_FAILED
             self.problem = (
-                f"Could not upgrade the database {path}, which was left as it was: {error}"
+                f"Could not upgrade the database {path}, which was left as it was: {reason}"
             )
         else:
-            self.mark_unwritable(f"Cannot use the database {path}: {error}")
+            self.mark_unwritable(f"Cannot use the database {path}: {reason}")
 
 
-def _is_damage(error: Exception) -> bool:
+def _begin(connection: Connection) -> None:
+    """The connection leaves transactions to us (`isolation_level=None`), so SQLAlchemy's must be
+    begun explicitly: the documented pysqlite recipe.
+    """
+    connection.exec_driver_sql("BEGIN")
+
+
+def _driver_error(error: BaseException) -> BaseException:
+    """The `sqlite3` error under a SQLAlchemy one, or `error` itself."""
+    if isinstance(error, DBAPIError) and isinstance(error.orig, sqlite3.Error):
+        return error.orig
+    return error
+
+
+def _is_damage(error: BaseException) -> bool:
     """Not every `DatabaseError` is: a refused row, a lock or a full disk leaves the file sound."""
-    code: int = getattr(error, "sqlite_errorcode", 0)
+    code: int = getattr(_driver_error(error), "sqlite_errorcode", 0)
     return code & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
@@ -295,16 +358,6 @@ def _connect(path: Path, mode: str = "rw") -> sqlite3.Connection:
 
 def _version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
-
-
-def _migrate(conn: sqlite3.Connection, migrations: Sequence[Sequence[str]]) -> None:
-    """All pending steps and the new version, or nothing. On failure, close the connection."""
-    conn.execute("BEGIN IMMEDIATE")
-    for step in migrations[_version(conn) :]:
-        for statement in step:
-            conn.execute(statement)
-    conn.execute(f"PRAGMA user_version = {len(migrations)}")
-    conn.execute("COMMIT")
 
 
 def _remove(path: Path) -> None:

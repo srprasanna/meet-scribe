@@ -19,10 +19,11 @@ from scribe.storage import restore
 from scribe.storage.backup import create_backup
 from scribe.storage.database import Database, DataState
 from scribe.storage.files import FileStore
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import latest_generation
 from scribe.storage.restore import RestoreRefused, stage_restore
 from tests.fakes.recording import FakeRecording
 from tests.storage.helpers import digest_tree, opened
+from tests.storage.revisions import make_script_location
 
 if sys.platform == "win32":
     import _winapi
@@ -245,12 +246,12 @@ def test_listed_file_absent(env: Env, name: str) -> None:
 
 
 def test_newer_schema(env: Env) -> None:
-    with_manifest(env, schema_version=len(MIGRATIONS) + 1)
+    with_manifest(env, schema_version=latest_generation() + 1)
     assert "newer version" in env.refused()
 
 
 def test_newer_database_under_an_older_manifest(env: Env) -> None:
-    sql(env, f"PRAGMA user_version = {len(MIGRATIONS) + 1}")
+    sql(env, f"PRAGMA user_version = {latest_generation() + 1}")
     assert "newer version" in env.refused()
 
 
@@ -461,16 +462,18 @@ def test_interruption_removes_the_staging_folder(env: Env, monkeypatch: pytest.M
 SECOND_STEP = ("CREATE TABLE later(x)",)
 
 
-def test_older_backup_is_upgraded(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(restore, "MIGRATIONS", (*MIGRATIONS[:1], SECOND_STEP))
+def test_older_backup_is_upgraded(
+    env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(restore, "SCRIPT_LOCATION", make_script_location(tmp_path, SECOND_STEP))
     staging = env.stage()
     with closing(sqlite3.connect(staging / "db" / "scribe.db")) as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (2,)
         assert conn.execute("SELECT value FROM settings").fetchone() == ('"dark"',)
 
 
-def test_failing_upgrade(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(restore, "MIGRATIONS", (*MIGRATIONS[:1], ("nonsense",)))
+def test_failing_upgrade(env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(restore, "SCRIPT_LOCATION", make_script_location(tmp_path, ("nonsense",)))
     assert "upgraded" in env.refused()
 
 
@@ -486,13 +489,25 @@ def test_names_survive_a_round_trip(env: Env, tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in (staging / "files").iterdir()} == contents
 
 
-@pytest.mark.parametrize("version", range(1, len(MIGRATIONS) + 1))
+# Three generations, the later ones changing what the earlier made, as real revisions will.
+LATER_STEPS = (
+    ("CREATE TABLE later(x)", "ALTER TABLE files ADD COLUMN note TEXT"),
+    ("CREATE INDEX later_x ON later(x)", "ALTER TABLE later ADD COLUMN y INTEGER"),
+)
+
+
+@pytest.mark.parametrize("version", range(1, len(LATER_STEPS) + 2))
 def test_a_database_upgraded_a_version_at_a_time_matches_the_replay(
-    tmp_path: Path, version: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int
 ) -> None:
     """Restore compares the two, so a step for which they differ would make backups unusable."""
+    loc = make_script_location(tmp_path / "revs", *LATER_STEPS)
+    assert latest_generation(loc) == len(LATER_STEPS) + 1 == 3
+    monkeypatch.setattr(restore, "SCRIPT_LOCATION", loc)
     for upto in range(1, version + 1):
-        db = opened(tmp_path, MIGRATIONS[:upto])
+        db = opened(
+            tmp_path, make_script_location(tmp_path / f"upto{upto}", *LATER_STEPS[: upto - 1])
+        )
         assert db.state is DataState.OK
         db.close()
     restore._check_schema(tmp_path / "scribe.db")  # pyright: ignore[reportPrivateUsage]

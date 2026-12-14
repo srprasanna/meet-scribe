@@ -33,7 +33,7 @@ from scribe.core.ports import RecordingState
 from scribe.storage.backup import FORMAT, is_inside
 from scribe.storage.database import Database, DataState, present
 from scribe.storage.files import check_name, discard, sync_folder
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import SCRIPT_LOCATION, latest_generation, migrate
 
 log = logging.getLogger(__name__)
 
@@ -427,7 +427,7 @@ def _listed(archive: ZipFile, entries: dict[str, ZipInfo]) -> list[str]:
         raise RestoreRefused(_NEWER_BACKUP)
     if type(version) is not int or version < 1:
         raise RestoreRefused(_INVALID)
-    if version > len(MIGRATIONS):
+    if version > latest_generation(SCRIPT_LOCATION):
         raise RestoreRefused(_NEWER_BACKUP)
     listed: object = manifest.get("files")
     if not isinstance(listed, list):
@@ -453,27 +453,33 @@ def _extract(archive: ZipFile, info: ZipInfo, target: Path) -> None:
 
 
 def _check_schema(database: Path) -> None:
-    """Refuses a database holding anything but what the app's own steps create.
+    """Refuses a database holding anything but what the app's own revisions create.
 
     SQLite would run another's triggers, views and constraints, so this comes before any use of
     the database: reading the list of them runs none.
+
+    Alembic's `alembic_version` table and its primary-key index are left out of the comparison on
+    both sides (D9): backups made by v0.1.x lack them, and their SQL text is Alembic's to change.
+    The table, if there, is checked by its shape instead. Anything else with those names or on
+    that table, such as a trigger, view or index, is still compared and so refused.
     """
     try:
         with closing(sqlite3.connect(database)) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > len(MIGRATIONS):
+            if version > latest_generation(SCRIPT_LOCATION):
                 raise RestoreRefused(_NEWER_BACKUP)
             if version < 1:
                 raise RestoreRefused(_DAMAGED)
             found = _schema(conn)
+            if not _alembic_table_is_sound(conn, found):
+                raise RestoreRefused(_INVALID)
     except sqlite3.Error as error:
         raise RestoreRefused(_DAMAGED) from error
-    with closing(sqlite3.connect(":memory:")) as conn:
-        for step in MIGRATIONS[:version]:
-            for statement in step:
-                conn.execute(statement)
-        if found != _schema(conn):
-            raise RestoreRefused(_INVALID)
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+        migrate(conn, SCRIPT_LOCATION, target=version)
+        expected = _schema(conn)
+    if _without_alembic(found) != _without_alembic(expected):
+        raise RestoreRefused(_INVALID)
 
 
 def _schema(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
@@ -482,9 +488,33 @@ def _schema(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     ).fetchall()
 
 
+# The rows of Alembic's own table and of its primary-key index, by (type, name).
+_ALEMBIC_ROWS = frozenset(
+    {("table", "alembic_version"), ("index", "sqlite_autoindex_alembic_version_1")}
+)
+
+
+def _without_alembic(schema: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    return [row for row in schema if (row[0], row[1]) not in _ALEMBIC_ROWS]
+
+
+def _alembic_table_is_sound(conn: sqlite3.Connection, schema: list[tuple[Any, ...]]) -> bool:
+    """True if there is no `alembic_version` table, or it has the shape Alembic gives it: the
+    single column `version_num`, NOT NULL and the primary key, holding at most one row.
+    """
+    if ("table", "alembic_version") not in {(row[0], row[1]) for row in schema}:
+        return True
+    # `table_xinfo`, unlike `table_info`, also lists hidden and generated columns.
+    columns = conn.execute("PRAGMA table_xinfo(alembic_version)").fetchall()
+    # (cid, name, type, notnull, dflt_value, pk, hidden)
+    if [(c[1], c[3], c[5]) for c in columns] != [("version_num", 1, 1)]:
+        return False
+    return conn.execute("SELECT count(*) FROM alembic_version").fetchone()[0] <= 1
+
+
 def _open_and_check(database: Path, names: Sequence[str]) -> None:
     """Checks and upgrades the staged database as the app would, then checks what it lists."""
-    db = Database(database, MIGRATIONS)
+    db = Database(database, SCRIPT_LOCATION)
     try:
         db.open()
         if db.state is not DataState.OK:

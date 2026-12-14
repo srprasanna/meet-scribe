@@ -17,7 +17,7 @@ from scribe.secrets.vault import KeyringVault
 from scribe.storage.backup import BackupResult, create_backup
 from scribe.storage.database import Database
 from scribe.storage.files import FileStore
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import latest_generation
 from tests.fakes.credentials import FakeBackend
 from tests.storage.helpers import opened
 
@@ -89,7 +89,7 @@ def test_manifest_database_and_file_contents(env: Env, tmp_path: Path) -> None:
     with ZipFile(env.out / "b.zip") as archive:
         assert json.loads(archive.read("manifest.json")) == {
             "format": 1,
-            "schema_version": len(MIGRATIONS),
+            "schema_version": latest_generation(),
             "app_version": __version__,
             "files": ["b.flac", "a.flac"],
         }
@@ -99,7 +99,7 @@ def test_manifest_database_and_file_contents(env: Env, tmp_path: Path) -> None:
     with closing(sqlite3.connect(copy)) as conn:
         assert conn.execute("SELECT value FROM settings").fetchone() == ('"dark"',)
         assert conn.execute("SELECT count(*) FROM files").fetchone() == (2,)
-        assert conn.execute("PRAGMA user_version").fetchone() == (len(MIGRATIONS),)
+        assert conn.execute("PRAGMA user_version").fetchone() == (latest_generation(),)
 
 
 def test_only_listed_files_are_included(env: Env) -> None:

@@ -11,12 +11,22 @@ import pytest
 
 from scribe.core.ports import DataUnavailable, SettingsStore
 from scribe.storage.database import Database, DataState
-from scribe.storage.migrations import MIGRATIONS
+from scribe.storage.migrator import latest_generation
 from tests.fakes.settings import FakeSettings
 from tests.storage.helpers import opened
+from tests.storage.revisions import make_script_location
 
-V1 = MIGRATIONS[:1]
-V2 = (*V1, ("CREATE TABLE extra(x)", "CREATE TABLE more(x)"))
+V2_STEP = ("CREATE TABLE extra(x)", "CREATE TABLE more(x)")
+
+
+def v1(tmp_path: Path) -> Path:
+    """Revisions up to generation 1, the baseline only."""
+    return make_script_location(tmp_path / "v1")
+
+
+def v2(tmp_path: Path, step: tuple[str, ...] = V2_STEP) -> Path:
+    """Revisions up to generation 2: the baseline and `step`."""
+    return make_script_location(tmp_path / "v2", step)
 
 
 def query(path: Path, sql: str) -> list[tuple[object, ...]]:
@@ -32,7 +42,7 @@ def tables(path: Path) -> set[object]:
     return {row[0] for row in query(path, "SELECT name FROM sqlite_master WHERE type = 'table'")}
 
 
-def die_during_migration(db_dir: Path, statement: str) -> None:
+def die_during_migration(db_dir: Path, script_location: Path, statement: str) -> None:
     """Opens the database in another process, which dies on reaching `statement`."""
     script = f"""
 import os, sqlite3
@@ -47,7 +57,7 @@ def dying_connect(*args, **kwargs):
     return conn
 
 sqlite3.connect = dying_connect
-Database(Path({str(db_dir / "scribe.db")!r}), {V2!r}).open()
+Database(Path({str(db_dir / "scribe.db")!r}), Path({str(script_location)!r})).open()
 """
     assert subprocess.run([sys.executable, "-c", script], timeout=60).returncode == 1
 
@@ -55,21 +65,21 @@ Database(Path({str(db_dir / "scribe.db")!r}), {V2!r}).open()
 def test_a_new_database_has_the_current_schema(tmp_path: Path) -> None:
     db = opened(tmp_path)
     assert db.state is DataState.OK and db.problem is None
-    assert tables(tmp_path / "scribe.db") == {"settings", "files"}
-    assert user_version(tmp_path) == len(MIGRATIONS)
+    assert tables(tmp_path / "scribe.db") == {"settings", "files", "alembic_version"}
+    assert user_version(tmp_path) == latest_generation()
     # Nothing was upgraded, so there is no copy, and the temporary file is gone.
     assert [p.name for p in tmp_path.iterdir()] == ["scribe.db"]
 
 
 def test_upgrade_keeps_data(tmp_path: Path) -> None:
-    db = opened(tmp_path, V1)
+    db = opened(tmp_path, v1(tmp_path / "revs"))
     db.set("k", {"a": 1})
     db.close()
-    db2 = opened(tmp_path, V2)
+    db2 = opened(tmp_path, v2(tmp_path / "revs"))
     assert db2.state is DataState.OK and db2.get("k") == {"a": 1}
     assert user_version(tmp_path) == 2
     copy = tmp_path / "scribe.pre-v1.db"
-    assert tables(copy) == {"settings", "files"}
+    assert tables(copy) == {"settings", "files", "alembic_version"}
     assert query(copy, "PRAGMA user_version") == [(1,)]
     assert query(copy, "SELECT value FROM settings WHERE key = 'k'") == [('{"a": 1}',)]
 
@@ -81,45 +91,48 @@ def test_current_data_is_not_copied(tmp_path: Path) -> None:
 
 
 def test_failing_step_leaves_old_version(tmp_path: Path) -> None:
-    db = opened(tmp_path, V1)
+    db = opened(tmp_path, v1(tmp_path / "revs"))
     db.set("k", 1)
     db.close()
-    bad = opened(tmp_path, (*V1, ("CREATE TABLE extra(x)", "NOT SQL")))
+    bad = opened(tmp_path, v2(tmp_path / "revs", ("CREATE TABLE extra(x)", "NOT SQL")))
     assert bad.state is DataState.UPGRADE_FAILED
     assert bad.problem is not None and "upgrade" in bad.problem
     with pytest.raises(DataUnavailable):
         bad.set("k", 2)
     assert "extra" not in tables(tmp_path / "scribe.db")
-    again = opened(tmp_path, V1)
+    again = opened(tmp_path, v1(tmp_path / "revs2"))
     assert again.get("k") == 1 and user_version(tmp_path) == 1
 
 
 def test_no_upgrade_without_the_copy(tmp_path: Path) -> None:
-    db = opened(tmp_path, V1)
+    db = opened(tmp_path, v1(tmp_path / "revs"))
     db.set("k", 1)
     db.close()
     (tmp_path / "scribe.pre-v1.db").mkdir()  # the copy cannot be put in place
-    bad = opened(tmp_path, V2)
+    bad = opened(tmp_path, v2(tmp_path / "revs"))
     assert bad.state is DataState.UPGRADE_FAILED
     assert user_version(tmp_path) == 1
     assert not list(tmp_path.glob("*.partial*"))
 
 
 def test_interrupted_migration(tmp_path: Path) -> None:
-    db = opened(tmp_path, V1)
+    db = opened(tmp_path, v1(tmp_path / "revs"))
     db.set("k", 1)
     db.close()
-    die_during_migration(tmp_path, V2[1][1])
-    db2 = opened(tmp_path, V2)
+    die_during_migration(tmp_path, v2(tmp_path / "revs"), V2_STEP[1])
+    db2 = opened(tmp_path, v2(tmp_path / "revs2"))
     assert db2.state is DataState.OK and db2.get("k") == 1
     assert {"extra", "more"} <= tables(tmp_path / "scribe.db")
     assert user_version(tmp_path) == 2
 
 
-def test_interrupted_first_run_leaves_no_database(tmp_path: Path) -> None:
-    die_during_migration(tmp_path, V2[1][1])
+def test_interrupted_first_run_leaves_no_database(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    revs = tmp_path_factory.mktemp("revs")  # not in `tmp_path`, which must hold only the database
+    die_during_migration(tmp_path, v2(revs), V2_STEP[1])
     assert not (tmp_path / "scribe.db").exists()
-    db = opened(tmp_path, V2)
+    db = opened(tmp_path, v2(revs / "again"))
     assert db.state is DataState.OK
     assert [p.name for p in tmp_path.iterdir()] == ["scribe.db"]
 
