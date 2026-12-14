@@ -84,3 +84,28 @@ def test_publish_to_closed_loop_never_raises() -> None:
     bus.subscribe(loop)
     loop.close()
     bus.publish(NoticesChanged())
+
+
+def test_close_drains_published_events_then_ends() -> None:
+    async def run() -> tuple[list[CoreEvent | None], bool]:
+        bus = EventBus()
+        sub = bus.subscribe(asyncio.get_running_loop())
+        for i in range(3):
+            bus.publish(_job(i))
+        bus.close()
+        out = [await sub.get(timeout=1) for _ in range(4)]
+        return out, sub.closed
+
+    out, closed = asyncio.run(run())
+    assert out == [_job(0), _job(1), _job(2), None]
+    assert closed
+
+
+def test_subscribe_after_close_is_already_closed() -> None:
+    async def run() -> tuple[CoreEvent | None, bool]:
+        bus = EventBus()
+        bus.close()
+        sub = bus.subscribe(asyncio.get_running_loop())
+        return await asyncio.wait_for(sub.get(timeout=30), 2), sub.closed
+
+    assert asyncio.run(run()) == (None, True)

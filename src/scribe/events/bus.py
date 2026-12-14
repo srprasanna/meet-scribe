@@ -13,36 +13,46 @@ from scribe.events.models import CoreEvent
 
 
 class Subscription:
+    """One listener. A drop (full queue) or `unsubscribe` ends the stream at
+    once; `EventBus.close` lets what was already published drain first."""
+
     def __init__(self, bus: EventBus, loop: asyncio.AbstractEventLoop, queue_size: int) -> None:
         self._bus = bus
         self._loop = loop
         self._queue: asyncio.Queue[CoreEvent] = asyncio.Queue(maxsize=queue_size)
-        self._closed_event = asyncio.Event()
-        self._closed = False
+        self._wake = asyncio.Event()
+        self._dropped = False
+        self._finished = False
 
     @property
     def closed(self) -> bool:
-        return self._closed
+        """True once the stream has ended: dropped, unsubscribed, or closed and drained."""
+        return self._dropped or (self._finished and self._queue.empty())
 
     def unsubscribe(self) -> None:
         self._bus.remove(self)
-        self._mark_closed()
+        self._dropped = True
+        self._wake_from_any_thread()
 
-    def _mark_closed(self) -> None:
-        self._closed = True
+    def _wake_from_any_thread(self) -> None:
         with contextlib.suppress(RuntimeError):  # loop already closed: nobody is waiting
-            self._loop.call_soon_threadsafe(self._closed_event.set)
+            self._loop.call_soon_threadsafe(self._wake.set)
 
     def _post(self, event: CoreEvent) -> None:
         """Runs on the subscriber's loop."""
-        if self._closed:
+        if self._dropped:
             return
         try:
             self._queue.put_nowait(event)
         except asyncio.QueueFull:
             self._bus.remove(self)
-            self._closed = True
-            self._closed_event.set()
+            self._dropped = True
+        self._wake.set()
+
+    def _finish(self) -> None:
+        """Runs on the subscriber's loop, after every `_post` scheduled before it."""
+        self._finished = True
+        self._wake.set()
 
     def _enqueue_from_any_thread(self, event: CoreEvent) -> bool:
         try:
@@ -51,24 +61,28 @@ class Subscription:
             return False
         return True
 
-    async def get(self, timeout: float) -> CoreEvent | None:
-        """Next event, or None on timeout or once the subscription is closed."""
-        if self._closed:
-            return None
-        getter = asyncio.ensure_future(self._queue.get())
-        closer = asyncio.ensure_future(self._closed_event.wait())
+    def _finish_from_any_thread(self) -> None:
         try:
-            await asyncio.wait(
-                {getter, closer}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
-            )
-            if self._closed:
+            self._loop.call_soon_threadsafe(self._finish)
+        except RuntimeError:  # loop closed: nobody is waiting
+            self._finished = True
+
+    async def get(self, timeout: float) -> CoreEvent | None:
+        """Next event, or None on timeout or when the stream has ended."""
+        deadline = self._loop.time() + timeout
+        while True:
+            if self._dropped:
                 return None
-            if getter.done():
-                return getter.result()
-            return None
-        finally:
-            getter.cancel()
-            closer.cancel()
+            if not self._queue.empty():
+                return self._queue.get_nowait()
+            if self._finished:
+                return None
+            remaining = deadline - self._loop.time()
+            if remaining <= 0:
+                return None
+            self._wake.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), remaining)
 
 
 class EventBus:
@@ -76,11 +90,15 @@ class EventBus:
         self._queue_size = queue_size
         self._lock = threading.Lock()
         self._subs: list[Subscription] = []
+        self._closed = False
 
     def subscribe(self, loop: asyncio.AbstractEventLoop) -> Subscription:
         sub = Subscription(self, loop, self._queue_size)
         with self._lock:
-            self._subs.append(sub)
+            if self._closed:
+                sub._finished = True  # pyright: ignore[reportPrivateUsage]
+            else:
+                self._subs.append(sub)
         return sub
 
     def remove(self, sub: Subscription) -> None:
@@ -96,7 +114,9 @@ class EventBus:
                 self.remove(sub)
 
     def close(self) -> None:
+        """End all subscriptions after they have delivered what was published."""
         with self._lock:
+            self._closed = True
             subs, self._subs = self._subs, []
         for sub in subs:
-            sub._mark_closed()  # pyright: ignore[reportPrivateUsage]
+            sub._finish_from_any_thread()  # pyright: ignore[reportPrivateUsage]
