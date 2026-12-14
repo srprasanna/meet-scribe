@@ -1,5 +1,7 @@
 """Desktop notification senders."""
 
+import sys
+
 from scribe.core.datadir import InstallType
 from scribe.core.ports import (
     Notification,
@@ -31,4 +33,8 @@ class UnavailableSender:
 
 
 def default_sender(install_type: InstallType) -> NotificationSender:
+    if sys.platform == "win32":
+        from scribe.system.notifications.windows import WindowsNotifier
+
+        return WindowsNotifier(install_type)
     return UnavailableSender("Desktop notifications are not supported yet")

@@ -4,15 +4,21 @@ import pytest
 
 from scribe.core.ports import Notification, NotificationSender
 from scribe.system.notifications import UnavailableSender, default_sender
+from scribe.system.notifications.windows import WindowsNotifier
 from tests.fakes.notifier import FakeNotifier
 from tests.system.notifications.test_base import Tiny
 
 
+class _FakeToaster:
+    def show(self, notification: Notification, on_activated: Callable[[str | None], None]) -> None:
+        return None
+
+
 def _senders() -> list[Callable[[], NotificationSender]]:
-    return [FakeNotifier, Tiny]
+    return [FakeNotifier, Tiny, lambda: WindowsNotifier("nsis", _FakeToaster)]
 
 
-@pytest.fixture(params=_senders(), ids=["fake", "base"])
+@pytest.fixture(params=_senders(), ids=["fake", "base", "windows"])
 def sender(request: pytest.FixtureRequest) -> NotificationSender:
     return request.param()
 

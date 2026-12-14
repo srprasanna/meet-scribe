@@ -14,6 +14,15 @@ ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / "src" / "scribe" / "storage" / "migrations"
 
 
+# windows-toasts is imported lazily (design D8), so name it and its WinRT
+# namespace packages explicitly. Not verified in a packaged build yet.
+WINDOWS_TOAST_ARGS = (
+    ["--hidden-import", "windows_toasts", "--collect-submodules", "winrt"]
+    if sys.platform == "win32"
+    else []
+)
+
+
 def target_triple() -> str:
     out = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
     return next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("host: "))
@@ -45,6 +54,7 @@ def main() -> None:
             "alembic.ddl.sqlite",
             "--hidden-import",
             "sqlalchemy.dialects.sqlite",
+            *WINDOWS_TOAST_ARGS,
             str(ROOT / "src" / "scribe" / "__main__.py"),
         ],
         check=True,
