@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { renderWithProviders } from '../test-utils'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import { CoreContext } from '../api/client'
@@ -45,7 +46,7 @@ function show(id: string, client: ReturnType<typeof fakeCore>['client']) {
   const done = vi.fn()
   const skip = vi.fn()
   const Step = STEP_COMPONENTS[id]!
-  render(
+  renderWithProviders(
     <CoreContext value={client}>
       <Step done={done} skip={skip} />
     </CoreContext>,

@@ -4,6 +4,8 @@ import { render, type RenderOptions } from '@testing-library/react'
 import type { ReactElement, ReactNode } from 'react'
 import { system } from './theme/system'
 
+export { resetUpdatesStore } from './updates/store'
+
 /**
  * Renders with the app's design system and a fresh query cache (no retries, so failures show
  * at once). Use this instead of `render` for any component using Chakra or TanStack Query.

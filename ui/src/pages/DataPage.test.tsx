@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
 import { createCoreClient } from '../api/core'
@@ -6,6 +6,8 @@ import type { components } from '../api/schema'
 import { autostart, pickOpen, pickSave, reloadApp } from '../api/shell'
 import { DataActionsProvider } from '../DataActions'
 import { fakeShell } from '../test-shell'
+import { renderWithProviders } from '../test-utils'
+import Confirmation from '../Confirmation'
 import DataPage from './DataPage'
 
 type DataInfo = components['schemas']['DataInfo']
@@ -29,7 +31,7 @@ function show(get: () => Promise<unknown>, post: (path: string) => Promise<unkno
   const POST = vi.fn(post)
   vi.mocked(createCoreClient).mockReturnValue({ GET: vi.fn(get), POST } as unknown as CoreClient)
   const client = createCoreClient({ baseUrl: 'http://127.0.0.1:1', token: 't' })
-  render(
+  renderWithProviders(
     <DataActionsProvider>
       <CoreContext value={client}>
         <DataPage manage={manage} />
@@ -330,6 +332,7 @@ test('shows progress and allows nothing else until the answer comes, however lon
   await click(backUp)
   expect(screen.getByRole('status')).toHaveTextContent('Saving a backup')
   expect(screen.getByRole('progressbar')).toBeInTheDocument()
+  expect(screen.getByRole('progressbar', { name: 'Saving a backup…' })).toBeInTheDocument()
   for (const name of [backUp, restore, deleteAll]) expect(button(name)).toBeDisabled()
   vi.useFakeTimers()
   await act(() => vi.advanceTimersByTimeAsync(60 * 60 * 1000))
@@ -353,4 +356,34 @@ test('an action that throws ends as a failure and frees the buttons for another 
   await click('Dismiss')
   await click(backUp)
   expect(post).toHaveBeenCalledTimes(2)
+})
+
+test('confirmation opens with focus on Cancel', async () => {
+  show(ok)
+  await ready()
+  await click(deleteAll)
+  expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+  expect(button('Cancel')).toHaveFocus()
+})
+
+test('Escape closes the confirmation without confirming', async () => {
+  const post = show(ok)
+  await ready()
+  await click(deleteAll)
+  await act(async () => void fireEvent.keyDown(button('Cancel'), { key: 'Escape' }))
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalled()
+  expect(autostart.disable).not.toHaveBeenCalled()
+})
+
+test('Confirm is disabled while disabled', () => {
+  const onConfirm = vi.fn()
+  renderWithProviders(
+    <Confirmation title="Sure?" action="Do it" disabled onConfirm={onConfirm} onCancel={vi.fn()}>
+      <p>Really.</p>
+    </Confirmation>,
+  )
+  expect(button('Do it')).toBeDisabled()
+  fireEvent.click(button('Do it'))
+  expect(onConfirm).not.toHaveBeenCalled()
 })

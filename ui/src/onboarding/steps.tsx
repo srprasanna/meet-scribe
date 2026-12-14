@@ -1,5 +1,8 @@
+import { Button, Heading, Stack, Text } from '@chakra-ui/react'
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react'
 import { useCore } from '../api/client'
+import { Checkbox } from '@/components/ui/checkbox'
+import { useCheckboxSync } from '../components/useCheckboxSync'
 import StartAtLogin from '../StartAtLogin'
 
 /**
@@ -40,25 +43,25 @@ function CredentialStoreStep({ done, skip }: StepProps) {
   useEffect(check, [check])
 
   return (
-    <section aria-label="Credential store">
-      <h3>Credential store</h3>
-      <p>Meet Scribe keeps your keys for transcription and summaries only in your computer’s credential store.</p>
-      {store === undefined && <p role="status">Checking…</p>}
-      {store === 'failed' && <p role="alert">Could not check the credential store.</p>}
-      {store && store !== 'failed' && (store.usable ? <p>Keys can be stored safely.</p> : <p role="alert">{store.problem}</p>)}
+    <Stack as="section" gap="3" aria-label="Credential store">
+      <Heading as="h3" size="md">Credential store</Heading>
+      <Text>Meet Scribe keeps your keys for transcription and summaries only in your computer’s credential store.</Text>
+      {store === undefined && <Text role="status">Checking…</Text>}
+      {store === 'failed' && <Text role="alert">Could not check the credential store.</Text>}
+      {store && store !== 'failed' && (store.usable ? <Text>Keys can be stored safely.</Text> : <Text role="alert">{store.problem}</Text>)}
       {store !== undefined && (store === 'failed' || !store.usable) && (
-        <p>
-          <button type="button" onClick={check}>
+        <Text>
+          <Button onClick={check}>
             Check again
-          </button>
+          </Button>
           {' '}You can continue without it, but you will not be able to save keys until it works.
-        </p>
+        </Text>
       )}
       {/* Done only for a store that was checked and is usable; otherwise the step is not complete. */}
-      <button type="button" onClick={store && store !== 'failed' && store.usable ? done : skip}>
+      <Button onClick={store && store !== 'failed' && store.usable ? done : skip}>
         Continue
-      </button>
-    </section>
+      </Button>
+    </Stack>
   )
 }
 
@@ -66,15 +69,15 @@ function StartAtLoginStep({ done }: StepProps) {
   // Not done while a change is being made, or after one the OS did not accept.
   const [state, setState] = useState<'idle' | 'changing' | 'failed'>('idle')
   return (
-    <section aria-label="Start at login">
-      <h3>Start at login</h3>
-      <p>Meet Scribe can start, hidden in the tray, when you sign in. It does not unless you choose it.</p>
+    <Stack as="section" gap="3" aria-label="Start at login">
+      <Heading as="h3" size="md">Start at login</Heading>
+      <Text>Meet Scribe can start, hidden in the tray, when you sign in. It does not unless you choose it.</Text>
       <StartAtLogin onStart={() => setState('changing')} onResult={(ok) => setState(ok ? 'idle' : 'failed')} />
-      {state === 'failed' && <p>That was not changed, so this step is not complete. Try again, or skip it.</p>}
-      <button type="button" disabled={state !== 'idle'} onClick={done}>
+      {state === 'failed' && <Text>That was not changed, so this step is not complete. Try again, or skip it.</Text>}
+      <Button disabled={state !== 'idle'} onClick={done}>
         Continue
-      </button>
-    </section>
+      </Button>
+    </Stack>
   )
 }
 
@@ -83,6 +86,7 @@ function UpdateChecksStep({ done }: StepProps) {
   const [autoCheck, setAutoCheck] = useState<boolean>()
   const [state, setState] = useState<'loading' | 'idle' | 'saving' | 'failed'>('loading')
   const alive = useRef(true)
+  const input = useCheckboxSync()
 
   useEffect(() => {
     alive.current = true
@@ -105,36 +109,35 @@ function UpdateChecksStep({ done }: StepProps) {
     if (!alive.current) return
     // What is shown is what was saved.
     if (answer?.response.ok) setAutoCheck(wanted)
+    // Put the checkbox back to what is saved.
+    else input.sync(autoCheck ?? false)
     setState(answer?.response.ok ? 'idle' : 'failed')
   }
 
   return (
-    <section aria-label="Update checks">
-      <h3>Update checks</h3>
-      <p>Meet Scribe can look for new versions by itself. It asks before installing anything.</p>
+    <Stack as="section" gap="3" aria-label="Update checks">
+      <Heading as="h3" size="md">Update checks</Heading>
+      <Text>Meet Scribe can look for new versions by itself. It asks before installing anything.</Text>
       {autoCheck !== undefined && (
-        <p>
-          <label>
-            <input
-              type="checkbox"
-              checked={autoCheck}
-              disabled={state === 'saving'}
-              onChange={(event) => void change(event.target.checked)}
-            />{' '}
-            Check for updates automatically
-          </label>
-        </p>
+        <Checkbox
+          ref={input.ref}
+          checked={autoCheck}
+          disabled={state === 'saving'}
+          onCheckedChange={(e) => void change(e.checked === true)}
+        >
+          Check for updates automatically
+        </Checkbox>
       )}
       {state === 'failed' && (
-        <p role="alert">
+        <Text role="alert">
           {autoCheck === undefined ? 'Could not read this setting.' : 'Could not save this choice.'} This step is not complete.
           Try again, or skip it.
-        </p>
+        </Text>
       )}
-      <button type="button" disabled={state !== 'idle'} onClick={done}>
+      <Button disabled={state !== 'idle'} onClick={done}>
         Continue
-      </button>
-    </section>
+      </Button>
+    </Stack>
   )
 }
 

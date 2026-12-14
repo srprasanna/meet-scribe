@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { vi } from 'vitest'
 import CoreGate from './CoreGate'
@@ -6,6 +6,7 @@ import { useCore, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import { checkForUpdate, downloadUpdate, installAndRelaunch } from './api/updates'
+import { renderWithProviders, resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
 
 vi.mock('./api/shell')
@@ -14,6 +15,7 @@ vi.mock('./api/core', () => ({ getCoreEndpoint: vi.fn(), createCoreClient: vi.fn
 
 beforeEach(() => {
   vi.resetAllMocks()
+  resetUpdatesStore()
   vi.mocked(getCoreEndpoint).mockResolvedValue({ baseUrl: 'http://127.0.0.1:1', token: 't' })
   vi.mocked(createCoreClient).mockReturnValue({} as CoreClient)
 })
@@ -31,7 +33,7 @@ const gate = (
 
 /** Renders and lets the subscription and the status query finish. */
 async function show(ui = gate) {
-  return await act(async () => render(ui))
+  return await act(async () => renderWithProviders(ui))
 }
 
 /** Quit is the one thing always on offer: closing the window only hides it. */

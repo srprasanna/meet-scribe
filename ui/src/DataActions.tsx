@@ -3,9 +3,11 @@
  * can take minutes, and neither a change of page nor a core restart may lose what came of it. No
  * request is given up on, because the core carries on with it.
  */
+import { Button, Code, List, Progress, Stack, Text } from '@chakra-ui/react'
 import { useRef, useState, type ReactNode } from 'react'
 import { coreError, type CoreClient } from './api/client'
 import { autostart, reloadApp } from './api/shell'
+import { Banner } from './components/Banner'
 import { DataActionsContext, type DataActions } from './data-actions'
 
 type Outcome = { failed: boolean; message: string; items?: string[]; notes?: string[] }
@@ -75,24 +77,30 @@ async function deleteEverything(core: CoreClient): Promise<Outcome> {
 
 function Result({ outcome, onDismiss }: { outcome: Outcome; onDismiss: () => void }) {
   return (
-    <section role={outcome.failed ? 'alert' : 'status'}>
-      <p>{outcome.message}</p>
-      {!!outcome.items?.length && (
-        <ul>
-          {outcome.items.map((item) => (
-            <li key={item}>
-              <code>{item}</code>
-            </li>
-          ))}
-        </ul>
-      )}
-      {outcome.notes?.map((note) => (
-        <p key={note}>{note}</p>
-      ))}
-      <button type="button" onClick={onDismiss}>
-        Dismiss
-      </button>
-    </section>
+    <Banner
+      role={outcome.failed ? 'alert' : 'status'}
+      status={outcome.failed ? 'error' : 'success'}
+      mb="4"
+    >
+      <Stack gap="2" align="flex-start">
+        <Text>{outcome.message}</Text>
+        {!!outcome.items?.length && (
+          <List.Root>
+            {outcome.items.map((item) => (
+              <List.Item key={item}>
+                <Code>{item}</Code>
+              </List.Item>
+            ))}
+          </List.Root>
+        )}
+        {outcome.notes?.map((note) => (
+          <Text key={note}>{note}</Text>
+        ))}
+        <Button type="button" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </Stack>
+    </Banner>
   )
 }
 
@@ -134,9 +142,14 @@ export function DataActionsProvider({ children }: { children: ReactNode }) {
   return (
     <DataActionsContext value={actions}>
       {progress && (
-        <p role="status">
-          {progress} This can take several minutes. <progress aria-label={progress} />
-        </p>
+        <Stack role="status" gap="2" mb="4">
+          <Text>{progress} This can take several minutes.</Text>
+          <Progress.Root value={null}>
+            <Progress.Track aria-label={progress}>
+              <Progress.Range />
+            </Progress.Track>
+          </Progress.Root>
+        </Stack>
       )}
       {outcome && <Result outcome={outcome} onDismiss={() => setOutcome(undefined)} />}
       {children}

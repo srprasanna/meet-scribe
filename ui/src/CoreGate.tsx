@@ -1,15 +1,18 @@
+import { Button, Code, Heading, Stack, Text } from '@chakra-ui/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { CoreContext, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
+import { Banner } from './components/Banner'
 import UpdatePanel from './updates/UpdatePanel'
-import { UpdatesProvider, useUpdatesContext } from './updates/UpdatesContext'
+import { useUpdatesStore } from './updates/store'
+import { UpdatesRunner } from './updates/UpdatesRunner'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 function Unavailable({ reason }: { reason: string }) {
-  return <p role="alert">Core unavailable: {reason}</p>
+  return <Text role="alert">Core unavailable: {reason}</Text>
 }
 
 type Connection = { run: number; client?: CoreClient; error?: string }
@@ -83,9 +86,9 @@ function useCoreState() {
 export default function CoreGate({ children }: { children: ReactNode }) {
   const state = useCoreState()
   return (
-    <UpdatesProvider core={state.client} coreState={state.status.state}>
+    <UpdatesRunner core={state.client} coreState={state.status.state}>
       <Window {...state}>{children}</Window>
-    </UpdatesProvider>
+    </UpdatesRunner>
   )
 }
 
@@ -94,21 +97,20 @@ export default function CoreGate({ children }: { children: ReactNode }) {
  * is going on, so the installing view stands outside the gate.
  */
 function Window({ children, ...state }: ReturnType<typeof useCoreState> & { children: ReactNode }) {
-  const { install, update } = useUpdatesContext()
+  const install = useUpdatesStore((s) => s.install)
+  const update = useUpdatesStore((s) => s.update)
   return (
     <>
       {install.phase === 'installing' ? (
-        <p role="status">
+        <Text role="status">
           Installing Meet Scribe{update ? ` ${update.version}` : ''}. It restarts by itself when this is done.
-        </p>
+        </Text>
       ) : (
         <CoreView {...state}>{children}</CoreView>
       )}
-      <p>
-        <button type="button" onClick={() => void quitApp()}>
-          Quit
-        </button>
-      </p>
+      <Button type="button" mt="4" onClick={() => void quitApp()}>
+        Quit
+      </Button>
     </>
   )
 }
@@ -124,31 +126,35 @@ function CoreView({
   if (error) return <Unavailable reason={error} />
   switch (status.state) {
     case 'starting':
-      return <p role="status">Starting Meet Scribe…</p>
+      return <Text role="status">Starting Meet Scribe…</Text>
     case 'restarting':
-      return <p role="status">The core stopped. Restarting the core (attempt {status.attempt})…</p>
+      return <Text role="status">The core stopped. Restarting the core (attempt {status.attempt})…</Text>
     case 'failed':
       return (
         <>
-          <section role="alert">
-            <h2>Meet Scribe's core has failed</h2>
-            <p>{status.reason}</p>
-            {status.logDir && (
-              <p>
-                Logs are in <code>{status.logDir}</code>
-              </p>
-            )}
-            <button type="button" onClick={() => void retryCore()}>
-              Try again
-            </button>
-          </section>
+          <Banner role="alert" status="warning">
+            <Stack gap="2" align="flex-start">
+              <Heading as="h2" size="md">
+                Meet Scribe's core has failed
+              </Heading>
+              <Text>{status.reason}</Text>
+              {status.logDir && (
+                <Text>
+                  Logs are in <Code>{status.logDir}</Code>
+                </Text>
+              )}
+              <Button type="button" onClick={() => void retryCore()}>
+                Try again
+              </Button>
+            </Stack>
+          </Banner>
           {/* An update may be what repairs it. */}
           <UpdatePanel />
         </>
       )
     case 'ready':
       if (connectionError) return <Unavailable reason={connectionError} />
-      if (!client) return <p>Connecting to core…</p>
+      if (!client) return <Text>Connecting to core…</Text>
       return (
         <CoreContext key={run} value={client}>
           <CoreQueryProvider>{children}</CoreQueryProvider>

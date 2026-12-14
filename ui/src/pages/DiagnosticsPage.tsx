@@ -1,8 +1,10 @@
+import { Button, Code, HStack, Stack, Text } from '@chakra-ui/react'
 import { useState } from 'react'
 import { coreError, useCore } from '../api/client'
 import { getCoreStatus, pickSave } from '../api/shell'
+import { Banner } from '../components/Banner'
 
-type Note = { kind: 'status' | 'alert'; text: string }
+type Note = { kind: 'status' | 'alert'; text: string; path?: string }
 
 function bundleName() {
   const now = new Date()
@@ -34,7 +36,7 @@ export default function DiagnosticsPage() {
       const data = result.data
       if (!data) return { kind: 'alert', text: coreError(result.error)?.detail ?? 'The log folder could not be found.' }
       if (data.opened) return undefined
-      return { kind: 'alert', text: `The log folder could not be opened. It is at ${data.path}` }
+      return { kind: 'alert', text: 'The log folder could not be opened. It is at ', path: data.path }
     })
 
   const exportBundle = () =>
@@ -58,25 +60,33 @@ export default function DiagnosticsPage() {
     })
 
   return (
-    <>
-      <p>
+    <Stack gap="4" align="flex-start">
+      <Text>
         Meet Scribe keeps logs on this computer only. It collects no telemetry, usage analytics or crash reports, and
         sends nothing anywhere.
-      </p>
-      <p>
-        <button type="button" disabled={busy} onClick={() => void openLogs()}>
+      </Text>
+      <HStack gap="2">
+        <Button disabled={busy} onClick={() => void openLogs()}>
           Open log folder
-        </button>{' '}
-        <button type="button" disabled={busy} onClick={() => void exportBundle()}>
+        </Button>
+        <Button disabled={busy} onClick={() => void exportBundle()}>
           Export diagnostics…
-        </button>
-      </p>
-      <p>
+        </Button>
+      </HStack>
+      <Text>
         A bundle holds recent log entries, versions, install type and core status. It leaves out your database,
         recordings, secrets and meeting file paths, and your home folder is replaced with a placeholder. You choose
         where it is saved and whether to share it.
-      </p>
-      {note && <p role={note.kind}>{note.text}</p>}
-    </>
+      </Text>
+      {note && (
+        <Banner
+          role={note.kind}
+          status={note.kind === 'alert' ? 'error' : 'success'}
+        >
+          {note.text}
+          {note.path && <Code>{note.path}</Code>}
+        </Banner>
+      )}
+    </Stack>
   )
 }

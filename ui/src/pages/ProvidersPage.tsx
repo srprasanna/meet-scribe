@@ -1,6 +1,8 @@
+import { Heading, Stack, Text } from '@chakra-ui/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useCore } from '../api/client'
 import type { components } from '../api/schema'
+import { Banner } from '../components/Banner'
 import VendorSettings from './VendorSettings'
 
 type Kind = components['schemas']['KindInfo']
@@ -34,20 +36,30 @@ export default function ProvidersPage() {
   useEffect(load, [load])
 
   return (
-    <>
-      {storeProblem && <p role="alert">{storeProblem}</p>}
-      {!kinds && <p>Loading providers…</p>}
-      {kinds === 'failed' && <p role="alert">Could not load the providers.</p>}
+    <Stack gap="4">
+      {storeProblem && (
+        <Banner role="alert" status="error">
+          {storeProblem}
+        </Banner>
+      )}
+      {!kinds && <Text>Loading providers…</Text>}
+      {kinds === 'failed' && (
+        <Banner role="alert" status="error">
+          Could not load the providers.
+        </Banner>
+      )}
       {Array.isArray(kinds) &&
         kinds.map(({ kind, vendors }) => (
-          <section key={kind}>
-            <h4>{titles[kind]}</h4>
-            {vendors.length === 0 && <p>No providers available yet</p>}
+          <Stack as="section" gap="4" key={kind}>
+            <Heading as="h4" size="md">
+              {titles[kind]}
+            </Heading>
+            {vendors.length === 0 && <Text>No providers available yet</Text>}
             {vendors.map((vendor) => (
               <VendorSettings key={vendor.id} vendor={vendor} onChanged={load} />
             ))}
-          </section>
+          </Stack>
         ))}
-    </>
+    </Stack>
   )
 }

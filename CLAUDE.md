@@ -38,7 +38,7 @@ React 19 + Vite, **Chakra UI v3**, **TanStack Query v5** for data owned by the c
 - Light/dark mode comes from `next-themes` in `ui/src/theme/AppProvider.tsx`; components must look right in both. Use semantic tokens (e.g. `bg`, `fg`, `border`), not fixed colours.
 - Chakra snippet components (toaster, tooltip, dialog wrappers, etc.) go in `ui/src/components/ui/`, added with `pnpm dlx @chakra-ui/cli snippet add <name> --outdir src/components/ui` (run from `ui/`). Import them via `@/components/ui/<name>`. Do not hand-write a snippet that the CLI provides.
 - Accessibility: every control has a visible label or `aria-label`; dialogs and menus use Chakra's components so focus and keyboard handling are correct.
-- Preflight (Chakra's CSS reset) is off in `system.ts` until the pre-Chakra screens are migrated. New screens must not depend on it being off.
+- Preflight (Chakra's CSS reset) is on; do not turn it off in `system.ts`. Fix any styling it affects with tokens and recipes.
 
 **Data from the core (TanStack Query)**
 - Everything the core owns (settings, providers, onboarding, data state, and later calendars and meetings) is read with `useQuery` and changed with `useMutation`. New code never fetches with `useEffect` + `useState`.

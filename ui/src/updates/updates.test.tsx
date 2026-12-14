@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
 import type { CoreClient } from '../api/client'
@@ -13,8 +14,9 @@ import {
   openReleases,
 } from '../api/updates'
 import UpdatesPage from '../pages/UpdatesPage'
-import { UpdatesProvider } from './UpdatesContext'
-import { POLL_MS } from './useUpdates'
+import { renderWithProviders } from '../test-utils'
+import { POLL_MS, resetUpdatesStore } from './store'
+import { UpdatesRunner } from './UpdatesRunner'
 
 vi.mock('../api/updates')
 
@@ -64,10 +66,10 @@ const found = (version: string, body?: string) => ({ version, body }) as never
 
 async function show(core: CoreClient | null, coreState: CoreStatus['state'] = core ? 'ready' : 'failed') {
   return await act(async () =>
-    render(
-      <UpdatesProvider core={core} coreState={coreState}>
+    renderWithProviders(
+      <UpdatesRunner core={core} coreState={coreState}>
         <UpdatesPage />
-      </UpdatesProvider>,
+      </UpdatesRunner>,
     ),
   )
 }
@@ -77,6 +79,7 @@ const click = (name: string) => act(async () => void fireEvent.click(screen.getB
 beforeEach(() => {
   vi.resetAllMocks()
   order.length = 0
+  resetUpdatesStore()
 })
 
 test('an automatic check that is due runs once and its failure raises no alert but is posted', async () => {
@@ -126,6 +129,48 @@ test('asks the core again every 15 minutes', async () => {
   }
 })
 
+test('remounting under StrictMode starts one poll interval', async () => {
+  vi.useFakeTimers()
+  try {
+    const core = fakeCore()
+    await act(async () =>
+      renderWithProviders(
+        <StrictMode>
+          <UpdatesRunner core={core.client} coreState="ready">
+            <UpdatesPage />
+          </UpdatesRunner>
+        </StrictMode>,
+      ),
+    )
+    const before = core.gets
+    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)))
+    expect(core.gets).toBe(before + 1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('unmounting stops polling and removes the focus listener', async () => {
+  vi.useFakeTimers()
+  try {
+    const core = fakeCore()
+    const view = await show(core.client)
+    // While mounted, focus asks the core again.
+    let before = core.gets
+    await act(async () => void window.dispatchEvent(new Event('focus')))
+    expect(core.gets).toBe(before + 1)
+    view.unmount()
+    before = core.gets
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+    })
+    expect(core.gets).toBe(before)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('a manual check says the app is up to date', async () => {
   const core = fakeCore()
   vi.mocked(checkForUpdate).mockResolvedValue(null)
@@ -169,6 +214,15 @@ test('notes are plain text, never markup', async () => {
   await click('Check for updates')
   expect(screen.getByText('<img src=x onerror=alert(1)><b>bold</b>')).toBeInTheDocument()
   expect(container.querySelector('img, b')).toBeNull()
+})
+
+test('release notes render as text with line breaks', async () => {
+  const core = fakeCore()
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.3.0', '<b>x</b>\nline two'))
+  const { container } = await show(core.client)
+  await click('Check for updates')
+  expect(screen.getByText(/<b>x<\/b>/).textContent).toBe('<b>x</b>\nline two')
+  expect(container.querySelector('b')).toBeNull()
 })
 
 test('the page shows when a check last succeeded, or that none has', async () => {

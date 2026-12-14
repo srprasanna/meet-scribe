@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
 import { createCoreClient } from '../api/core'
 import { getCoreStatus, pickSave } from '../api/shell'
 import { fakeShell } from '../test-shell'
+import { renderWithProviders } from '../test-utils'
 import DiagnosticsPage from './DiagnosticsPage'
 
 vi.mock('../api/core', () => ({ createCoreClient: vi.fn() }))
@@ -22,7 +23,7 @@ function show(reply: (path: string) => Promise<unknown>) {
   const POST = vi.fn(reply)
   vi.mocked(createCoreClient).mockReturnValue({ POST } as unknown as CoreClient)
   const client = createCoreClient({ baseUrl: 'http://127.0.0.1:1', token: 't' })
-  render(
+  renderWithProviders(
     <CoreContext value={client}>
       <DiagnosticsPage />
     </CoreContext>,

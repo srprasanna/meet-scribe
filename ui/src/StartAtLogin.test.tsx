@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { vi } from 'vitest'
 import StartAtLogin from './StartAtLogin'
 import { autostart } from './api/shell'
+import { renderWithProviders } from './test-utils'
 
 vi.mock('./api/shell')
 
@@ -23,7 +24,7 @@ const refocus = () => act(async () => void window.dispatchEvent(new Event('focus
 test.each([false, true])('shows the state of the OS: %s, changing nothing', async (on) => {
   fakeEntry(on)
   await act(async () =>
-    render(
+    renderWithProviders(
       <StrictMode>
         <StartAtLogin />
       </StrictMode>,
@@ -38,7 +39,7 @@ test.each([false, true])('shows the state of the OS: %s, changing nothing', asyn
 test('turns it on and off, reporting success', async () => {
   const entry = fakeEntry()
   const onResult = vi.fn()
-  render(<StartAtLogin onResult={onResult} />)
+  renderWithProviders(<StartAtLogin onResult={onResult} />)
   const box = await toggle()
   await act(async () => fireEvent.click(box))
   expect(entry.on).toBe(true)
@@ -57,7 +58,7 @@ test.each([
   fakeEntry(before)
   vi.mocked(autostart[call]).mockRejectedValue('os error 5')
   const onResult = vi.fn()
-  render(<StartAtLogin onResult={onResult} />)
+  renderWithProviders(<StartAtLogin onResult={onResult} />)
   const box = await toggle()
   await act(async () => fireEvent.click(box))
   const alert = screen.getByRole('alert')
@@ -71,7 +72,7 @@ test('treats a change the OS did not take as a failure', async () => {
   fakeEntry()
   vi.mocked(autostart.enable).mockResolvedValue()
   const onResult = vi.fn()
-  render(<StartAtLogin onResult={onResult} />)
+  renderWithProviders(<StartAtLogin onResult={onResult} />)
   const box = await toggle()
   await act(async () => fireEvent.click(box))
   expect(screen.getByRole('alert')).toHaveTextContent('Could not turn start at login on.')
@@ -82,7 +83,7 @@ test('treats a change the OS did not take as a failure', async () => {
 test('offers no toggle when the state cannot be read, until it can', async () => {
   fakeEntry(true)
   vi.mocked(autostart.isEnabled).mockRejectedValueOnce('os error 5')
-  render(<StartAtLogin />)
+  renderWithProviders(<StartAtLogin />)
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent('Could not check whether Meet Scribe starts when you sign in.')
   expect(alert).not.toHaveTextContent('os error')
@@ -95,7 +96,7 @@ test('offers no toggle when the state cannot be read, until it can', async () =>
 test('claims no state when it cannot be confirmed after a change', async () => {
   fakeEntry()
   const onResult = vi.fn()
-  render(<StartAtLogin onResult={onResult} />)
+  renderWithProviders(<StartAtLogin onResult={onResult} />)
   const box = await toggle()
   vi.mocked(autostart.isEnabled).mockRejectedValue('os error 5')
   await act(async () => fireEvent.click(box))
@@ -106,7 +107,7 @@ test('claims no state when it cannot be confirmed after a change', async () => {
 
 test('reads the state again when the window regains focus', async () => {
   const entry = fakeEntry(true)
-  render(<StartAtLogin />)
+  renderWithProviders(<StartAtLogin />)
   const box = await toggle()
   entry.on = false // turned off with the OS's own tools
   await refocus()
@@ -117,7 +118,7 @@ test('cannot be changed again, or re-read, while a change is under way', async (
   fakeEntry()
   let finish = () => {}
   vi.mocked(autostart.enable).mockReturnValue(new Promise<void>((resolve) => (finish = resolve)))
-  render(<StartAtLogin />)
+  renderWithProviders(<StartAtLogin />)
   const box = await toggle()
   await act(async () => fireEvent.click(box))
   expect(box).toBeDisabled()
@@ -130,7 +131,7 @@ test('cannot be changed again, or re-read, while a change is under way', async (
 
 test('ignores an answer that is older than the one shown', async () => {
   fakeEntry()
-  render(<StartAtLogin />)
+  renderWithProviders(<StartAtLogin />)
   const box = await toggle()
   let answer: (on: boolean) => void = () => {}
   vi.mocked(autostart.isEnabled).mockReturnValueOnce(new Promise<boolean>((resolve) => (answer = resolve)))
@@ -142,7 +143,7 @@ test('ignores an answer that is older than the one shown', async () => {
 
 test('stops listening for focus when it goes away', async () => {
   fakeEntry()
-  const view = render(<StartAtLogin />)
+  const view = renderWithProviders(<StartAtLogin />)
   await toggle()
   view.unmount()
   vi.mocked(autostart.isEnabled).mockClear()
