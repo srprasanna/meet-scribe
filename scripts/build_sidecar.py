@@ -4,12 +4,14 @@ src-tauri/binaries/scribe-core-<rust target triple>[.exe]
 Usage: uv run --group build python scripts/build_sidecar.py
 """
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+MIGRATIONS = ROOT / "src" / "scribe" / "storage" / "migrations"
 
 
 def target_triple() -> str:
@@ -36,6 +38,13 @@ def main() -> None:
             str(ROOT / "build"),
             "--paths",
             str(ROOT / "src"),
+            # Alembic loads the revisions as files, not imports (design D11).
+            "--add-data",
+            f"{MIGRATIONS}{os.pathsep}scribe/storage/migrations",
+            "--hidden-import",
+            "alembic.ddl.sqlite",
+            "--hidden-import",
+            "sqlalchemy.dialects.sqlite",
             str(ROOT / "src" / "scribe" / "__main__.py"),
         ],
         check=True,

@@ -100,13 +100,33 @@ jobs:
         with: { workspaces: src-tauri }
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:sidecar
-      - name: Frozen core starts and reports READY
+      # The core opens (and migrates) the database before it prints READY, and exits when stdin
+      # closes, so the database is complete once the pipeline ends.
+      - name: Frozen core starts, reports READY and migrates the database
         shell: bash
         run: |
           bin=$(ls src-tauri/binaries/scribe-core-*)
-          line=$(SCRIBE_CORE_TOKEN=ci timeout 60 "$bin" < /dev/null | head -n 1)
+          data="$RUNNER_TEMP/core-data"
+          line=$(SCRIBE_CORE_TOKEN=ci SCRIBE_DATA_DIR="$data" timeout 60 "$bin" < /dev/null | head -n 1)
           echo "$line"
           [[ "$line" == READY* ]]
+          # Windows runners have no python3 executable, only python.
+          py=$(command -v python3 || command -v python)
+          "$py" - "$data/db/scribe.db" <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          db = Path(sys.argv[1])
+          assert db.is_file(), f"the frozen core did not create {db}"
+          expected = len(list(Path("src/scribe/storage/migrations/versions").glob("*.py")))
+          conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+          version = conn.execute("PRAGMA user_version").fetchone()[0]
+          rows = conn.execute("SELECT version_num FROM alembic_version").fetchall()
+          print(f"user_version={version} (expected {expected}), alembic_version={rows}")
+          assert version == expected, f"user_version {version}, expected {expected}"
+          assert len(rows) == 1, f"expected one alembic_version row, found {rows}"
+          PY
       - run: pnpm tauri build --config src-tauri/tauri.bundle.conf.json --bundles ${{ matrix.bundles }}
       - uses: actions/upload-artifact@v4
         with:
