@@ -13,10 +13,10 @@
 
 ## 3. Database on SQLAlchemy
 
-- [ ] 3.1 Engine with `creator=_connect`, `StaticPool`, `BEGIN` event (D1); `transaction()`, `snapshot()`, `locked()`, `state`, `problem`, `DataState` keep behaviour. Verify: existing `tests/storage/test_database.py`, `test_bad_states.py`, `test_files.py`, `test_wipe.py` and `tests/server` pass.
-- [ ] 3.2 `get`/`set`/`delete` through the `Setting` model (D2); `session()` context that closes before returning and rolls back on error. Verify: new tests for round trip, upsert, rollback on error, closed after use.
+- [x] 3.1 Engine with `creator=_connect`, `StaticPool`, `BEGIN` event (D1); `transaction()`, `snapshot()`, `locked()`, `state`, `problem`, `DataState` keep behaviour. Verify: existing `tests/storage/test_database.py`, `test_bad_states.py`, `test_files.py`, `test_wipe.py` and `tests/server` pass.
+- [x] 3.2 `get`/`set`/`delete` through the `Setting` model (D2); `session()` context that closes before returning and rolls back on error. Verify: new tests for round trip, upsert, rollback on error, closed after use.
 - [x] 3.3 Run migrations in code atomically (D7): `BEGIN IMMEDIATE`, revisions, `COMMIT`; failure leaves old data and version; pre-copy as today. Verify: tests for failing revision, interrupted migration (process killed mid-migration), interrupted first run.
-- [ ] 3.4 Damage handling through `.orig` (D3). Verify: existing damaged-database tests pass unchanged.
+- [x] 3.4 Damage handling through `.orig` (D3). Verify: existing damaged-database tests pass unchanged.
 - [x] 3.5 Adopt v0.1.x databases (D8). Verify, parametrised over the v0.1.0 and v0.1.1 fixtures: opens with all data intact, state OK, `alembic_version` holds the baseline, `user_version` 1, no pre-copy; opening again is a no-op. Also: a legacy database plus a synthetic next revision gets stamped, copied to `scribe.pre-v1.db`, then upgraded; an unknown `alembic_version` is reported, not altered.
 - [x] 3.6 Newer-data detection stays on `user_version` (header and `PRAGMA`), including a database with an `alembic_version` table. Verify: existing newer-data tests plus one with the table present.
 
