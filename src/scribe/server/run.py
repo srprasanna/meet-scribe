@@ -65,6 +65,7 @@ def serve() -> int:
         log.critical("The core stopped unexpectedly", exc_info=True)
         raise
     finally:
+        services.jobs.stop()  # before the database it uses is closed
         services.db.close()
         logs.close()
 
@@ -95,5 +96,6 @@ def _run(services: Services) -> int:
     if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()
 
+    services.jobs.start()
     server.run(sockets=[sock])
     return 0

@@ -10,6 +10,9 @@ from typing import BinaryIO
 
 import pytest
 
+from scribe.jobs.records import JobStatus
+from scribe.jobs.registry import JobRegistry
+from scribe.jobs.runner import JobRunner
 from scribe.server import services as module
 from scribe.server.services import DATA_DIR_ENV, Services, build_services, restore
 from scribe.storage.backup import create_backup
@@ -18,6 +21,8 @@ from scribe.storage.files import FileStore
 from scribe.storage.restore import RestoreRefused, stage_restore, swap_in
 from tests.fakes.credentials import FakeBackend
 from tests.fakes.recording import FakeRecording
+from tests.jobs.executors import InlineExecutor
+from tests.jobs.fake_kind import FakeKind, Stubborn
 from tests.server.conftest import ClientWith
 
 
@@ -402,3 +407,47 @@ def test_success_is_logged_without_paths(
     caplog.set_level(logging.INFO)
     restore(services, backup)
     assert "restored" in caplog.text and str(root) not in caplog.text
+
+
+def test_restore_resumes_jobs_on_restored_data(services: Services, tmp_path: Path) -> None:
+    source = start(tmp_path / "jobs-source")
+    now = services.clock()
+    added = source.job_store.add_job("fake", {}, now, now)
+    assert added is not None
+    source.job_store.claim_due(now, {"fake": 1})  # running when the backup was made
+    path = tmp_path / "jobs.zip"
+    assert create_backup(source.db, store(source), tmp_path / "jobs-source", path).ok
+    source.db.close()
+
+    kind = FakeKind()
+    services.jobs = JobRunner(
+        services.job_store, JobRegistry([kind]), services.clock, executor=InlineExecutor()
+    )
+    services.jobs.schedule_every("fake", "poll", minutes=30)
+    restore(services, path)
+
+    recovered = services.job_store.get(added.id)
+    assert recovered is not None
+    assert (recovered.status, recovered.attempts) == (JobStatus.PENDING, 0)
+    assert [(s.kind, s.key) for s in services.job_store.list_schedules()] == [("fake", "poll")]
+    services.jobs.tick()
+    done = services.job_store.get(added.id)
+    assert done is not None and done.status is JobStatus.SUCCEEDED
+
+
+def test_restore_refused_while_job_stuck(services: Services, backup: Path) -> None:
+    kind = Stubborn()
+    services.jobs = JobRunner(
+        services.job_store, JobRegistry([kind]), services.clock, pause_timeout_s=0.2
+    )
+    services.jobs.start()
+    try:
+        services.jobs.submit("stubborn")
+        services.jobs.tick()
+        assert kind.started.wait(5)
+        with pytest.raises(RestoreRefused, match="A background task is still running"):
+            restore(services, backup)
+        assert state_of(services) == OLD
+    finally:
+        kind.release.set()
+        services.jobs.stop()

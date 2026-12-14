@@ -25,6 +25,7 @@ from scribe.core.providers import (
     NotConfigured,
     UnknownVendor,
 )
+from scribe.jobs.runner import JobFinished, JobNotFound
 from scribe.secrets.vault import SecretRejected
 from scribe.server.services import Services
 from scribe.server.wording import data_problem
@@ -125,6 +126,8 @@ _TOLD: dict[type[Exception], tuple[int, str]] = {
     UnknownStep: (404, "unknown-step"),
     NotConfigured: (409, "not-configured"),
     DataBeingReplaced: (409, "data-busy"),
+    JobNotFound: (404, "unknown-job"),
+    JobFinished: (409, "job-finished"),
     SecretRejected: (422, "secret-rejected"),
 }
 

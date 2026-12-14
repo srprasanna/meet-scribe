@@ -4,7 +4,8 @@ import contextlib
 import logging
 import os
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,10 @@ from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import UpdateService, utc_now
+from scribe.jobs.base import JobKind
+from scribe.jobs.kinds import builtin_job_kinds
+from scribe.jobs.registry import JobRegistry
+from scribe.jobs.runner import JobRunner, JobsBusy
 from scribe.logs.redact import REDACTOR, Redactor
 from scribe.logs.setup import LoggingHandle
 from scribe.providers import BUILTIN_VENDORS
@@ -31,6 +36,7 @@ from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.database import Database, DataState
 from scribe.storage.files import FileStore
+from scribe.storage.jobs import JobStore
 from scribe.storage.restore import (
     NOT_SWAPPED,
     RecoveryFailed,
@@ -76,12 +82,21 @@ class Services:
     opener: FolderOpener = field(default_factory=SystemFolderOpener)
     redactor: Redactor = REDACTOR
     clock: Callable[[], datetime] = utc_now
+    job_kinds: Callable[[JobStore, Callable[[], datetime]], Iterable[JobKind]] = builtin_job_kinds
+    """Builds the kinds of job the runner knows; tests give their own."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
+    job_store: JobStore = field(init=False)
+    jobs: JobRunner = field(init=False)
+    """Built like `updates`, and not started: `serve` starts and stops it."""
 
     def __post_init__(self) -> None:
         self.updates = UpdateService(
             self.db, self.recording, self.install_type, self.tray, self.clock
+        )
+        self.job_store = JobStore(self.db)
+        self.jobs = JobRunner(
+            self.job_store, JobRegistry(self.job_kinds(self.job_store, self.clock)), self.clock
         )
 
 
@@ -161,15 +176,22 @@ def restore(services: Services, source: Path) -> None:
     """Replaces the database and files with those in the backup `source`.
 
     Raises `RestoreRefused`, with nothing deleted. Waits for provider operations, which can wait
-    on the user to unlock the credential store, for a backup and for files being saved; other
-    restores, and other uses of the data, wait for this one.
+    on the user to unlock the credential store, for running jobs to stop (refused if one does not
+    stop in time), for a backup and for files being saved; other restores, and other uses of the
+    data, wait for this one. Jobs run again on the restored data afterwards.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise refused("There is no data folder to restore a backup into.")
     refuse_if_recording(services.recording)  # a recording must not be waited for below
     refuse_if_inside(source, paths.root)  # before anything in there is removed
-    with services.providers.paused(), services.onboarding.paused(), files.paused(), db.locked():
+    with (
+        services.providers.paused(),
+        _jobs_paused(services.jobs, refused),
+        services.onboarding.paused(),
+        files.paused(),
+        db.locked(),
+    ):
         if db.state is DataState.UNWRITABLE:
             # Look again: it may be readable now, and hold what must not be restored over.
             services.data_problem = _open_data(paths, db)
@@ -199,18 +221,24 @@ def delete_all(services: Services) -> DeleteResult:
     """Deletes the stored credentials, database, files and logs, and starts afresh.
 
     Raises `DeleteRefused`, with nothing deleted. Waits for provider operations, which can wait
-    on the user to unlock the credential store, for a backup, a restore and files being saved.
-    What cannot be removed is in the result.
+    on the user to unlock the credential store, for running jobs to stop (refused if one does not
+    stop in time), for a backup, a restore and files being saved. What cannot be removed is in
+    the result.
+
+    Jobs are paused right after providers and before the credentials are removed, so that a job
+    that will not stop refuses the deletion with nothing deleted. A job never waits for the
+    credential store while the runner is paused: none is running.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with services.providers.paused():
+    with services.providers.paused(), _jobs_paused(services.jobs, DeleteRefused):
         _refuse_delete_if_recording(services)
         # Before the other locks are taken: the credential store can make this wait without limit,
-        # and nothing else may be kept waiting for it. No save can put credentials back meanwhile,
-        # as providers stay paused until the data is gone too.
+        # and requests must not be kept waiting for it (only jobs are, which run in the
+        # background). No save can put credentials back meanwhile, as providers stay paused until
+        # the data is gone too.
         credentials_problem = _remove_credentials(services.vault)
         with services.onboarding.paused(), files.paused(), db.locked():
             state, problem = db.state, db.problem
@@ -232,6 +260,17 @@ def delete_all(services: Services) -> DeleteResult:
         credentials_remain=credentials_problem is not None,
         credentials_problem=credentials_problem,
     )
+
+
+@contextmanager
+def _jobs_paused(jobs: JobRunner, refusal: Callable[[str], Exception]) -> Generator[None]:
+    """`JobRunner.paused`, raising `refusal` if a job does not stop in time."""
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(jobs.paused())
+        except JobsBusy as busy:
+            raise refusal(str(busy)) from None
+        yield
 
 
 def _refuse_delete_if_recording(services: Services) -> None:

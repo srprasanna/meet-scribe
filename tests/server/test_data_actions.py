@@ -10,10 +10,15 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 
+from scribe.jobs.base import JobKind
+from scribe.jobs.records import JobStatus
+from scribe.jobs.registry import JobRegistry
+from scribe.jobs.runner import JobRunner
 from scribe.server.app import create_app
 from scribe.server.services import Services
 from scribe.storage.files import FileStore
 from tests.fakes.recording import FakeRecording
+from tests.jobs.fake_kind import Stubborn, TouchesSettings
 from tests.server.conftest import TOKEN, ClientWith
 
 CHOSEN = "quarterly review backup.zip"
@@ -261,3 +266,78 @@ def test_data_requests_are_answered_while_delete_waits_for_the_credential_store(
         deleting.join(10)
     assert answered == [200]
     assert services.db.get("theme") is None
+
+
+def runner_with(services: Services, kind: JobKind, pause_timeout_s: float = 5.0) -> JobRunner:
+    services.jobs = JobRunner(
+        services.job_store,
+        JobRegistry([kind]),
+        services.clock,
+        tick_s=3600.0,
+        pause_timeout_s=pause_timeout_s,
+    )
+    return services.jobs
+
+
+def test_delete_all_refused_while_job_stuck(running: Running, root: Path) -> None:
+    client, services = running
+    kind = Stubborn()
+    runner = runner_with(services, kind, pause_timeout_s=0.2)
+    runner.start()
+    try:
+        job = runner.submit("stubborn")
+        runner.tick()
+        assert kind.started.wait(5)
+        response = client.post("/data/delete", json={"confirm": True})
+        assert response.status_code == 409
+        assert response.json() == {
+            "code": "delete-refused",
+            "detail": "A background task is still running. Try again in a moment.",
+            "missing": [],
+        }
+        assert_nothing_changed(services, root)
+        assert services.job_store.get(job.id) is not None
+    finally:
+        kind.release.set()
+        runner.stop()
+
+
+def test_delete_all_proceeds_after_job_stops(running: Running, root: Path) -> None:
+    client, services = running
+    kind = TouchesSettings()
+    kind.services = services
+    runner = runner_with(services, kind)
+    runner.start()
+    try:
+        runner.submit("touch")
+        runner.tick()
+        assert kind.inside.wait(5)  # inside `onboarding.changing()`
+        deleting, answered = in_thread(
+            lambda: client.post("/data/delete", json={"confirm": True}).status_code
+        )
+        deleting.join(5)
+        assert not deleting.is_alive(), "delete-all deadlocked with the job"
+        assert answered == [200]
+        # Whatever the stopped job wrote went with the old data.
+        assert services.db.get("touched") is None
+        assert services.db.get("updates.last_success") is None
+        assert services.job_store.list() == []
+        assert not (root / "files" / MEETING).exists()
+        # Jobs are claimed again.
+        kind.release.set()
+        job = runner.submit("touch")
+        runner.tick()
+        assert _settled(services, job.id)
+    finally:
+        kind.release.set()
+        runner.stop()
+    assert services.db.get("touched") == 1
+
+
+def _settled(services: Services, job_id: int) -> bool:
+    for _ in range(500):
+        job = services.job_store.get(job_id)
+        if job is not None and job.status is JobStatus.SUCCEEDED:
+            return True
+        threading.Event().wait(0.01)
+    return False

@@ -2,7 +2,7 @@
 
 import threading
 from collections.abc import Callable, Iterator
-from concurrent.futures import Executor, Future
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
@@ -21,36 +21,12 @@ from scribe.storage.database import Database
 from scribe.storage.jobs import JobStore
 from scribe.storage.models import ScheduleRow
 from tests.jobs.clock import FakeClock
+from tests.jobs.executors import InlineExecutor, ManualExecutor
 from tests.jobs.fake_kind import FakeKind
 from tests.storage.helpers import opened
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 LONDON = ZoneInfo("Europe/London")
-
-
-class InlineExecutor(Executor):
-    """Runs each job at once on the calling thread."""
-
-    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
-        future: Future[Any] = Future()
-        future.set_result(fn(*args, **kwargs))
-        return future
-
-
-class ManualExecutor(Executor):
-    """Keeps jobs until `run_all`, so a test can look at them while they are running."""
-
-    def __init__(self) -> None:
-        self.queued: list[tuple[Callable[..., Any], tuple[Any, ...], dict[str, Any]]] = []
-
-    def submit(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Future[Any]:
-        self.queued.append((fn, args, kwargs))
-        return Future()
-
-    def run_all(self) -> None:
-        queued, self.queued = self.queued, []
-        for fn, args, kwargs in queued:
-            fn(*args, **kwargs)
 
 
 class Recorder(FakeKind):
@@ -239,11 +215,23 @@ def test_recover_interrupted_on_start(rig: Rig) -> None:
     assert kind.runs == 1
 
 
-def test_start_is_idempotent(rig: Rig) -> None:
-    runner = rig.runner([FakeKind()])
+def schedulers() -> int:
+    return sum(thread.name == "job-scheduler" for thread in threading.enumerate())
+
+
+def test_start_is_idempotent(db: Database) -> None:
+    rig = Rig(JobStore(db), FakeClock(NOW), [])
+    runner = JobRunner(rig.store, JobRegistry([FakeKind()]), clock=rig.clock.now, tick_s=3600.0)
+    before = schedulers()
     runner.start()
-    runner.start()
-    runner.stop()
+    try:
+        executor = runner._executor  # pyright: ignore[reportPrivateUsage]
+        runner.start()
+        assert schedulers() == before + 1
+        assert runner._executor is executor  # pyright: ignore[reportPrivateUsage]
+    finally:
+        runner.stop()
+    assert schedulers() == before
 
 
 def scheduled_jobs(rig: Rig) -> list[JobRecord]:
@@ -396,6 +384,31 @@ def test_cancel_running_sets_event_and_ends_cancelled(rig: Rig) -> None:
     done = rig.store.get(job.id)
     assert done is not None
     assert (done.status, done.finished_at) == (JobStatus.CANCELLED, NOW)
+
+
+class AbortedByCancel(JobKind):
+    """Its call to a vendor fails because the cancel aborted it."""
+
+    settings: ClassVar[JobSettings] = JobSettings(id="aborted", name="Aborted")
+
+    def run(self, ctx: JobContext) -> None:
+        if ctx.cancelled.is_set():
+            raise VendorUnreachable("The connection was closed.")
+
+
+def test_cancel_running_job_that_ends_with_a_retry_is_cancelled(rig: Rig) -> None:
+    executor = ManualExecutor()
+    runner = rig.runner([AbortedByCancel()], executor)
+    job = runner.submit("aborted")
+    runner.tick()
+    runner.cancel(job.id)
+    executor.run_all()
+    done = rig.store.get(job.id)
+    assert done is not None
+    assert (done.status, done.attempts) == (JobStatus.CANCELLED, 1)
+    rig.clock.advance(timedelta(days=1))
+    runner.tick()
+    assert executor.queued == []
 
 
 def test_cancel_running_job_that_finishes_anyway_is_succeeded(rig: Rig) -> None:
