@@ -19,6 +19,27 @@ Tauri 2 shell (Rust) + React/TypeScript UI + Python core running as a sidecar pr
 - API types: pydantic models in `scribe.server` are the source of truth. After changing them run `pnpm gen:api` and commit `ui/src/api/schema.d.ts`; CI fails if it is stale. Never hand-write request/response types in the UI.
 - Long-running or crash-prone work (audio capture, local models) runs in a supervised child process of the core, not in the HTTP process.
 
+## Extensibility: providers and adapters (fixed)
+Adding a vendor (an LLM, a transcription service or local engine, a calendar, later a meeting bot) must mean extending what exists and implementing a few methods, nothing else.
+
+- **One base class per provider kind** in `src/scribe/providers/<kind>/base.py` (`abc.ABC`). It owns everything shared by all vendors of that kind: the public methods callers use, timeouts, retries with backoff, mapping errors to `CredentialsRejected` / `VendorUnreachable` / `VendorFailed`, redaction, usage and cost reporting, capability checks, and converting results into the core's own types. Vendor-specific work is declared as `@abstractmethod` hooks that the public methods call (template method). Public methods are not overridden by vendors.
+- **A new vendor is one module** `src/scribe/providers/<kind>/<vendor>.py`: a subclass of the kind's base implementing the abstract hooks, plus its `VendorDeclaration` (id, name, kind, capabilities, credential fields, connection tester), appended to `BUILTIN_VENDORS`. Its SDK is imported only there. Nothing in `scribe.core`, `scribe.server` or the UI changes to add a vendor. If adding one seems to need such a change, the base class is missing an extension point: add it to the base in the same change, never special-case the vendor in a caller.
+- **Callers depend on the base class and on declared capabilities only**, never on a vendor module or `isinstance` of a vendor class. Optional features are capabilities: a caller checks the declaration first, and the base raises `NotSupported` for anything undeclared.
+- **Every kind has a contract test suite** in `tests/providers/<kind>/test_contract.py`, parametrised over every registered vendor of that kind plus a fake. A new vendor passes it using recorded HTTP responses, with no network; tests against the real service are separate and marked `live`.
+- Vendor modules never import each other. Code two vendors share goes into the base class or `src/scribe/providers/_common/`.
+- A new provider kind is added to `ProviderKind`, with its `base.py` and contract suite, in the change that first needs it.
+- OS adapters with one implementation per platform (audio capture, notifications) keep their `Protocol` in `scribe/core/ports.py`; where the platform implementations share behaviour, it goes in a base class next to them, following the same rules.
+
+## Database (fixed)
+SQLite, one file in the data folder, accessed only through `scribe.storage`. SQLAlchemy 2.1 for access, Alembic for migrations, pydantic for API and domain types. No SQLModel, no other ORM or query builder.
+
+- **Models:** typed SQLAlchemy ORM models (`DeclarativeBase`, `Mapped[...]`, `mapped_column`) in `src/scribe/storage/models/`, one module per area. Use SQLAlchemy Core for bulk writes (e.g. transcript words in batches) and for anything the ORM does not model; raw SQL only for SQLite-specific objects such as FTS5 tables, and only inside migrations or `scribe.storage`.
+- **Layering:** ORM models and sessions never leave `scribe.storage`. Storage functions take and return domain or pydantic types; `scribe.core` and `scribe.server` never import a model or a session. Convert rows with `Model.model_validate(row, from_attributes=True)` before the session ends. The API's pydantic models are not table definitions: renaming a column must not change the API.
+- **Sessions:** one short session per request or job, opened through the storage layer's session context and closed before returning. Never keep a session or an ORM object across calls, threads or awaits. Writes happen in a transaction; a failure rolls the whole unit back.
+- **Migrations:** every schema change is a new Alembic revision in `src/scribe/storage/migrations/`, drafted with `--autogenerate` and then reviewed by hand (autogenerate misses renames and some constraints). A released revision is never edited. SQLite table changes use Alembic batch mode. Each revision also sets `PRAGMA user_version` to its schema generation number (previous + 1): released app versions rely on it to refuse newer data and newer backups. CI runs `alembic check`, so models and migrations cannot drift.
+- **Upgrade safety:** a test upgrades a database from every released schema generation, with data in it, to the latest, and restores a backup made by every released version. Before migrating, the app backs up the database (existing behaviour); a migration that fails leaves the old data untouched.
+- Times are stored as UTC (ISO 8601 text or aware datetimes), never local time. Secrets never go in the database. Large files stay beside it, with only their details and relative path in a row.
+
 ## Engineering rules
 - Python 3.15, `uv` for env/lock, `ruff` (lint+format), `pyright` strict on `src/scribe/core` and `src/scribe/providers`, `pytest`.
 - Every OS-specific module sits behind a `Protocol` in `scribe/core/ports.py`; tests use fakes. No test may require real audio hardware, a real calendar, or a network call. Integration tests that do are marked `@pytest.mark.hardware` / `@pytest.mark.live` and skipped by default.

@@ -77,11 +77,18 @@ rules:
     - Name the third-party libraries chosen and the main alternative rejected,
       with the reason.
     - List risks and how each is mitigated or accepted.
+    - When a change introduces or first uses a provider kind (transcription, LLM, calendar,
+      meeting bot), define that kind's base class, covering the public methods callers use, the
+      abstract methods a vendor implements, what the base handles for every vendor, the
+      capabilities a vendor can declare, and the contract tests every vendor must pass. A
+      later change adding a vendor of that kind reuses the base and adds no other code.
     - For UI work, name the Chakra components and any new theme tokens or recipes,
       list the queries and mutations (with their keys and what each mutation
       invalidates), say which state is local and which lives in a zustand store, and
       which inputs are validated with zod.
   tasks:
+    - If the change alters the database schema, include a task for the reviewed Alembic
+      revision and one for upgrade tests from every released schema generation.
     - Each task names the requirement(s) it satisfies.
     - Each task is completable in under half a day.
     - Tests for OS, device, network or vendor behaviour use fakes; tests that
