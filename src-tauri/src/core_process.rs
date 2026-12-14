@@ -23,7 +23,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::process_tree::{self, CoreEvent, ProcessTree};
 use crate::restart::RestartPolicy;
+use crate::show;
 use crate::tray::{self, TrayModel};
+use crate::window;
 
 const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
 const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
@@ -199,6 +201,8 @@ trait Host: Send + Sync + 'static {
     fn launch(&self) -> Result<Launched, String>;
     fn status_changed(&self);
     fn menu_changed(&self);
+    /// Brings the window forward, on this page if given.
+    fn show(&self, page: Option<String>);
     /// Where the user can find the logs.
     fn log_dir(&self) -> String;
 }
@@ -245,6 +249,15 @@ impl Host for AppHost {
 
     fn menu_changed(&self) {
         tray::refresh(&self.0);
+    }
+
+    fn show(&self, page: Option<String>) {
+        window::show_main(&self.0);
+        if let Some(page) = page
+            && let Err(e) = self.0.emit(tray::NAVIGATE_EVENT, page)
+        {
+            log::warn!("could not open the page: {e}");
+        }
     }
 
     fn log_dir(&self) -> String {
@@ -483,6 +496,8 @@ async fn watch_core<H: Host>(
                     } else if let Some(menu) = tray::parse_menu(&line) {
                         host.state().set_menu(menu);
                         host.menu_changed();
+                    } else if let Some(request) = show::parse_show(&line) {
+                        host.show(request.page);
                     }
                 }
             }
@@ -680,6 +695,7 @@ mod tests {
         linger: Arc<AtomicBool>,
         ignores_stdin: Arc<AtomicBool>,
         broken: Arc<AtomicBool>,
+        shows: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl Host for FakeHost {
@@ -717,6 +733,10 @@ mod tests {
         }
 
         fn menu_changed(&self) {}
+
+        fn show(&self, page: Option<String>) {
+            self.shows.lock().expect("lock").push(page);
+        }
 
         fn log_dir(&self) -> String {
             "the-logs".into()
@@ -1023,6 +1043,39 @@ mod tests {
         host.core().say("READY nonsense").await;
         settle().await;
         assert_eq!(host.core().done_to(), ["killed"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn show_line_asks_host_to_show_window_with_page() {
+        let host = running().await;
+        host.core().ready().await;
+        host.core().say("SHOW {}").await;
+        host.core()
+            .say(r#"SHOW {"page":"/settings/updates?install=1"}"#)
+            .await;
+        settle().await;
+        assert_eq!(
+            *host.shows.lock().expect("lock"),
+            [None, Some("/settings/updates?install=1".into())]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_show_line_is_ignored_and_core_keeps_running() {
+        let host = running().await;
+        host.core().ready().await;
+        for line in [
+            "SHOW nope",
+            r#"SHOW {"page":"https://x"}"#,
+            r#"SHOW {"page":"//x"}"#,
+        ] {
+            host.core().say(line).await;
+        }
+        settle().await;
+        assert!(host.shows.lock().expect("lock").is_empty());
+        assert!(host.core().alive());
+        assert_eq!(host.status(), CoreStatus::Ready);
+        assert_eq!(host.launched(), 1);
     }
 
     #[tokio::test(start_paused = true)]

@@ -24,6 +24,7 @@ from scribe.core.ports import (
 )
 from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.core.shell_link import LineWriter, ShellLink
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import UpdateService, utc_now
 from scribe.events.bus import EventBus
@@ -71,7 +72,7 @@ _CREDENTIALS_KEPT = "The stored credentials could not be removed."
 
 
 def _log_show_window(page: str | None) -> None:
-    """Until the shell can be asked, which a later change adds."""
+    """For a `Services` built without a shell; `build_services` uses `ShellLink.show`."""
     log.debug("Show window requested")
 
 
@@ -163,7 +164,10 @@ def build_services(
     install_type: InstallType = next(
         (name for name in get_args(InstallType) if name == env.get(INSTALL_TYPE_ENV)), "unknown"
     )
-    tray = TrayMenu(emit)
+    # One writer for every line to the shell, so TRAY and SHOW lines never interleave.
+    writer = LineWriter(emit)
+    tray = TrayMenu(writer.write)
+    shell = ShellLink(writer.write)
     # Neither opens the credential store until it is used.
     vault = KeyringVault(KeyringBackend() if backend is None else backend)
     root = env.get(DATA_DIR_ENV)
@@ -189,6 +193,7 @@ def build_services(
         registry,
         ProviderService(registry, vault, db),
         Onboarding(db),
+        show_window=shell.show,
     )
 
 

@@ -12,6 +12,8 @@ Protocol with the Tauri shell:
   TRAY {"items": [{"id": "<str>", "label": "<str>",
                    "action": "open"|"navigate"|"quit"|"retry"[, "page": "<str>"]}]}
   The shell ignores lines it cannot parse.
+- Whenever the core wants the window forward it prints SHOW {"page": "<str>"} (`page` optional:
+  an app path starting with `/`; the shell ignores malformed lines and any other page).
 - stdout carries only these lines. Logs go to logs/core.log in the data folder.
 - When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
   sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
