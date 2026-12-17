@@ -27,11 +27,12 @@ import secrets
 import socket
 import sys
 import threading
+from collections.abc import Callable
 
 import uvicorn
 
 from scribe.logs.redact import REDACTOR
-from scribe.logs.setup import setup_logging
+from scribe.logs.setup import LoggingHandle, setup_logging
 from scribe.server.app import allowed_origins_for, create_app
 from scribe.server.services import Services, build_services
 from scribe.storage.restore import private_folders
@@ -83,12 +84,24 @@ def serve() -> int:
         log.critical("The core stopped unexpectedly", exc_info=True)
         raise
     finally:
-        services.events.close()  # ends any stream still open, before the server's state is gone
-        if services.sender:
-            services.sender.close()
-        services.jobs.stop()  # before the database it uses is closed
-        services.db.close()
-        logs.close()
+        _shut_down(services, logs)
+
+
+def _shut_down(services: Services, logs: LoggingHandle) -> None:
+    """Every step runs, whatever an earlier one raised: the database must still be closed."""
+    steps: list[tuple[str, Callable[[], None]]] = [
+        # Ends any stream still open, before the server's state is gone.
+        ("events", services.events.close),
+        ("notifications", services.sender.close if services.sender else lambda: None),
+        ("jobs", services.jobs.stop),  # before the database it uses is closed
+        ("database", services.db.close),
+    ]
+    for name, step in steps:
+        try:
+            step()
+        except Exception:
+            log.debug("Closing %s failed", name, exc_info=True)
+    logs.close()
 
 
 def _run(services: Services) -> int:

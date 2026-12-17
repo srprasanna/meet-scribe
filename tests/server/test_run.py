@@ -6,6 +6,8 @@ import sys
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -205,3 +207,28 @@ def test_an_empty_token_is_treated_as_absent_so_the_ready_line_says_the_real_one
             assert json.load(resp)["status"] == "ok"
     finally:
         proc.kill()
+
+
+def test_a_failing_sender_close_does_not_skip_the_rest_of_the_shutdown() -> None:
+    closed: list[str] = []
+
+    class Step:
+        def __init__(self, name: str, fail: bool = False) -> None:
+            self._name, self._fail = name, fail
+
+        def _do(self) -> None:
+            closed.append(self._name)
+            if self._fail:
+                raise RuntimeError("boom")
+
+        close = stop = _do
+
+    services = SimpleNamespace(
+        events=Step("events"),
+        sender=Step("sender", fail=True),
+        jobs=Step("jobs"),
+        db=Step("db"),
+    )
+    logs = Step("logs")
+    run._shut_down(cast(Services, services), cast(Any, logs))
+    assert closed == ["events", "sender", "jobs", "db", "logs"]
