@@ -9,9 +9,11 @@ import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
 import OnboardingFlow from './onboarding/OnboardingFlow'
 import ResumeSetup from './onboarding/ResumeSetup'
+import NoticeBanner from './notifications/NoticeBanner'
 import { STEP_COMPONENTS } from './onboarding/steps'
 import DataPage from './pages/DataPage'
 import SettingsPage from './pages/SettingsPage'
+import { useUpdates } from './updates/queries'
 import { useUpdatesStore } from './updates/store'
 import { useAvailable } from './updates/useAvailable'
 
@@ -36,7 +38,8 @@ type Check = { kind: 'checking' } | { kind: 'ok'; version: string } | { kind: 'e
 /** Everything that needs a running core. Mounted again for each core, so it checks again. */
 function Pages({ page, onPage, setup, onSetup }: PagesProps) {
   const core = useCore()
-  const available = useAvailable()
+  const updates = useUpdates()
+  const available = useAvailable(updates.data)
   const postponed = useUpdatesStore((s) => s.postponed)
   const postpone = useUpdatesStore((s) => s.postpone)
   const [check, setCheck] = useState<Check>({ kind: 'checking' })
@@ -106,6 +109,7 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
           </Stack>
         </Banner>
       )}
+      <NoticeBanner />
       {available && available.version !== postponed && page !== '/settings/updates' && (
         <Banner role="status" status="info" mb="4">
           <Stack gap="2" align="flex-start">
@@ -114,7 +118,7 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
               <Button type="button" onClick={() => onPage('/settings/updates')}>
                 See what changed
               </Button>
-              <Button type="button" onClick={postpone}>
+              <Button type="button" onClick={() => postpone(available.version)}>
                 Later
               </Button>
             </HStack>
@@ -154,9 +158,11 @@ function Window() {
   useEffect(() => {
     // A page asked for by the shell, from the tray for one, comes before setup, which stays open
     // for the next start.
-    const subscription = onNavigate((requested) => {
+    const subscription = onNavigate(({ page: requested, install }) => {
       setPage(requested)
       setSetup('away')
+      // Consent comes with the click on the notification's Install; the install still asks the core first.
+      if (install) void useUpdatesStore.getState().requestInstall()
     })
     return () => {
       // A failure to listen means there is no shell, which CoreGate reports.

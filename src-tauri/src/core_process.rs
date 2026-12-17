@@ -23,11 +23,14 @@ use tokio::time::{Instant, sleep, timeout};
 
 use crate::process_tree::{self, CoreEvent, ProcessTree};
 use crate::restart::RestartPolicy;
+use crate::show;
 use crate::tray::{self, TrayModel};
+use crate::window;
 
 const TOKEN_ENV: &str = "SCRIBE_CORE_TOKEN";
 const DATA_DIR_ENV: &str = "SCRIBE_DATA_DIR";
 const INSTALL_TYPE_ENV: &str = "SCRIBE_INSTALL_TYPE";
+const UPDATE_FEED_ENV: &str = "SCRIBE_UPDATE_FEED";
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a core may take to shut down once its stdin is closed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
@@ -199,6 +202,8 @@ trait Host: Send + Sync + 'static {
     fn launch(&self) -> Result<Launched, String>;
     fn status_changed(&self);
     fn menu_changed(&self);
+    /// Brings the window forward, on this page if given.
+    fn show(&self, page: Option<String>);
     /// Where the user can find the logs.
     fn log_dir(&self) -> String;
 }
@@ -224,10 +229,14 @@ impl Host for AppHost {
             log::warn!("{e}");
             PathBuf::new()
         });
-        let command = core_command(app)?
+        let mut command = core_command(app)?
             .env(TOKEN_ENV, &token)
             .env(DATA_DIR_ENV, data_dir)
             .env(INSTALL_TYPE_ENV, install_type_name(bundle_type()));
+        // Absent when the config has no endpoint: the core then reports checks as not set up.
+        if let Some(feed) = update_feed(app.config().plugins.0.get("updater")) {
+            command = command.env(UPDATE_FEED_ENV, feed);
+        }
         // The core is a child of `uv` or of the PyInstaller bootloader, so only killing the
         // whole tree is sure to end it.
         let (events, tree) = process_tree::spawn(command.into()).map_err(|e| format!("spawn failed: {e}"))?;
@@ -245,6 +254,15 @@ impl Host for AppHost {
 
     fn menu_changed(&self) {
         tray::refresh(&self.0);
+    }
+
+    fn show(&self, page: Option<String>) {
+        window::show_main(&self.0);
+        if let Some(page) = page
+            && let Err(e) = self.0.emit(tray::NAVIGATE_EVENT, page)
+        {
+            log::warn!("could not open the page: {e}");
+        }
     }
 
     fn log_dir(&self) -> String {
@@ -483,6 +501,8 @@ async fn watch_core<H: Host>(
                     } else if let Some(menu) = tray::parse_menu(&line) {
                         host.state().set_menu(menu);
                         host.menu_changed();
+                    } else if let Some(request) = show::parse_show(&line) {
+                        host.show(request.page);
                     }
                 }
             }
@@ -541,6 +561,16 @@ fn install_type_name(bundle: Option<BundleType>) -> &'static str {
     }
 }
 
+/// The first endpoint the updater plugin is configured with: where the core checks for updates.
+fn update_feed(updater: Option<&serde_json::Value>) -> Option<String> {
+    updater?
+        .get("endpoints")?
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn new_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
@@ -550,6 +580,22 @@ fn new_token() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_feed_env_comes_from_updater_config() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid config");
+        let feed = update_feed(config.pointer("/plugins/updater"));
+        assert_eq!(
+            feed.as_deref(),
+            Some("https://github.com/srprasanna/meet-scribe/releases/latest/download/latest.json")
+        );
+        let two = serde_json::json!({"endpoints": ["https://a.example/x", "https://b.example/y"]});
+        assert_eq!(update_feed(Some(&two)).as_deref(), Some("https://a.example/x"));
+        assert_eq!(update_feed(Some(&serde_json::json!({"endpoints": []}))), None);
+        assert_eq!(update_feed(Some(&serde_json::json!({"endpoints": [1]}))), None);
+        assert_eq!(update_feed(None), None);
+    }
 
     #[test]
     fn install_type_name_covers_every_arm() {
@@ -680,6 +726,7 @@ mod tests {
         linger: Arc<AtomicBool>,
         ignores_stdin: Arc<AtomicBool>,
         broken: Arc<AtomicBool>,
+        shows: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     impl Host for FakeHost {
@@ -717,6 +764,10 @@ mod tests {
         }
 
         fn menu_changed(&self) {}
+
+        fn show(&self, page: Option<String>) {
+            self.shows.lock().expect("lock").push(page);
+        }
 
         fn log_dir(&self) -> String {
             "the-logs".into()
@@ -1023,6 +1074,39 @@ mod tests {
         host.core().say("READY nonsense").await;
         settle().await;
         assert_eq!(host.core().done_to(), ["killed"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn show_line_asks_host_to_show_window_with_page() {
+        let host = running().await;
+        host.core().ready().await;
+        host.core().say("SHOW {}").await;
+        host.core()
+            .say(r#"SHOW {"page":"/settings/updates?install=1"}"#)
+            .await;
+        settle().await;
+        assert_eq!(
+            *host.shows.lock().expect("lock"),
+            [None, Some("/settings/updates?install=1".into())]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn malformed_show_line_is_ignored_and_core_keeps_running() {
+        let host = running().await;
+        host.core().ready().await;
+        for line in [
+            "SHOW nope",
+            r#"SHOW {"page":"https://x"}"#,
+            r#"SHOW {"page":"//x"}"#,
+        ] {
+            host.core().say(line).await;
+        }
+        settle().await;
+        assert!(host.shows.lock().expect("lock").is_empty());
+        assert!(host.core().alive());
+        assert_eq!(host.status(), CoreStatus::Ready);
+        assert_eq!(host.launched(), 1);
     }
 
     #[tokio::test(start_paused = true)]

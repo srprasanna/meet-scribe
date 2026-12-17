@@ -63,7 +63,8 @@ class FileStore:
     def paused(self) -> Iterator[None]:
         """Waits for the files being saved, and keeps new ones waiting until the block ends. For
         replacing the files folder. One caller at a time. Lock order: `ProviderService.paused`,
-        which can wait for the user, then this, then `Database.locked`.
+        which can wait for the user, `JobRunner.paused`, `Onboarding.paused`, then this, then
+        `Database.locked`.
         """
         with self._gate:
             self._gate.wait_for(lambda: not self._paused)

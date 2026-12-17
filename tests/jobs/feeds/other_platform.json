@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "notes": "Mac only.",
+  "platforms": {
+    "darwin-aarch64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.2.0.app.tar.gz"}
+  }
+}

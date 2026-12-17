@@ -1,0 +1,15 @@
+import { keysFor } from './invalidation'
+
+test('a job change refetches the list and that job', () => {
+  expect(keysFor({ type: 'job.changed', job_id: 4, kind: 'k', status: 'failed' })).toEqual([['jobs'], ['jobs', 4]])
+})
+test('a settings change refetches its area', () => {
+  expect(keysFor({ type: 'settings.changed', area: 'updates' })).toEqual([['updates']])
+  expect(keysFor({ type: 'settings.changed', area: 'notifications' })).toEqual([['notifications']])
+})
+test('an update change refetches updates', () => {
+  expect(keysFor({ type: 'update.changed' })).toEqual([['updates']])
+})
+test('a notices change refetches notices', () => {
+  expect(keysFor({ type: 'notices.changed' })).toEqual([['notices']])
+})

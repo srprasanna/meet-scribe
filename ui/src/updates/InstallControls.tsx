@@ -1,6 +1,6 @@
 import { Box, Button, HStack, Link, Stack, Text } from '@chakra-ui/react'
 import { RELEASES_URL, openReleases } from '../api/updates'
-import { useUpdatesStore } from './store'
+import { useUpdatesStore, type UpdatesView } from './store'
 
 export function ReleasesLink() {
   return (
@@ -18,8 +18,7 @@ export function ReleasesLink() {
 }
 
 /** What the user can do about the update found: install it, wait, or get it by hand. */
-export default function InstallControls() {
-  const view = useUpdatesStore((s) => s.view)
+export default function InstallControls({ view, version }: { view: UpdatesView | undefined; version: string }) {
   const update = useUpdatesStore((s) => s.update)
   const install = useUpdatesStore((s) => s.install)
   const startInstall = useUpdatesStore((s) => s.startInstall)
@@ -80,7 +79,7 @@ export default function InstallControls() {
         <Button size="sm" disabled={busy || !!blocked} onClick={() => void startInstall()}>
           {install.phase === 'failed' ? 'Try again' : 'Install'}
         </Button>
-        <Button size="sm" variant="outline" disabled={busy} onClick={postpone}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => postpone(version)}>
           Later
         </Button>
       </HStack>

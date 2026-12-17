@@ -1,0 +1,21 @@
+import type { QueryKey } from '@tanstack/react-query'
+import type { z } from 'zod'
+import { zEventEnvelope } from '../api/events.zod'
+
+/** Any event the core sends; generated from the API's `EventEnvelope`. */
+export const coreEventSchema = zEventEnvelope
+export type CoreEvent = z.infer<typeof coreEventSchema>
+
+/** The queries an event says may be out of date. Events only prompt a refetch; they carry no data to store. */
+export function keysFor(event: CoreEvent): QueryKey[] {
+  switch (event.type) {
+    case 'job.changed':
+      return [['jobs'], ['jobs', event.job_id]]
+    case 'settings.changed':
+      return [[event.area]]
+    case 'update.changed':
+      return [['updates']]
+    case 'notices.changed':
+      return [['notices']]
+  }
+}

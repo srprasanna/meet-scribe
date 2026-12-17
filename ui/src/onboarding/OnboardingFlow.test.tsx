@@ -55,6 +55,8 @@ function fakeCore(initial: View) {
     if (path === '/data') {
       return Response.json({ state: core.damaged ? 'damaged' : 'ok', problem: core.damaged ? 'Damaged.' : null, folder })
     }
+    if (path === '/notices') return Response.json([])
+    if (path === '/notifications/settings') return Response.json({ categories: [] })
     if (path === '/onboarding' && request.method === 'GET') {
       return core.onboardingFails ? Response.json({}, { status: 503 }) : Response.json(core.view)
     }

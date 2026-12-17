@@ -65,7 +65,13 @@ Database(Path({str(db_dir / "scribe.db")!r}), Path({str(script_location)!r})).op
 def test_a_new_database_has_the_current_schema(tmp_path: Path) -> None:
     db = opened(tmp_path)
     assert db.state is DataState.OK and db.problem is None
-    assert tables(tmp_path / "scribe.db") == {"settings", "files", "alembic_version"}
+    assert tables(tmp_path / "scribe.db") == {
+        "settings",
+        "files",
+        "jobs",
+        "job_schedules",
+        "alembic_version",
+    }
     assert user_version(tmp_path) == latest_generation()
     # Nothing was upgraded, so there is no copy, and the temporary file is gone.
     assert [p.name for p in tmp_path.iterdir()] == ["scribe.db"]

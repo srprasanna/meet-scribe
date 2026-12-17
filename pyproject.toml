@@ -8,9 +8,13 @@ requires-python = ">=3.15,<3.16"
 dependencies = [
     "alembic>=1.20.1",
     "fastapi>=0.165.2",
+    "httpx2>=2.18.1",
+    "jeepney>=0.9 ; sys_platform == 'linux'",
     "keyring>=25.7.0",
     "sqlalchemy>=2.1",
+    "tzdata>=2026.6",
     "uvicorn>=0.32",
+    "windows-toasts>=1.3 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -24,7 +28,6 @@ dev = [
     "pytest>=8",
     "ruff>=0.8",
     "pyright>=1.1.390",
-    "httpx2>=2.18.1",
 ]
 
 [build-system]
@@ -45,7 +48,13 @@ select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
 include = ["src", "tests", "scripts"]
 pythonVersion = "3.15"
 typeCheckingMode = "standard"
-strict = ["src/scribe/core", "src/scribe/providers"]
+strict = [
+  "src/scribe/core",
+  "src/scribe/providers",
+  "src/scribe/jobs",
+  "src/scribe/events",
+  "src/scribe/notifications",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

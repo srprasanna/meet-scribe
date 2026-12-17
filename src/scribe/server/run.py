@@ -12,6 +12,8 @@ Protocol with the Tauri shell:
   TRAY {"items": [{"id": "<str>", "label": "<str>",
                    "action": "open"|"navigate"|"quit"|"retry"[, "page": "<str>"]}]}
   The shell ignores lines it cannot parse.
+- Whenever the core wants the window forward it prints SHOW {"page": "<str>"} (`page` optional:
+  an app path starting with `/`; the shell ignores malformed lines and any other page).
 - stdout carries only these lines. Logs go to logs/core.log in the data folder.
 - When launched with SCRIBE_CORE_TOKEN set (by the shell or CI), exits when stdin closes, so the
   sidecar never outlives its parent. Without the token (run by hand) stdin is not watched.
@@ -25,11 +27,12 @@ import secrets
 import socket
 import sys
 import threading
+from collections.abc import Callable
 
 import uvicorn
 
 from scribe.logs.redact import REDACTOR
-from scribe.logs.setup import setup_logging
+from scribe.logs.setup import LoggingHandle, setup_logging
 from scribe.server.app import allowed_origins_for, create_app
 from scribe.server.services import Services, build_services
 from scribe.storage.restore import private_folders
@@ -37,6 +40,22 @@ from scribe.storage.restore import private_folders
 log = logging.getLogger(__name__)
 
 TOKEN_ENV = "SCRIBE_CORE_TOKEN"
+
+
+class _Server(uvicorn.Server):
+    """Ends the event streams before waiting for connections to close.
+
+    A stream stays open until the core ends it, so without this a graceful shutdown (stdin
+    closed, a signal) would wait on every open window.
+    """
+
+    def __init__(self, config: uvicorn.Config, services: Services) -> None:
+        super().__init__(config)
+        self._services = services
+
+    async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+        self._services.events.close()
+        await super().shutdown(sockets)
 
 
 def _watch_stdin(server: uvicorn.Server) -> None:
@@ -65,8 +84,24 @@ def serve() -> int:
         log.critical("The core stopped unexpectedly", exc_info=True)
         raise
     finally:
-        services.db.close()
-        logs.close()
+        _shut_down(services, logs)
+
+
+def _shut_down(services: Services, logs: LoggingHandle) -> None:
+    """Every step runs, whatever an earlier one raised: the database must still be closed."""
+    steps: list[tuple[str, Callable[[], None]]] = [
+        # Ends any stream still open, before the server's state is gone.
+        ("events", services.events.close),
+        ("notifications", services.sender.close if services.sender else lambda: None),
+        ("jobs", services.jobs.stop),  # before the database it uses is closed
+        ("database", services.db.close),
+    ]
+    for name, step in steps:
+        try:
+            step()
+        except Exception:
+            log.debug("Closing %s failed", name, exc_info=True)
+    logs.close()
 
 
 def _run(services: Services) -> int:
@@ -83,7 +118,7 @@ def _run(services: Services) -> int:
     app = create_app(token, services, allowed_origins_for(services.install_type))
     # log_config=None: uvicorn's errors go to the handlers set up above.
     config = uvicorn.Config(app, log_config=None, log_level="warning", access_log=False)
-    server = uvicorn.Server(config)
+    server = _Server(config, services)
 
     ready: dict[str, object] = {"port": port}
     if env_token is None:
@@ -95,5 +130,7 @@ def _run(services: Services) -> int:
     if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()
 
+    services.schedule_jobs()
+    services.jobs.start()
     server.run(sockets=[sock])
     return 0

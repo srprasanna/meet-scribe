@@ -1,0 +1,9 @@
+{
+  "version": "v0.2.0",
+  "notes": "Faster start.\n\n- Fixes a crash.",
+  "pub_date": "2026-12-01T10:00:00Z",
+  "platforms": {
+    "windows-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.2.0.exe"},
+    "linux-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.2.0.AppImage"}
+  }
+}

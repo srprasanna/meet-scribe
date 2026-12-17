@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::core_process::{self, CoreState, CoreStatus};
 use crate::window;
 
-const NAVIGATE_EVENT: &str = "ui://navigate";
+pub const NAVIGATE_EVENT: &str = "ui://navigate";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]

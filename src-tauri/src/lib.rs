@@ -5,6 +5,7 @@ mod autostart;
 mod core_process;
 mod process_tree;
 mod restart;
+mod show;
 mod tray;
 mod window;
 

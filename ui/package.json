@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "typecheck": "tsc -b",
     "test": "vitest run",
-    "gen:api": "openapi-typescript ../build/openapi.json -o src/api/schema.d.ts"
+    "gen:api": "openapi-typescript ../build/openapi.json -o src/api/schema.d.ts && openapi-ts"
   },
   "dependencies": {
     "@chakra-ui/react": "^3.38.0",
@@ -31,6 +31,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "^0.99.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.6",

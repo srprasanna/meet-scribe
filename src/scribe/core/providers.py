@@ -176,11 +176,12 @@ class ProviderService:
         Waits for those under way, except for a vendor being asked. A save asked for before the
         block ends is refused, or it would put credentials back.
 
-        Lock order: this, then `Onboarding.paused`, then `FileStore.paused`, then
-        `Database.locked`. This one is first because it can wait without limit for the credential
-        store, which must not happen while files are kept from being saved: delete-all removes the
-        credentials inside this block alone, and takes the others only afterwards. Operations take
-        the database's lock while they hold it.
+        Lock order: this, then `JobRunner.paused`, then `Onboarding.paused`, then
+        `FileStore.paused`, then `Database.locked`. This one is first because it can wait without
+        limit for the credential store, which must not happen while files are kept from being
+        saved: delete-all removes the credentials inside this block and the jobs' pause alone (so
+        that a job that will not stop refuses it with nothing deleted), and takes the others only
+        afterwards. Operations take the database's lock while they hold it.
         """
         with self._lock:
             self._pauses += 1
