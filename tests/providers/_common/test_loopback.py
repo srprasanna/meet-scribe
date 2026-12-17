@@ -161,3 +161,196 @@ def test_second_request_after_success_not_served() -> None:
 def test_wait_before_start_is_an_error() -> None:
     with pytest.raises(RuntimeError):
         LoopbackListener(STATE).wait()
+
+
+# --- fix round 1 -----------------------------------------------------------------------------
+
+
+def _raw(base: str, payload: bytes, *, read: bool = True) -> bytes:
+    port = int(base.rsplit(":", 1)[1].rstrip("/"))
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(payload)
+        if not read:
+            return b""
+        chunks: list[bytes] = []
+        while chunk := s.recv(4096):
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def _status(raw: bytes) -> int:
+    return int(raw.split(b" ", 2)[1])
+
+
+def test_client_disconnect_still_delivers_code() -> None:
+    import struct
+
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, out = _waiter(listener)
+    port = listener.address[1]
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    s.sendall(f"GET /?code=abc&state={STATE} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    s.close()  # RST: the reply cannot be written
+    t.join(2)
+    assert not t.is_alive()
+    assert out[0].code == "abc"
+    assert _refused(base)
+
+
+def test_close_from_another_thread_ends_wait_as_cancelled() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, out = _waiter(listener)
+    threading.Timer(0.1, listener.close).start()
+    t.join(2)
+    assert out == [LoopbackResult(code=None, error=None, outcome="cancelled")]
+    assert _refused(base)
+
+
+def test_deadline_enforced_without_wait() -> None:
+    listener = LoopbackListener(STATE, timeout_s=0.2)
+    base = listener.start()
+    for _ in range(100):
+        if _refused(base):
+            break
+        threading.Event().wait(0.05)
+    assert _refused(base)
+    assert listener.wait().outcome == "timeout"
+
+
+def test_start_after_close_raises_and_close_before_start_is_noop() -> None:
+    listener = LoopbackListener(STATE)
+    listener.close()
+    listener.close()
+    with pytest.raises(RuntimeError):
+        listener.start()
+
+
+def test_concurrent_close_both_return_after_port_closed() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    seen: list[bool] = []
+
+    def closer() -> None:
+        listener.close()
+        seen.append(_refused(base))
+
+    threads = [threading.Thread(target=closer) for _ in range(2)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(5)
+    assert seen == [True, True]
+
+
+def test_repr_hides_secrets() -> None:
+    from scribe.providers._common.oauth import new_pkce
+
+    r = LoopbackResult(code="topsecretcode", error="vendortext", outcome="code")
+    assert "topsecretcode" not in repr(r) and "vendortext" not in repr(r)
+    p = new_pkce()
+    assert p.verifier not in repr(p)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [None, "localhost:{port}", "LOCALHOST:{port}", "127.0.0.1.:{port}", "127.0.0.1:{port}@evil"],
+)
+def test_bad_host_variants_refused_and_keep_waiting(host: str | None) -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, _ = _waiter(listener)
+    port = listener.address[1]
+    lines = f"GET /?code=x&state={STATE} HTTP/1.1\r\n"
+    if host:
+        lines += f"Host: {host.format(port=port)}\r\n"
+    raw = _raw(base, (lines + "Connection: close\r\n\r\n").encode())
+    assert _status(raw) == 400
+    assert t.is_alive()
+    listener.cancel()
+    t.join(5)
+
+
+def test_host_checked_before_method_and_path() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    try:
+        assert _get(base, "", host="evil:1", path="/other")[0] == 400
+        assert _get(base, "", host="evil:1", method="POST")[0] == 400
+    finally:
+        listener.close()
+
+
+def test_second_valid_request_before_wait_returns_is_refused() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    assert _get(base, f"code=one&state={STATE}")[0] == 200
+    try:
+        status = _get(base, f"code=two&state={STATE}")[0]
+        assert status == 400
+    except OSError:
+        pass  # already closed is also fine
+    assert listener.wait().code == "one"
+
+
+def test_duplicate_state_refused() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, _ = _waiter(listener)
+    assert _get(base, f"code=x&state={STATE}&state={STATE}")[0] == 400
+    assert t.is_alive()
+    listener.cancel()
+    t.join(5)
+
+
+def test_right_state_without_code_or_error_keeps_waiting() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, _ = _waiter(listener)
+    assert _get(base, f"state={STATE}")[0] == 400
+    assert t.is_alive()
+    listener.cancel()
+    t.join(5)
+
+
+def test_error_and_code_gives_denied_without_code() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, out = _waiter(listener)
+    _get(base, f"code=abc&error=access_denied&state={STATE}")
+    t.join(5)
+    assert out == [LoopbackResult(code=None, error="access_denied", outcome="denied")]
+
+
+def test_cancel_before_wait_and_after_success() -> None:
+    a = LoopbackListener(STATE)
+    a.start()
+    a.cancel()
+    assert a.wait().outcome == "cancelled"
+    b = LoopbackListener(STATE)
+    base = b.start()
+    _get(base, f"code=k&state={STATE}")
+    b.cancel()
+    assert b.wait().code == "k"
+
+
+def test_malformed_requests_get_static_page_without_banner() -> None:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    try:
+        _, ref = _get(base, "", path="/other")
+        for payload in (
+            b"GET / HTTP/9.9\r\n\r\n",
+            b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n",
+            b"BREW /pot HTTP/1.1\r\n\r\n",
+            b"G\x00\x01E T\r\n\r\n",
+        ):
+            raw = _raw(base, payload)
+            head, _, body = raw.partition(b"\r\n\r\n")
+            assert body == ref
+            assert b"Python" not in head and b"BaseHTTP" not in head
+            assert b"9.9" not in raw and b"BREW" not in raw
+    finally:
+        listener.close()

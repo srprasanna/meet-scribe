@@ -8,7 +8,7 @@ import base64
 import hashlib
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _VERIFIER_BYTES = 48  # token_urlsafe(48) is 64 characters; RFC 7636 allows 43-128.
@@ -17,7 +17,7 @@ _STATE_BYTES = 32  # token_urlsafe(32) is 43 characters.
 
 @dataclass(frozen=True)
 class Pkce:
-    verifier: str
+    verifier: str = field(repr=False)
     challenge: str
 
 

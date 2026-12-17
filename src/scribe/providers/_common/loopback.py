@@ -4,22 +4,24 @@ Binds ``127.0.0.1`` on a random port and accepts exactly one valid result, then 
 
 Request rules (a refused request never ends the wait):
 
-* ``Host`` must be ``127.0.0.1:<port>`` (DNS-rebinding guard), else 400.
+* ``Host`` must be exactly ``127.0.0.1:<port>`` (DNS-rebinding guard), else 400; checked first.
 * Only ``GET`` (else 405) on ``/`` (else 404).
 * ``state`` must be present, appear once and match (``hmac.compare_digest``), else 400.
 * A right-state request carrying neither ``code`` nor ``error`` is refused with 400.
 
-Responses are fixed static HTML; no request parameter is ever echoed. This module logs
+Responses are fixed static HTML (also for malformed requests); nothing from the request is
+echoed and no server banner is sent. This module logs
 nothing: ``code`` and ``state`` are secrets.
 
 ``LoopbackResult.error`` holds the vendor's ``error`` text (truncated). It is vendor text:
 callers must not log or display it; branch on ``outcome`` only.
 """
 
+import contextlib
 import hmac
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Literal, override
 from urllib.parse import parse_qs, urlsplit
@@ -46,20 +48,27 @@ _REFUSED_PAGE = (
 
 @dataclass(frozen=True)
 class LoopbackResult:
-    code: str | None
-    error: str | None
+    code: str | None = field(repr=False)
+    error: str | None = field(repr=False)
     outcome: Outcome
 
 
 class LoopbackListener:
+    """Lifecycle: ``start()`` once; ``close()`` before ``start()`` is a no-op but makes a later
+    ``start()`` raise. The ``timeout_s`` deadline counts from ``start()`` and is enforced by a
+    daemon timer, whether or not ``wait()`` is running. ``close()`` ends a blocked ``wait()``
+    with ``cancelled`` unless an outcome was already recorded (the first outcome wins)."""
+
     def __init__(self, expected_state: str, timeout_s: float = 600.0) -> None:
         self._state = expected_state
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
+        self._close_lock = threading.Lock()
         self._done = threading.Event()
         self._result: LoopbackResult | None = None
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._timer: threading.Timer | None = None
         self._deadline = 0.0
         self._closed = False
 
@@ -71,11 +80,30 @@ class LoopbackListener:
         return str(host), int(port)
 
     def start(self) -> str:
-        if self._server is not None:
-            raise RuntimeError("listener already started")
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("listener is closed")
+            if self._server is not None:
+                raise RuntimeError("listener already started")
+            self._server = self._make_server()
+            self._deadline = time.monotonic() + self._timeout_s
+            self._thread = threading.Thread(
+                target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+            )
+            self._thread.start()
+            self._timer = threading.Timer(self._timeout_s, self._expire)
+            self._timer.daemon = True
+            self._timer.start()
+        return f"http://{_HOST}:{self.address[1]}/"
+
+    def _make_server(self) -> ThreadingHTTPServer:
         listener = self
 
         class Handler(BaseHTTPRequestHandler):
+            server_version = "loopback"
+            sys_version = ""
+            timeout = 5
+
             def _reply(self, status: int, body: bytes) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -86,12 +114,26 @@ class LoopbackListener:
                 self.end_headers()
                 self.wfile.write(body)
 
+            @override
+            def send_error(
+                self, code: int, message: str | None = None, explain: str | None = None
+            ) -> None:
+                self.close_connection = True
+                with contextlib.suppress(OSError):
+                    self._reply(code, _REFUSED_PAGE)
+
             def _handle(self) -> None:
-                if self.command != "GET":
-                    self._reply(405, _REFUSED_PAGE)
-                    return
+                try:
+                    self._dispatch()
+                except OSError:
+                    self.close_connection = True
+
+            def _dispatch(self) -> None:
                 if self.headers.get("Host") != f"{_HOST}:{listener.address[1]}":
                     self._reply(400, _REFUSED_PAGE)
+                    return
+                if self.command != "GET":
+                    self._reply(405, _REFUSED_PAGE)
                     return
                 parts = urlsplit(self.path)
                 if parts.path != "/":
@@ -106,7 +148,6 @@ class LoopbackListener:
                     return
                 codes = query.get("code", [])
                 errors = query.get("error", [])
-                result: LoopbackResult
                 if errors:
                     result = LoopbackResult(None, errors[0][:_MAX_ERROR_LEN], "denied")
                     page = _DENIED_PAGE
@@ -119,8 +160,9 @@ class LoopbackListener:
                 if not listener._claim(result):
                     self._reply(400, _REFUSED_PAGE)
                     return
-                self._reply(200, page)
+                # Deliver the result before writing: a dropped connection must not lose it.
                 listener._done.set()
+                self._reply(200, page)
 
             do_GET = _handle
             do_POST = _handle
@@ -136,49 +178,59 @@ class LoopbackListener:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
+            allow_reuse_address = False
 
-        self._server = Server((_HOST, 0), Handler)
-        self._deadline = time.monotonic() + self._timeout_s
-        self._thread = threading.Thread(
-            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
-        )
-        self._thread.start()
-        return f"http://{_HOST}:{self.address[1]}/"
+        return Server((_HOST, 0), Handler)
 
     def _claim(self, result: LoopbackResult) -> bool:
-        """Record the first outcome only; later ones are refused."""
+        """Record the first outcome only; refused after it or after the deadline."""
         with self._lock:
             if self._result is not None:
+                return False
+            if time.monotonic() >= self._deadline and self._server is not None:
+                self._result = LoopbackResult(None, None, "timeout")
+                self._done.set()
                 return False
             self._result = result
             return True
 
+    def _expire(self) -> None:
+        self._claim(LoopbackResult(None, None, "timeout"))
+        self._done.set()
+        self.close()
+
     def wait(self) -> LoopbackResult:
-        """Block until a valid result, ``cancel()`` or the timeout; then close the port."""
+        """Block until a valid result, ``cancel()``, ``close()`` or the timeout; closes the port."""
         if self._server is None:
             raise RuntimeError("listener not started")
-        self._done.wait(max(0.0, self._deadline - time.monotonic()))
-        self._claim(LoopbackResult(None, None, "timeout"))
+        self._done.wait()
         self.close()
         with self._lock:
             assert self._result is not None
             return self._result
 
     def cancel(self) -> None:
-        """Safe from any thread: ends ``wait()`` with ``cancelled`` unless it already ended."""
+        """Safe from any thread: ends ``wait()`` with ``cancelled`` unless already ended."""
         self._claim(LoopbackResult(None, None, "cancelled"))
         self._done.set()
 
     def close(self) -> None:
-        """Stop listening and free the port. Idempotent."""
-        with self._lock:
-            if self._closed:
+        """Stop listening and free the port; ends a blocked ``wait()`` as ``cancelled``.
+
+        Idempotent. Every call returns only after the port is closed.
+        """
+        with self._close_lock:
+            with self._lock:
+                self._closed = True
+                server, thread, timer = self._server, self._thread, self._timer
+            if server is None:
                 return
-            self._closed = True
-            server, thread = self._server, self._thread
-        if server is None:
-            return
-        server.shutdown()
-        server.server_close()
-        if thread is not None:
-            thread.join(timeout=5)
+            if self._result is None:
+                self._claim(LoopbackResult(None, None, "cancelled"))
+            self._done.set()
+            if timer is not None:
+                timer.cancel()
+            if thread is not None and thread.is_alive():
+                server.shutdown()
+                thread.join(timeout=5)
+            server.server_close()
