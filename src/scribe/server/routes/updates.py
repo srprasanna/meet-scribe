@@ -34,8 +34,6 @@ class UpdateFound(BaseModel):
 
 class UpdatesInfo(BaseModel):
     auto_check: bool
-    check_due: bool
-    """Whether an automatic check should run now. Never while the settings cannot be read."""
     last_success: datetime | None
     install_type: InstallType
     self_updating: bool
@@ -57,7 +55,6 @@ def updates(services: Running) -> UpdatesInfo:
     found = view.available
     return UpdatesInfo(
         auto_check=view.auto_check,
-        check_due=view.check_due,
         last_success=view.last_success,
         install_type=view.install_type,
         self_updating=view.self_updating,

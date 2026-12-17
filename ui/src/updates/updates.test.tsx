@@ -1,8 +1,7 @@
 import { act, fireEvent, screen } from '@testing-library/react'
-import { StrictMode } from 'react'
 import createClient from 'openapi-fetch'
 import { vi } from 'vitest'
-import type { CoreClient } from '../api/client'
+import { CoreContext, type CoreClient } from '../api/client'
 import type { CoreStatus } from '../api/shell'
 import type { components, paths } from '../api/schema'
 import {
@@ -15,7 +14,8 @@ import {
 } from '../api/updates'
 import UpdatesPage from '../pages/UpdatesPage'
 import { renderWithProviders } from '../test-utils'
-import { POLL_MS, resetUpdatesStore } from './store'
+import { CoreFreeUpdatePanel } from './UpdatePanel'
+import { resetUpdatesStore } from './store'
 import { UpdatesRunner } from './UpdatesRunner'
 
 vi.mock('../api/updates')
@@ -24,7 +24,6 @@ type View = components['schemas']['UpdatesInfo']
 
 const base: View = {
   auto_check: true,
-  check_due: false,
   last_success: null,
   install_type: 'nsis',
   self_updating: true,
@@ -64,14 +63,25 @@ const order: string[] = []
 
 const found = (version: string, body?: string) => ({ version, body }) as never
 
+/** Lets the queries answer: the fake core takes a few turns of the event loop. */
+const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))))
+
 async function show(core: CoreClient | null, coreState: CoreStatus['state'] = core ? 'ready' : 'failed') {
-  return await act(async () =>
+  const view = await act(async () =>
     renderWithProviders(
       <UpdatesRunner core={core} coreState={coreState}>
-        <UpdatesPage />
+        {core ? (
+          <CoreContext value={core}>
+            <UpdatesPage />
+          </CoreContext>
+        ) : (
+          <CoreFreeUpdatePanel />
+        )}
       </UpdatesRunner>,
     ),
   )
+  await settle()
+  return view
 }
 
 const click = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
@@ -82,93 +92,23 @@ beforeEach(() => {
   resetUpdatesStore()
 })
 
-test('an automatic check that is due runs once and its failure raises no alert but is posted', async () => {
-  const core = fakeCore({ check_due: true })
-  vi.mocked(checkForUpdate).mockRejectedValue(new Error('offline'))
+test('test_updates_page_shows_available_version_from_query', async () => {
+  const core = fakeCore({ available: { version: '0.2.0', notes: 'Fixes things' } })
   await show(core.client)
-  expect(checkForUpdate).toHaveBeenCalledTimes(1)
-  expect(core.posted).toEqual([{ ok: false }])
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  expect(screen.queryByText(/up to date/)).not.toBeInTheDocument()
-})
-
-test('no check is made when none is due, such as when automatic checks are off', async () => {
-  const core = fakeCore({ check_due: false, auto_check: false })
-  await show(core.client)
-  expect(checkForUpdate).not.toHaveBeenCalled()
-  expect(core.posted).toEqual([])
-})
-
-test('an automatic check that finds an update posts it with its notes, and shows it', async () => {
-  const core = fakeCore({ check_due: true })
-  vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Fixes things'))
-  await show(core.client)
-  expect(core.posted).toEqual([{ ok: true, available: { version: '0.2.0', notes: 'Fixes things' } }])
   expect(screen.getByText('Version 0.2.0 is available.')).toBeInTheDocument()
   expect(screen.getByText('Fixes things')).toBeInTheDocument()
+  expect(checkForUpdate).not.toHaveBeenCalled()
 })
 
-test('a failed post is not retried at once, whatever the core says is due', async () => {
-  const core = fakeCore({ check_due: true })
-  core.failPost = true
-  vi.mocked(checkForUpdate).mockResolvedValue(null)
+test('test_check_now_posts_result_and_invalidates', async () => {
+  const core = fakeCore()
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Fixes things'))
   await show(core.client)
-  expect(checkForUpdate).toHaveBeenCalledTimes(1)
-})
-
-test('asks the core again every 15 minutes', async () => {
-  vi.useFakeTimers()
-  try {
-    const core = fakeCore()
-    await show(core.client)
-    const before = core.gets
-    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)))
-    expect(core.gets).toBe(before + 1)
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-test('remounting under StrictMode starts one poll interval', async () => {
-  vi.useFakeTimers()
-  try {
-    const core = fakeCore()
-    await act(async () =>
-      renderWithProviders(
-        <StrictMode>
-          <UpdatesRunner core={core.client} coreState="ready">
-            <UpdatesPage />
-          </UpdatesRunner>
-        </StrictMode>,
-      ),
-    )
-    const before = core.gets
-    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS)))
-    expect(core.gets).toBe(before + 1)
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-test('unmounting stops polling and removes the focus listener', async () => {
-  vi.useFakeTimers()
-  try {
-    const core = fakeCore()
-    const view = await show(core.client)
-    // While mounted, focus asks the core again.
-    let before = core.gets
-    await act(async () => void window.dispatchEvent(new Event('focus')))
-    expect(core.gets).toBe(before + 1)
-    view.unmount()
-    before = core.gets
-    await act(async () => {
-      window.dispatchEvent(new Event('focus'))
-      await vi.advanceTimersByTimeAsync(POLL_MS)
-    })
-    expect(core.gets).toBe(before)
-  } finally {
-    vi.useRealTimers()
-  }
+  const before = core.gets
+  await click('Check for updates')
+  expect(core.posted).toEqual([{ ok: true, available: { version: '0.2.0', notes: 'Fixes things' } }])
+  expect(core.gets).toBeGreaterThan(before)
+  expect(screen.getByText('Version 0.2.0 is available.')).toBeInTheDocument()
 })
 
 test('a manual check says the app is up to date', async () => {
@@ -299,7 +239,7 @@ describe('installing', () => {
     expect(installAndRelaunch).not.toHaveBeenCalled()
   })
 
-  test('a recording disables Install and says why', async () => {
+  test('test_install_blocked_by_recording_shows_reason', async () => {
     await available({ install_allowed: false, blocked_reason: 'A recording is in progress.' })
     expect(screen.getByRole('button', { name: 'Install' })).toBeDisabled()
     expect(screen.getByText('A recording is in progress.')).toBeInTheDocument()

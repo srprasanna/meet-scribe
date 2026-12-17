@@ -8,15 +8,19 @@ import { UpdatesRunner } from './UpdatesRunner'
 
 vi.mock('../api/updates')
 
-function fakeCore(autoCheck: boolean, put: () => Promise<unknown>) {
-  const PUT = vi.fn(put)
+function fakeCore(initial: boolean, put: () => Promise<unknown>) {
+  let autoCheck = initial
+  const PUT = vi.fn(async (_path: string, init: { body: { auto_check: boolean } }) => {
+    const answer = (await put()) as { response: { ok: boolean } }
+    if (answer.response.ok) autoCheck = init.body.auto_check
+    return answer
+  })
   const GET = vi.fn(async (path: string) =>
     path === '/updates/settings'
       ? { data: { auto_check: autoCheck }, response: { ok: true } }
       : {
           data: {
             auto_check: autoCheck,
-            check_due: false,
             last_success: null,
             install_type: 'nsis',
             self_updating: true,
@@ -44,6 +48,7 @@ async function show(client: CoreClient) {
       </CoreContext>,
     ),
   )
+  await screen.findByRole('checkbox', { name: /check for updates automatically/i })
 }
 
 const box = () => screen.getByRole('checkbox', { name: /check for updates automatically/i })

@@ -781,8 +781,6 @@ export interface components {
         UpdatesInfo: {
             /** Auto Check */
             auto_check: boolean;
-            /** Check Due */
-            check_due: boolean;
             /** Last Success */
             last_success: string | null;
             /**

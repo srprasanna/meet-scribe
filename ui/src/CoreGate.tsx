@@ -5,7 +5,7 @@ import { createCoreClient, getCoreEndpoint } from './api/core'
 import { CoreQueryProvider } from './api/CoreQueryProvider'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import { Banner } from './components/Banner'
-import UpdatePanel from './updates/UpdatePanel'
+import { CoreFreeUpdatePanel } from './updates/UpdatePanel'
 import { useUpdatesStore } from './updates/store'
 import { UpdatesRunner } from './updates/UpdatesRunner'
 
@@ -149,7 +149,7 @@ function CoreView({
             </Stack>
           </Banner>
           {/* An update may be what repairs it. */}
-          <UpdatePanel />
+          <CoreFreeUpdatePanel />
         </>
       )
     case 'ready':

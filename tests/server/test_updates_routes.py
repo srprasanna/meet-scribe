@@ -51,12 +51,11 @@ def test_a_choice_is_not_saved_while_the_data_is_being_replaced(
 def test_updates_view_and_result(client_with: ClientWith, tmp_path: Path) -> None:
     client, _ = client_with(tmp_path, install_type="nsis")
     view = client.get("/updates").json()
-    assert view["check_due"] is True and view["available"] is None
+    assert view["available"] is None
     assert view["install_allowed"] is True and view["install_type"] == "nsis"
     body = {"ok": True, "available": {"version": "0.2.0", "notes": "<b>x</b>"}}
     assert client.post("/updates/result", json=body).status_code == 204
     view = client.get("/updates").json()
-    assert view["check_due"] is False
     assert view["available"] == {"version": "0.2.0", "notes": "<b>x</b>"}
     assert view["last_success"] is not None
 
@@ -67,11 +66,16 @@ def test_recording_blocks_install(client_with: ClientWith, tmp_path: Path) -> No
     assert view["install_allowed"] is False and view["blocked_reason"]
 
 
-def test_updates_with_unusable_data_are_not_due(client_with: ClientWith) -> None:
+def test_updates_info_has_no_check_due(client_with: ClientWith, tmp_path: Path) -> None:
+    client, _ = client_with(tmp_path)
+    assert "check_due" not in client.get("/updates").json()
+
+
+def test_updates_with_unusable_data_still_answer(client_with: ClientWith) -> None:
     client, _ = client_with(None)
     response = client.get("/updates")
     assert response.status_code == 200
-    assert response.json()["check_due"] is False
+    assert "check_due" not in response.json()
 
 
 def test_a_result_is_not_taken_while_data_is_replaced(

@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { open, save } from '@tauri-apps/plugin-dialog'
+import { parseNavigateTarget, type NavigateTarget } from '../updates/navigate'
 
 /** Mirrors `CoreStatus` in `src-tauri/src/core_process.rs`. */
 export type CoreStatus =
@@ -16,9 +17,12 @@ export const getCoreStatus = () => invoke<CoreStatus>('core_status')
 export const onCoreStatus = (cb: (status: CoreStatus) => void): Promise<UnlistenFn> =>
   listen<CoreStatus>('core://status', (event) => cb(event.payload))
 
-/** The shell asks for a page, for example from the tray menu. */
-export const onNavigate = (cb: (page: string) => void): Promise<UnlistenFn> =>
-  listen<string>('ui://navigate', (event) => cb(event.payload))
+/** The shell asks for a page, for example from the tray menu. Anything that is not a target we follow is ignored. */
+export const onNavigate = (cb: (target: NavigateTarget) => void): Promise<UnlistenFn> =>
+  listen<unknown>('ui://navigate', (event) => {
+    const target = parseNavigateTarget(event.payload)
+    if (target) cb(target)
+  })
 
 export const retryCore = () => invoke<void>('retry_core')
 

@@ -54,58 +54,13 @@ class Rig:
         return [i["id"] for i in json.loads(self.tray_lines[-1].removeprefix("TRAY "))["items"]]
 
 
-def test_a_check_is_due_at_start() -> None:
-    assert Rig().service.view().check_due is True
-
-
 def test_building_the_service_does_not_touch_the_tray() -> None:
     assert Rig().tray_lines == []
 
 
-def test_not_due_23_hours_after_an_attempt_and_due_at_24() -> None:
-    rig = Rig()
-    rig.service.record_result(True, None)
-    rig.clock.now = START + timedelta(hours=23)
-    assert rig.service.view().check_due is False
-    rig.clock.now = START + timedelta(hours=24)
-    assert rig.service.view().check_due is True
-
-
-def test_a_failed_attempt_also_waits_a_day() -> None:
-    rig = Rig()
-    rig.service.record_result(False, None)
-    assert rig.service.view().check_due is False
-
-
-def test_a_new_launch_checks_again() -> None:
-    rig = Rig()
-    rig.service.record_result(True, None)
-    assert rig.make().view().check_due is True
-
-
-def test_never_due_when_off() -> None:
-    rig = Rig()
-    rig.service.set_auto_check(False)
-    assert rig.service.view().check_due is False
-    rig.clock.now = START + timedelta(days=30)
-    view = rig.service.view()
-    assert view.check_due is False and view.auto_check is False
-
-
-def test_unreadable_settings_are_not_due_and_do_not_raise() -> None:
+def test_unreadable_settings_do_not_raise() -> None:
     view = Rig(settings=Unreadable()).service.view()
-    assert view.check_due is False
     assert view.last_success is None
-
-
-def test_a_clock_that_goes_back_is_neither_stuck_nor_always_due() -> None:
-    rig = Rig()
-    rig.service.record_result(True, None)
-    rig.clock.now = START - timedelta(days=10)
-    assert rig.service.view().check_due is False
-    assert rig.service.view().check_due is False
-    rig.clock.now = START - timedelta(days=10) + timedelta(hours=24)
-    assert rig.service.view().check_due is True
 
 
 def test_a_failed_result_keeps_the_last_success_and_the_update() -> None:
@@ -145,8 +100,6 @@ def test_a_success_that_cannot_be_kept_records_nothing() -> None:
         rig.service.record_result(True, AvailableUpdate("0.2.0", None))
     assert rig.service.view().available is None
     assert rig.tray_lines == []
-    # The attempt still counts, or every poll would find a check due.
-    assert rig.service.view().check_due is False
 
 
 def test_recording_blocks_the_install_with_a_reason() -> None:
@@ -266,3 +219,7 @@ def test_reset_forgets_the_notified_version_and_tells_the_observer() -> None:
     service.record_result(True, AvailableUpdate("2.0.0", None))
     assert observer.calls.count("announce 2.0.0") == 2
     assert observer.calls[2] == "changed"
+
+
+def test_updates_view_has_no_check_due() -> None:
+    assert not hasattr(Rig().service.view(), "check_due")

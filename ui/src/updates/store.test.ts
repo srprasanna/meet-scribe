@@ -11,7 +11,6 @@ type View = components['schemas']['UpdatesInfo']
 
 const base: View = {
   auto_check: true,
-  check_due: false,
   last_success: null,
   install_type: 'nsis',
   self_updating: true,
@@ -68,15 +67,42 @@ test("checkNow sets 'available' and posts /updates/result", async () => {
   expect(core.posted).toEqual([{ ok: true, available: { version: '0.2.0', notes: 'Fixes things' } }])
 })
 
-test("a failed automatic check leaves status unchanged; a manual one sets 'failed'", async () => {
-  const core = fakeCore({ check_due: true })
+test("a failed check sets 'failed' and is posted", async () => {
+  const core = fakeCore()
   store().attach(core.client, 'ready')
   vi.mocked(checkForUpdate).mockRejectedValue(new Error('offline'))
-  await store().poll()
-  await vi.waitFor(() => expect(core.posted).toEqual([{ ok: false }]))
-  expect(store().status).toBe('idle')
   await store().checkNow()
+  expect(core.posted).toEqual([{ ok: false }])
   expect(store().status).toBe('failed')
+})
+
+test('requestInstall gets the update first, then downloads and installs', async () => {
+  const core = fakeCore()
+  store().attach(core.client, 'ready')
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
+  vi.mocked(downloadUpdate).mockImplementation(async () => void order.push('download'))
+  vi.mocked(installAndRelaunch).mockImplementation(async () => void order.push('install'))
+  await store().requestInstall()
+  expect(order).toEqual(['download', 'GET /updates', 'install'])
+})
+
+test('requestInstall with the update already found does not check again', async () => {
+  const core = fakeCore()
+  store().attach(core.client, 'ready')
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
+  vi.mocked(downloadUpdate).mockResolvedValue()
+  vi.mocked(installAndRelaunch).mockResolvedValue()
+  await store().checkNow()
+  await store().requestInstall()
+  expect(checkForUpdate).toHaveBeenCalledTimes(1)
+  expect(installAndRelaunch).toHaveBeenCalledTimes(1)
+})
+
+test('requestInstall with nothing to install says up to date and downloads nothing', async () => {
+  vi.mocked(checkForUpdate).mockResolvedValue(null)
+  await store().requestInstall()
+  expect(store().status).toBe('upToDate')
+  expect(downloadUpdate).not.toHaveBeenCalled()
 })
 
 test('startInstall downloads, rechecks install_allowed, then installs', async () => {
@@ -110,7 +136,7 @@ test('postpone records the version and is ignored while installing', async () =>
   vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
   vi.mocked(downloadUpdate).mockResolvedValue()
   await store().checkNow()
-  store().postpone()
+  store().postpone('0.2.0')
   expect(store().postponed).toBe('0.2.0')
 
   resetUpdatesStore()
@@ -120,18 +146,9 @@ test('postpone records the version and is ignored while installing', async () =>
   await store().checkNow()
   void store().startInstall()
   await vi.waitFor(() => expect(store().install).toEqual({ phase: 'installing' }))
-  store().postpone()
+  store().postpone('0.3.0')
   expect(store().postponed).toBeNull()
   expect(store().install).toEqual({ phase: 'installing' })
-})
-
-test('view survives attach(null)', async () => {
-  const core = fakeCore({ install_type: 'appimage' })
-  store().attach(core.client, 'ready')
-  await store().poll()
-  expect(store().view?.install_type).toBe('appimage')
-  store().attach(null, 'restarting')
-  expect(store().view?.install_type).toBe('appimage')
 })
 
 test('resetUpdatesStore clears everything', async () => {
@@ -142,9 +159,9 @@ test('resetUpdatesStore clears everything', async () => {
   vi.mocked(installAndRelaunch).mockRejectedValue(new Error('nope'))
   await store().checkNow()
   await store().startInstall()
-  store().postpone()
+  store().postpone('0.2.0')
   resetUpdatesStore()
-  expect(store()).toMatchObject({ view: undefined, status: 'idle', update: null, install: { phase: 'idle' }, postponed: null })
+  expect(store()).toMatchObject({ status: 'idle', update: null, install: { phase: 'idle' }, postponed: null })
   // The client and the downloaded update are forgotten too: nothing is posted, and a new install downloads again.
   vi.mocked(checkForUpdate).mockResolvedValue(found('0.2.0', 'Notes'))
   core.posted.length = 0

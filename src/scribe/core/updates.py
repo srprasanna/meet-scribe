@@ -4,7 +4,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Protocol
 
 from scribe.core.datadir import InstallType
@@ -16,7 +16,6 @@ log = logging.getLogger(__name__)
 _AUTO_CHECK = "updates.auto_check"
 _LAST_SUCCESS = "updates.last_success"
 _NOTIFIED = "updates.notified_version"
-_INTERVAL = timedelta(hours=24)
 _SELF_UPDATING: frozenset[str] = frozenset({"nsis", "msi", "appimage"})
 _NOT_SELF_UPDATING = (
     "This installation is not updated by the app. Download the new version from the releases page."
@@ -37,7 +36,6 @@ class AvailableUpdate:
 @dataclass(frozen=True)
 class UpdatesView:
     auto_check: bool
-    check_due: bool
     last_success: datetime | None
     install_type: InstallType
     self_updating: bool
@@ -82,7 +80,6 @@ class UpdateService:
         self._tray = tray
         self._clock = clock
         self._lock = threading.Lock()
-        self._last_attempt: datetime | None = None  # this launch only
         self._available: AvailableUpdate | None = None
 
     def auto_check(self) -> bool:
@@ -93,20 +90,13 @@ class UpdateService:
         self._settings.set(_AUTO_CHECK, enabled)
 
     def view(self) -> UpdatesView:
-        """Never raises: unreadable settings only mean that no check is due."""
+        """Never raises: unreadable settings show as the defaults."""
         try:
             auto = self.auto_check()
             last_success = self._read_last_success()
-            readable = True
         except DataUnavailable:
-            auto, last_success, readable = True, None, False
-        now = self._clock()
+            auto, last_success = True, None
         with self._lock:
-            attempt = self._last_attempt
-            if attempt is not None and attempt > now:
-                # The clock went back. Counting from now keeps checks neither stuck nor constant.
-                attempt = self._last_attempt = now
-            due = readable and auto and (attempt is None or now - attempt >= _INTERVAL)
             available = self._available
         self_updating = self._install_type in _SELF_UPDATING
         recording = self._recording.is_recording()
@@ -117,7 +107,6 @@ class UpdateService:
             reason = _RECORDING
         return UpdatesView(
             auto_check=auto,
-            check_due=due,
             last_success=last_success,
             install_type=self._install_type,
             self_updating=self_updating,
@@ -127,14 +116,11 @@ class UpdateService:
         )
 
     def record_result(self, ok: bool, available: AvailableUpdate | None) -> None:
-        """What a check found. A failed one changes nothing but when the next is due.
+        """What a check found. A failed one changes nothing.
 
-        Raises `DataUnavailable` if the success cannot be kept; only the attempt is then recorded.
+        Raises `DataUnavailable` if the success cannot be kept.
         """
         now = self._clock()
-        with self._lock:
-            # First, so that a success that cannot be kept does not leave a check due at every poll.
-            self._last_attempt = now
         if not ok:
             return
         self._settings.set(_LAST_SUCCESS, now.isoformat())

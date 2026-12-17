@@ -6,7 +6,7 @@ import App from './App'
 import type { CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import type { components, paths } from './api/schema'
-import { checkForUpdate } from './api/updates'
+import { checkForUpdate, downloadUpdate, installAndRelaunch } from './api/updates'
 import { pickOpen, pickSave, quitApp, reloadApp } from './api/shell'
 import { renderWithProviders, resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
@@ -40,7 +40,7 @@ function fakeCore(data: DataInfo | undefined) {
     answer: (() => {}) as (body: unknown) => void,
     drop: () => {},
     /** What `/updates` says. */
-    updates: { check_due: false, available: null } as object,
+    updates: { available: null } as object,
   }
   const answer = async (request: Request) => {
     const path = new URL(request.url).pathname
@@ -267,11 +267,10 @@ test('reads the data again after restoring over damaged data', async () => {
   expect(reloadApp).not.toHaveBeenCalled()
 })
 
-test('tells the user of an update found by a check, and shows its notes on the updates page', async () => {
+test('tells the user of an update the core has found, and shows its notes on the updates page', async () => {
   fakeShell()
   const core = fakeCore(usable)
-  core.updates = { check_due: true, available: null }
-  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
+  core.updates = { available: { version: '0.2.0', notes: 'What changed' } }
   renderWithProviders(<App />)
   expect(await screen.findByText('Version 0.2.0 of Meet Scribe is available.')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'See what changed' }))
@@ -281,8 +280,7 @@ test('tells the user of an update found by a check, and shows its notes on the u
 test('Later hides the notice in the main window but the update stays on the updates page', async () => {
   fakeShell()
   const core = fakeCore(usable)
-  core.updates = { check_due: true, available: null }
-  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
+  core.updates = { available: { version: '0.2.0', notes: 'What changed' } }
   renderWithProviders(<App />)
   await screen.findByText('Version 0.2.0 of Meet Scribe is available.')
   fireEvent.click(screen.getByRole('button', { name: 'Later' }))
@@ -290,4 +288,31 @@ test('Later hides the notice in the main window but the update stays on the upda
   fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Updates' }))
   expect(await screen.findByText('Version 0.2.0 is available.')).toBeInTheDocument()
+})
+
+test('test_install_param_valid_starts_install_flow', async () => {
+  const shell = fakeShell()
+  const core = fakeCore(usable)
+  core.updates = { install_allowed: true, self_updating: true, available: null }
+  vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.2.0', body: 'What changed' } as never)
+  vi.mocked(downloadUpdate).mockResolvedValue()
+  vi.mocked(installAndRelaunch).mockResolvedValue()
+  renderWithProviders(<App />)
+  await connected()
+  await act(async () => shell.navigate('/settings/updates?install=1'))
+  await vi.waitFor(() => expect(installAndRelaunch).toHaveBeenCalledTimes(1))
+  expect(await screen.findByText(/Installing Meet Scribe 0\.2\.0/)).toBeInTheDocument()
+  expect(downloadUpdate).toHaveBeenCalledTimes(1)
+})
+
+test('a navigate target that is not ours is ignored', async () => {
+  const shell = fakeShell()
+  const core = fakeCore(usable)
+  core.updates = { install_allowed: true, self_updating: true, available: null }
+  renderWithProviders(<App />)
+  await connected()
+  await act(async () => shell.navigate('/settings/updates?install=2'))
+  await act(async () => shell.navigate('https://example.com'))
+  expect(screen.queryByRole('heading', { name: 'Updates' })).not.toBeInTheDocument()
+  expect(checkForUpdate).not.toHaveBeenCalled()
 })
