@@ -29,7 +29,9 @@ _OTHER_HOSTS: tuple[str, ...] = (
 )
 _OTHER_HOST_PREFIXES: tuple[str, ...] = ("jitsi.", "meet.jitsi.")
 
-_URL_RE = re.compile(r"""https?://[^\s"'<>)]+""", re.IGNORECASE)
+_URL_RE = re.compile(r"""https?://[^\s"'<>)\]}]+""", re.IGNORECASE)
+_UNSAFE_CHARS_RE = re.compile(r"[\x00-\x20\x7f\\]")
+_NETLOC_RE = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
 _TRAILING = ".,;:!?"
 
 
@@ -43,8 +45,14 @@ def _host_matches(host: str, suffix: str) -> bool:
     return host == suffix or host.endswith("." + suffix)
 
 
-def _https_host(url: str) -> str | None:
-    """The lower-cased host of an https URL, or None if it is not a usable https URL."""
+def _safe_https(url: str) -> tuple[str, str] | None:
+    """Validate an https URL; return ``(url with lower-cased scheme, lower-cased host)``.
+
+    Rejects anything a browser might read differently from ``urlsplit``: backslashes, control
+    characters, whitespace, userinfo (``@``) and hosts that are not plain ASCII.
+    """
+    if _UNSAFE_CHARS_RE.search(url):
+        return None
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -52,7 +60,15 @@ def _https_host(url: str) -> str | None:
         return None
     if parts.scheme.lower() != "https" or not host:
         return None
-    return host.lower()
+    if _NETLOC_RE.fullmatch(parts.netloc) is None:
+        return None
+    return "https" + url[len("https") :], host.lower()
+
+
+def _https_host(url: str) -> str | None:
+    """The lower-cased host of a safe https URL, or None."""
+    safe = _safe_https(url)
+    return safe[1] if safe else None
 
 
 def _platform_of(host: str) -> Platform | None:
@@ -72,7 +88,7 @@ def _urls_in(text: str | None) -> list[str]:
     if not text:
         return []
     found = (m.group(0).rstrip(_TRAILING) for m in _URL_RE.finditer(text))
-    return [u for u in found if _https_host(u) is not None]
+    return [safe[0] for u in found if (safe := _safe_https(u)) is not None]
 
 
 def _pick(urls: list[str], *, accept_unrecognised: bool) -> JoinInfo | None:
@@ -106,8 +122,13 @@ def extract_join(
 
 
 def join_key(url: str) -> str:
-    """Normalised form of a join URL for dedupe only; never use it to open a link."""
-    parts = urlsplit(url.strip())
-    host = (parts.hostname or "").lower()
-    path = parts.path.rstrip("/")
-    return f"{parts.scheme.lower()}://{host}{path}"
+    """Normalised form of a join URL for dedupe only; never use it to open a link.
+
+    Total: a malformed or unsafe URL yields its stripped, lower-cased text.
+    """
+    stripped = url.strip()
+    safe = _safe_https(stripped)
+    if safe is None:
+        return stripped.lower()
+    path = urlsplit(stripped).path.rstrip("/")
+    return f"https://{safe[1]}{path}"
