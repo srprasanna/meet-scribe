@@ -26,7 +26,12 @@ from scribe.core.ports import (
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import ProviderKind, ProviderRegistry, VendorDeclaration
+from scribe.core.registry import (
+    ProviderKind,
+    ProviderRegistry,
+    UnknownVendor,
+    VendorDeclaration,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -57,11 +62,6 @@ class MissingFields(Exception):
     def __init__(self, fields: list[str]) -> None:
         super().__init__("Required values are missing.")
         self.fields = fields
-
-
-class UnknownVendor(Exception):
-    def __init__(self) -> None:
-        super().__init__("This vendor is not available.")
 
 
 class NotConfigured(Exception):

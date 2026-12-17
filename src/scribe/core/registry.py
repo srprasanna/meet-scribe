@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import cast
+from typing import Literal, cast
 
 from scribe.core.ports import ConnectionTester
 
@@ -59,6 +59,38 @@ class VendorDeclaration:
     tester: ConnectionTester | None = None
     sign_in: OAuthSignIn | None = None
     multi_account: bool = False
+
+
+class UnknownVendor(Exception):
+    def __init__(self) -> None:
+        super().__init__("This vendor is not available.")
+
+
+class MissingRegistration(Exception):
+    """No complete app registration: `fields` are the required ids that are missing."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__("The app registration is incomplete.")
+        self.fields = fields
+
+
+def registration_for(
+    vendor: VendorDeclaration, own: Mapping[str, str]
+) -> tuple[Registration, Literal["own", "builtin"]]:
+    """The user's own registration if complete, else the vendor's built-in one."""
+    if vendor.sign_in is None:
+        raise UnknownVendor
+    declared = {field.id for field in vendor.sign_in.registration}
+    missing = [
+        field.id
+        for field in vendor.sign_in.registration
+        if field.required and not own.get(field.id, "").strip()
+    ]
+    if not missing:
+        return Registration({key: value for key, value in own.items() if key in declared}), "own"
+    if vendor.sign_in.default_registration is not None:
+        return vendor.sign_in.default_registration, "builtin"
+    raise MissingRegistration(missing)
 
 
 class ProviderRegistry:
