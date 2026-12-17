@@ -773,3 +773,90 @@ def test_the_tray_update_item_goes_after_an_error_midway(
     with pytest.raises(RuntimeError):
         delete_all(services)
     assert "9.9.9" not in lines[-1]
+
+
+def test_every_calendar_table_is_empty_after_delete_all(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import func, select
+
+    from scribe.core.calendar_types import (
+        CalendarInfo,
+        Platform,
+        RuleAction,
+        RuleScope,
+        SourceEvent,
+    )
+    from scribe.storage.calendar import CalendarStore
+    from scribe.storage.models import Base
+    from tests.storage.helpers import opened
+
+    paths = DataPaths(tmp_path / "data")
+    assert paths.prepare() is None
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    db = opened(paths.db_dir)
+    calendar = CalendarStore(db)
+    account = calendar.add_account(
+        vendor_id="google",
+        address="me@example.com",
+        display_name="Me",
+        client_id="id",
+        authority=None,
+        registration_source="own",
+        now=now,
+    )
+    calendar.replace_calendars(account.id, [CalendarInfo("cal", "Main", True)])
+    calendar.set_watched(account.id, ["cal"])
+    start = now + timedelta(days=1)
+    calendar.apply_events(
+        account.id,
+        "cal",
+        [
+            SourceEvent(
+                account_id=account.id,
+                calendar_id="cal",
+                event_id="e1",
+                etag=None,
+                ical_uid="u",
+                series_key="u",
+                dedupe_key="u",
+                title="Standup",
+                start=start,
+                end=start + timedelta(hours=1),
+                organiser_name="Org",
+                organiser_address="org@example.com",
+                platform=Platform.NONE,
+                join_url=None,
+            )
+        ],
+        [],
+        replace_all=False,
+    )
+    calendar.add_rule(RuleScope.SERIES, "u", RuleAction.NEVER, now)
+    calendar.add_rule(RuleScope.ORGANISER, "org@example.com", RuleAction.ALWAYS, now)
+    calendar_tables = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name.startswith(("calendar_", "meeting", "reminder_"))
+    ]
+    assert {t.name for t in calendar_tables} == {
+        "calendar_accounts",
+        "calendar_watched",
+        "meetings",
+        "meeting_sources",
+        "reminder_rules",
+    }
+    with db.session() as session:
+        assert all(session.scalar(select(func.count()).select_from(t)) for t in calendar_tables)
+    db.close()
+
+    assert remove_data(paths) == []
+
+    fresh = opened(paths.db_dir)
+    try:
+        with fresh.session() as session:
+            assert [
+                session.scalar(select(func.count()).select_from(t)) for t in calendar_tables
+            ] == [0] * len(calendar_tables)
+    finally:
+        fresh.close()

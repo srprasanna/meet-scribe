@@ -24,6 +24,9 @@ from scribe.core.calendar_types import (
     MarkedBy,
     MeetingRecord,
     RemindState,
+    RuleAction,
+    RuleRecord,
+    RuleScope,
     SourceEvent,
     SourceRef,
     WatchedCalendar,
@@ -33,6 +36,7 @@ from scribe.storage.models import (
     CalendarAccountRow,
     MeetingRow,
     MeetingSourceRow,
+    RuleRow,
     WatchedCalendarRow,
 )
 
@@ -101,6 +105,16 @@ def _fields(event: SourceEvent) -> dict[str, object]:
         "join_url": event.join_url,
         "join_key": event.join_url or "",
     }
+
+
+def _rule_key(scope: RuleScope, key: str) -> str:
+    """An organiser's address is stored lower-cased (Python's `lower`, never SQLite's, which
+    only knows ASCII) so that one address is one rule; a series key is kept exactly.
+    """
+    key = key.strip().lower() if scope is RuleScope.ORGANISER else key
+    if not key:
+        raise ValueError("a rule needs a key")
+    return key
 
 
 def _chunks[T](items: Sequence[T]) -> Iterable[Sequence[T]]:
@@ -667,3 +681,64 @@ class CalendarStore:
             snooze_until=_text(until),
             reminded_for_start_utc=None,
         )
+
+    def add_rule(self, scope: RuleScope, key: str, action: RuleAction, now: datetime) -> RuleRecord:
+        """Makes the rule for this scope and key, replacing the one there was (it gets a new id).
+
+        Only an explicit call makes a rule. An organiser's address is matched ignoring case.
+        """
+        stamp = _text(now)  # before the session: refuse early
+        key = _rule_key(scope, key)
+        with self._db.session() as session:
+            session.execute(delete(RuleRow).where(RuleRow.scope == scope.value, RuleRow.key == key))
+            row = RuleRow(
+                id=uuid4().hex,
+                scope=scope.value,
+                key=key,
+                action=action.value,
+                created_at=stamp,
+            )
+            session.add(row)
+            session.flush()
+            return RuleRecord.model_validate(row, from_attributes=True)
+
+    def list_rules(self) -> list[RuleRecord]:
+        """All rules, oldest first."""
+        with self._db.session() as session:
+            rows = session.scalars(select(RuleRow).order_by(RuleRow.created_at, RuleRow.id))
+            return [RuleRecord.model_validate(row, from_attributes=True) for row in rows]
+
+    def delete_rule(self, rule_id: str) -> RuleRecord | None:
+        """Deletes the rule and returns it; None if there was none."""
+        with self._db.session() as session:
+            row = session.get(RuleRow, rule_id)
+            if row is None:
+                return None
+            record = RuleRecord.model_validate(row, from_attributes=True)
+            session.delete(row)
+            return record
+
+    def meetings_matching(self, scope: RuleScope, key: str, start_from: datetime) -> list[str]:
+        """Ids of the meetings starting at or after `start_from` that this rule would apply to:
+        those with this series key, or this organiser address (ignoring case). Each meeting once,
+        however many accounts it came from, ordered by start.
+        """
+        low = _text(start_from)
+        wanted = key.strip().lower()
+        if scope is RuleScope.SERIES:
+            if not key:
+                return []
+            match = MeetingRow.series_key == key
+        else:
+            if not wanted:
+                return []
+            match = MeetingRow.organiser_address != ""
+        with self._db.session() as session:
+            found = session.execute(
+                select(MeetingRow.id, MeetingRow.organiser_address)
+                .where(MeetingRow.start_utc >= low, match)
+                .order_by(MeetingRow.start_utc, MeetingRow.dedupe_key, MeetingRow.id)
+            ).all()
+        if scope is RuleScope.SERIES:
+            return [row.id for row in found]
+        return [row.id for row in found if row.organiser_address.strip().lower() == wanted]
