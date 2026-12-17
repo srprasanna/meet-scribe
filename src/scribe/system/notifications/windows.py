@@ -30,12 +30,14 @@ class _WinToaster:
     """The only code that touches `windows_toasts`."""
 
     def __init__(self) -> None:
-        from windows_toasts import InteractableWindowsToaster
+        from windows_toasts import (  # pyright: ignore[reportMissingImports]
+            InteractableWindowsToaster,
+        )
 
         self._toaster = InteractableWindowsToaster(APP_NAME, APP_ID)
 
     def show(self, notification: Notification, on_activated: Callable[[str | None], None]) -> None:
-        from windows_toasts import (
+        from windows_toasts import (  # pyright: ignore[reportMissingImports]
             NotificationSetting,
             Toast,
             ToastActivatedEventArgs,
