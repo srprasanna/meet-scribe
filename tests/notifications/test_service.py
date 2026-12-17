@@ -221,3 +221,21 @@ def test_fallback_log_is_below_info(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.INFO, logger="scribe.notifications.service"):
         h.service.notify("updates", "Title", "Body text")
     assert caplog.records == []
+
+
+def test_turning_a_category_off_takes_down_its_notices() -> None:
+    h = Harness(FakeNotifier(available=False))
+    h.service.notify("updates", "Update ready", "x")
+    h.events.clear()
+    h.service.set_enabled("updates", False)
+    assert h.service.notices() == []
+    assert h.events == [SettingsChanged(area="notifications"), NoticesChanged()]
+
+
+def test_turning_a_category_on_keeps_notices_and_publishes_no_notice_event() -> None:
+    h = Harness(FakeNotifier(available=False))
+    h.service.notify("updates", "Update ready", "x")
+    h.events.clear()
+    h.service.set_enabled("updates", True)
+    assert len(h.service.notices()) == 1
+    assert h.events == [SettingsChanged(area="notifications")]

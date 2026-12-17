@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, StrictBool
 
-from scribe.events.models import SettingsChanged
+from scribe.events.models import NoticesChanged, SettingsChanged
 from scribe.notifications.service import Notice
 from scribe.server.errors import ERROR_RESPONSES, require_services
 from scribe.server.services import Services
@@ -70,8 +70,10 @@ def notification_settings(services: Running) -> NotificationSettings:
 def save_notification_setting(category: str, change: CategoryChange, services: Running) -> None:
     # Held apart from delete all and restore, or the choice could land in the new data.
     with services.onboarding.changing():
-        services.notifications.set_enabled(category, change.enabled, announce=False)
+        removed = services.notifications.set_enabled(category, change.enabled, announce=False)
     services.events.publish(SettingsChanged(area="notifications"))
+    if removed:
+        services.events.publish(NoticesChanged())
 
 
 @router.get("/notices", operation_id="notices")

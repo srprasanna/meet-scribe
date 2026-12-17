@@ -112,12 +112,25 @@ class NotificationService:
             return known.default
         return value if isinstance(value, bool) else known.default
 
-    def set_enabled(self, category: str, enabled: bool, *, announce: bool = True) -> None:
-        """`announce=False` leaves the event to the caller, which may hold a lock meanwhile."""
+    def set_enabled(self, category: str, enabled: bool, *, announce: bool = True) -> bool:
+        """Turning a category off also takes down its notices still showing in the app.
+
+        `announce=False` leaves the events to the caller, which may hold a lock meanwhile; the
+        result says whether notices were removed (the caller then announces `NoticesChanged`).
+        """
         known = self._category(category)
         self._settings.set("notifications." + known.id, enabled)
+        removed = False
+        if not enabled:
+            with self._lock:
+                kept = [n for n in self._notices if n.category != known.id]
+                removed = len(kept) != len(self._notices)
+                self._notices = kept
         if announce:
             self._publish(SettingsChanged(area="notifications"))
+            if removed:
+                self._publish(NoticesChanged())
+        return removed
 
     def categories_view(self) -> list[tuple[NotificationCategory, bool]]:
         return [(c, self.is_enabled(c.id)) for c in self._categories.values()]

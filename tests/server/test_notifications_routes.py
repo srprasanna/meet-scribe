@@ -108,3 +108,13 @@ def test_unknown_notice_or_action_is_404(client_with: ClientWith, tmp_path: Path
     response = client.post(f"/notices/{notice_id}/actions/nope")
     assert response.status_code == 404 and response.json()["code"] == "unknown-action"
     assert ran == [] and len(client.get("/notices").json()) == 1
+
+
+def test_turning_a_category_off_removes_its_notices_and_says_so(
+    client_with: ClientWith, tmp_path: Path
+) -> None:
+    client, services, _ = _with_notice(client_with, tmp_path)
+    seen = capture(services)
+    assert client.put("/notifications/settings/updates", json={"enabled": False}).status_code == 204
+    assert client.get("/notices").json() == []
+    assert seen == [SettingsChanged(area="notifications"), NoticesChanged()]
