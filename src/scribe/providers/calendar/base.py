@@ -13,6 +13,7 @@ entries hold counts and problem names only, at DEBUG.
 
 import abc
 import contextlib
+import contextvars
 import logging
 import threading
 import time
@@ -92,6 +93,21 @@ _refresh_locks: dict[str, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
 
 
+# The provider whose own `_token_request` call is running in this thread (context), if any:
+# `_post_token` is refused anywhere else. A context variable, so other threads never see it.
+_token_request_by: contextvars.ContextVar[object | None] = contextvars.ContextVar(
+    "calendar_token_request_by", default=None
+)
+_TOKEN_GRANTS = frozenset({"authorization_code", "refresh_token"})
+
+
+class WriteRefused(AssertionError):
+    """A request that could write was about to leave the machine; it was not sent."""
+
+    def __init__(self) -> None:
+        super().__init__("no writes")
+
+
 def _refresh_lock(account_id: str) -> threading.Lock:
     with _refresh_locks_guard:
         return _refresh_locks.setdefault(account_id, threading.Lock())
@@ -99,7 +115,7 @@ def _refresh_lock(account_id: str) -> threading.Lock:
 
 class ReadOnlyHttp:
     """The HTTP client vendor hooks use. It sends GET requests only: anything else raises
-    `AssertionError("no writes")` before it is sent. An answer that is not a success raises
+    `WriteRefused("no writes")` before it is sent. An answer that is not a success raises
     `ProviderProblem`, classified by the vendor's `_classify_error`.
     """
 
@@ -133,7 +149,7 @@ class ReadOnlyHttp:
 
     def send(self, request: httpx2.Request) -> httpx2.Response:
         if request.method != "GET":
-            raise AssertionError("no writes")
+            raise WriteRefused
         return self.__exchange(request)
 
 
@@ -194,7 +210,7 @@ class CalendarProvider(abc.ABC):
         with self.__public():
             # A code is used once: only a rate-limited exchange (never processed) is repeated.
             tokens = self.__call(
-                lambda: self._token_request(registration, grant),
+                lambda: self.__request_tokens(registration, grant),
                 retry=frozenset({VendorProblem.RATE_LIMITED}),
             )
             identity = self.__call(lambda: self._identity(tokens))
@@ -308,13 +324,27 @@ class CalendarProvider(abc.ABC):
         return self.__clock()
 
     def _post_token(self, url: str, data: Mapping[str, str]) -> httpx2.Response:
-        """POST a form to the vendor's token endpoint: the only request that is not a GET."""
+        """POST a form to the vendor's token endpoint: the only request that is not a GET.
+
+        Only from `_token_request` while the base runs it, and only for a code or refresh
+        grant; anything else raises `WriteRefused` and sends nothing.
+        """
+        if _token_request_by.get() is not self or data.get("grant_type") not in _TOKEN_GRANTS:
+            raise WriteRefused
         request = self.__client.build_request(
             "POST", url, data=dict(data), headers={"Accept": "application/json"}, timeout=TIMEOUT_S
         )
         return self.__exchange(request, follow_redirects=False)
 
     # --- Internals. ---
+
+    def __request_tokens(self, registration: Registration, grant: Grant) -> TokenResponse:
+        """Run `_token_request` with the token POST allowed for its duration, in this context."""
+        allowed = _token_request_by.set(self)
+        try:
+            return self._token_request(registration, grant)
+        finally:
+            _token_request_by.reset(allowed)
 
     def __exchange(
         self, request: httpx2.Request, follow_redirects: bool | None = None
@@ -357,8 +387,9 @@ class CalendarProvider(abc.ABC):
     def __call[T](self, hook: Callable[[], T], retry: frozenset[VendorProblem] = _RETRIED) -> T:
         """Run a hook, trying again (at most `MAX_TRIES` in all) when the problem is in `retry`.
 
-        Anything else a hook raises becomes `ProviderProblem(OTHER)`, except the no-writes guard
-        and vault errors, which are not the vendor's.
+        Anything else a hook raises, a vendor's own `AssertionError` included, becomes
+        `ProviderProblem(OTHER)`, except the no-writes guard and vault errors, which are not
+        the vendor's.
         """
         attempt = 1
         while True:
@@ -375,7 +406,7 @@ class CalendarProvider(abc.ABC):
                 _log.debug("Calendar vendor %s; trying again in %.1f s.", problem.problem, wait)
                 self.__sleep(wait)
                 attempt += 1
-            except AssertionError, StoreError, NotSupported:
+            except WriteRefused, StoreError, NotSupported:
                 raise
             except Exception as error:
                 _log.debug("A calendar vendor hook failed: %s.", type(error).__name__)
@@ -403,7 +434,7 @@ class CalendarProvider(abc.ABC):
                 return _access(tokens)
             registration = self.__registration(account)
             grant = RefreshGrant(refresh_token=tokens.refresh_token)
-            fresh = self.__call(lambda: self._token_request(registration, grant))
+            fresh = self.__call(lambda: self.__request_tokens(registration, grant))
             self.__secrets.save_tokens(
                 account.id,
                 StoredTokens(
@@ -471,10 +502,11 @@ class CalendarProvider(abc.ABC):
                 )
                 return SyncResult(events, removed, page.position, full)
             cursor = page.next_page
-        # A vendor whose pages never end: keep what was read, and no position, so that the
-        # next sync starts over with a full read.
+        # A vendor whose pages never end: what was read is only upserted (never `full`, so the
+        # caller deletes nothing), and no position is kept, as one would skip the unread pages;
+        # the next sync starts over with a full read.
         _log.warning("A calendar read stopped after %d pages.", MAX_PAGES)
-        return SyncResult(events, removed, None, full)
+        return SyncResult(events, removed, None, full=False)
 
     def __event(self, raw: object) -> CalendarEvent | None:
         """The hook's event if it is usable: an id, aware times, an end not before its start."""

@@ -15,10 +15,13 @@ import pytest
 from scribe.core.calendar_types import (
     AccountRecord,
     AccountState,
+    Grant,
     Platform,
     ProviderProblem,
+    RawCalendar,
     RawChanges,
     StoredTokens,
+    TokenResponse,
     VendorProblem,
     WatchedCalendar,
     Window,
@@ -30,7 +33,7 @@ from scribe.core.ports import (
     VendorUnreachable,
 )
 from scribe.core.registry import Registration
-from scribe.providers.calendar.base import MAX_PAGES, ReadOnlyHttp
+from scribe.providers.calendar.base import MAX_PAGES, ReadOnlyHttp, WriteRefused
 from tests.fakes.calendar_vendor import (
     FAKE_BASE,
     FakeAccountSecrets,
@@ -591,7 +594,8 @@ def test_pages_are_followed(secrets: FakeAccountSecrets) -> None:
 def test_a_next_link_that_never_ends_stops_at_the_page_cap(
     secrets: FakeAccountSecrets, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Review Focus 1: the read stops, keeps what it read, and keeps no position."""
+    """Review Focus 1: the read stops, keeps what it read, keeps no position, and is not
+    `full` (the caller must not replace the calendar with a partial read)."""
     server = Server()
     server.on_json("GET", EVENTS_PATH, _page([_event("e0")], next_page=f"{FAKE_BASE}/page"))
     counter = iter(range(1, 1000))
@@ -606,8 +610,24 @@ def test_a_next_link_that_never_ends_stops_at_the_page_cap(
     assert len(server.paths()) == 50
     assert len(result.events) == 50
     assert result.position is None
-    assert result.full is True
+    assert result.full is False
     assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_a_capped_incremental_read_keeps_no_position(secrets: FakeAccountSecrets) -> None:
+    server = Server()
+
+    def forever(_: httpx2.Request) -> httpx2.Response:
+        # Every page also offers a position: none may be kept, as it would skip unread pages.
+        body = _page([_event()], next_page=f"{FAKE_BASE}/delta?pos=more")
+        body["position"] = "https://fake.test/delta?pos=skips-pages"
+        return _json(body)
+
+    server.on("GET", "/delta", forever)
+    result = _sync(_provider(server, secrets), position=f"{FAKE_BASE}/delta?pos=old")
+    assert len(server.paths()) == MAX_PAGES
+    assert result.position is None
+    assert result.full is False
 
 
 def test_bad_events_are_skipped_and_the_rest_kept(secrets: FakeAccountSecrets) -> None:
@@ -775,7 +795,7 @@ def test_a_write_request_is_never_sent(
     secrets: FakeAccountSecrets, cls: type[FakeCalendarProvider]
 ) -> None:
     server = _server_with_events()
-    with pytest.raises(AssertionError, match="no writes"):
+    with pytest.raises(WriteRefused, match="no writes"):
         _sync(_provider(server, secrets, cls=cls))
     assert server.requests == []
 
@@ -865,3 +885,96 @@ def test_retry_after_as_a_date_is_honoured(secrets: FakeAccountSecrets) -> None:
     sleeper = Sleeper()
     _sync(_provider(server, secrets, sleeper=sleeper))
     assert sleeper.waits == [5]
+
+
+# --- The token POST is only for token requests ---
+
+
+class _PostsFromChanges(FakeCalendarProvider):
+    def _fetch_changes(
+        self, http: ReadOnlyHttp, token: str, calendar_id: str, position: str | None, window: Window
+    ) -> RawChanges:
+        self._post_token(
+            f"{FAKE_BASE}/calendars/{calendar_id}/events/e1/accept", {"grant_type": "refresh_token"}
+        )
+        return RawChanges()
+
+
+class _PostsFromCalendars(FakeCalendarProvider):
+    def _fetch_calendars(self, http: ReadOnlyHttp, token: str) -> list[RawCalendar]:
+        self._post_token(f"{FAKE_BASE}/calendars", {"name": "new"})
+        return []
+
+
+def test_a_data_hook_cannot_use_the_token_post(secrets: FakeAccountSecrets) -> None:
+    server = _server_with_events()
+    with pytest.raises(WriteRefused, match="no writes"):
+        _sync(_provider(server, secrets, cls=_PostsFromChanges))
+    with pytest.raises(WriteRefused, match="no writes"):
+        _provider(server, secrets, cls=_PostsFromCalendars).list_calendars(_account())
+    assert server.requests == []
+
+
+def test_the_token_post_is_refused_outside_the_base(secrets: FakeAccountSecrets) -> None:
+    server = _server_with_events()
+    provider = _provider(server, secrets)
+    with pytest.raises(WriteRefused, match="no writes"):
+        provider._post_token(f"{FAKE_BASE}/token", {"grant_type": "refresh_token"})
+    assert server.requests == []
+
+
+class _OtherGrant(FakeCalendarProvider):
+    def _token_request(self, registration: Registration, grant: Grant) -> TokenResponse:
+        self._post_token(f"{FAKE_BASE}/token", {"grant_type": "client_credentials"})
+        raise AssertionError("not reached")
+
+
+def test_the_token_post_needs_a_code_or_refresh_grant() -> None:
+    server = _server_with_events()
+    provider = _provider(server, FakeAccountSecrets(), cls=_OtherGrant)
+    with pytest.raises(WriteRefused, match="no writes"):
+        provider.complete_sign_in(REGISTRATION, "code", "verifier", REDIRECT)
+    assert server.requests == []
+
+
+def test_the_token_permission_does_not_leak_to_another_thread() -> None:
+    """While one thread is inside a token request, another thread's hook is still refused."""
+    inside = threading.Event()
+    release = threading.Event()
+
+    class _Waits(FakeCalendarProvider):
+        def _token_request(self, registration: Registration, grant: Grant) -> TokenResponse:
+            inside.set()
+            release.wait(5)
+            return super()._token_request(registration, grant)
+
+    server = _server_with_events()
+    server.on_json("GET", "/me", {"address": "a@example.test", "name": "A"})
+    provider = _provider(server, FakeAccountSecrets(), cls=_Waits)
+    signer = threading.Thread(
+        target=lambda: provider.complete_sign_in(REGISTRATION, "c", "v", REDIRECT)
+    )
+    signer.start()
+    assert inside.wait(5)
+    try:
+        with pytest.raises(WriteRefused):
+            provider._post_token(f"{FAKE_BASE}/token", {"grant_type": "refresh_token"})
+    finally:
+        release.set()
+        signer.join(5)
+    assert server.paths("POST") == ["/token"]
+
+
+class _VendorAsserts(FakeCalendarProvider):
+    def _fetch_changes(
+        self, http: ReadOnlyHttp, token: str, calendar_id: str, position: str | None, window: Window
+    ) -> RawChanges:
+        raise AssertionError("SECRET-VENDOR-TEXT")
+
+
+def test_a_vendor_assertion_is_a_vendor_failure(secrets: FakeAccountSecrets) -> None:
+    with pytest.raises(VendorFailed) as caught:
+        _sync(_provider(_server_with_events(), secrets, cls=_VendorAsserts))
+    assert caught.value.problem is VendorProblem.OTHER
+    assert "SECRET" not in str(caught.value) and "SECRET" not in repr(caught.value)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
