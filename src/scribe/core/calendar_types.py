@@ -5,6 +5,7 @@ and in UTC. Titles, addresses and join URLs are the user's data and are never lo
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict
@@ -57,6 +58,38 @@ class CalendarInfo:
     id: str
     name: str
     is_primary: bool
+
+
+@dataclass(frozen=True)
+class SourceEvent:
+    """One event as one account's calendar reports it, ready to be merged into a meeting.
+
+    `dedupe_key` is the iCalUID, else the normalised join URL, else `account:event_id`; two events
+    with the same key and start are one meeting. Times are aware.
+    """
+
+    account_id: str
+    calendar_id: str
+    event_id: str
+    etag: str | None
+    ical_uid: str | None
+    series_key: str | None
+    dedupe_key: str
+    title: str
+    start: datetime
+    end: datetime
+    organiser_name: str | None
+    organiser_address: str | None
+    platform: Platform
+    join_url: str | None
+
+
+@dataclass(frozen=True)
+class ChangeSummary:
+    """The meetings an `apply_events` call changed (added, updated, lost a source) or deleted."""
+
+    changed: frozenset[str] = frozenset()
+    deleted: frozenset[str] = frozenset()
 
 
 class _Frozen(BaseModel):
@@ -136,6 +169,7 @@ __all__ = [
     "AccountRecord",
     "AccountState",
     "CalendarInfo",
+    "ChangeSummary",
     "MarkedBy",
     "MeetingRecord",
     "Platform",
@@ -143,6 +177,7 @@ __all__ = [
     "RuleAction",
     "RuleRecord",
     "RuleScope",
+    "SourceEvent",
     "SourceRef",
     "WatchedCalendar",
 ]

@@ -8,15 +8,26 @@ Foreign-key enforcement is not switched on in the database, so the cascades decl
 are not relied on: children are deleted explicitly, and a meeting left with no sources is deleted.
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import delete, func, literal_column, select, update
+from sqlalchemy import delete, func, insert, literal_column, or_, select, update
 from sqlalchemy.orm import Session
 
-from scribe.core.calendar_types import AccountRecord, AccountState, CalendarInfo, WatchedCalendar
+from scribe.core.calendar_types import (
+    AccountRecord,
+    AccountState,
+    CalendarInfo,
+    ChangeSummary,
+    MarkedBy,
+    MeetingRecord,
+    RemindState,
+    SourceEvent,
+    SourceRef,
+    WatchedCalendar,
+)
 from scribe.storage.database import Database
 from scribe.storage.models import (
     CalendarAccountRow,
@@ -64,6 +75,37 @@ def _calendar(row: WatchedCalendarRow) -> WatchedCalendar:
             "synced_through": row.synced_through,
         }
     )
+
+
+# What a meeting's start moving takes away: the user's choices hold only for the same start.
+_RESET = {
+    "remind_state": RemindState.PENDING.value,
+    "skipped": False,
+    "reminded_for_start_utc": None,
+    "snooze_until": None,
+    "marked_for_recording": False,
+    "marked_by": MarkedBy.USER.value,
+}
+
+
+def _fields(event: SourceEvent) -> dict[str, object]:
+    """The descriptive columns of a meeting as this event states them (not its identity)."""
+    return {
+        "ical_uid": event.ical_uid,
+        "series_key": event.series_key,
+        "title": event.title,
+        "end_utc": _text(event.end),
+        "organiser_name": event.organiser_name or "",
+        "organiser_address": event.organiser_address or "",
+        "platform": event.platform.value,
+        "join_url": event.join_url,
+        "join_key": event.join_url or "",
+    }
+
+
+def _chunks[T](items: Sequence[T]) -> Iterable[Sequence[T]]:
+    for start in range(0, len(items), _CHUNK):
+        yield items[start : start + _CHUNK]
 
 
 def _find(session: Session, vendor_id: str, address: str) -> CalendarAccountRow | None:
@@ -306,3 +348,319 @@ class CalendarStore:
                 )
                 .values(position=position, position_kind=kind or "", synced_through=stamp)
             )
+
+    def apply_events(
+        self,
+        account_id: str,
+        calendar_id: str,
+        upserts: Sequence[SourceEvent],
+        removed_event_ids: Collection[str],
+        *,
+        replace_all: bool,
+        now: datetime | None = None,
+    ) -> ChangeSummary:
+        """Merges one calendar's events into the meetings, in one transaction.
+
+        Events with the same dedupe key and start are one meeting, whichever account or calendar
+        supplies them. A source whose event now has another key or start leaves its old meeting
+        (deleted when it has no source left) and joins the new one; a meeting that is only its
+        event, and moves, keeps its id but loses the user's choices. With `replace_all` this
+        calendar's sources not in `upserts` are removed first. Where several sources describe one
+        meeting, the lowest (account, calendar, event) one sets the title and times, so two
+        differing calendars do not overwrite each other on every sync.
+        """
+        stamp = _text(now or datetime.now(UTC))
+        prepared = {
+            e.event_id: (e, _text(e.start), _fields(e)) for e in upserts
+        }  # the last of an event id wins; refuses naive times before any write
+        removed = set(removed_event_ids) - prepared.keys()
+        mine = (
+            MeetingSourceRow.account_id == account_id,
+            MeetingSourceRow.calendar_id == calendar_id,
+        )
+        with self._db.session() as session:
+            lost: set[str] = set()  # meetings that lost a source
+            gained: set[str] = set()  # meetings that gained or were rewritten
+            if replace_all:
+                every = set(session.scalars(select(MeetingSourceRow.event_id).where(*mine)))
+                removed |= every - prepared.keys()
+            for part in _chunks(sorted(removed)):
+                match = (*mine, MeetingSourceRow.event_id.in_(part))
+                lost.update(session.scalars(select(MeetingSourceRow.meeting_id).where(*match)))
+                session.execute(delete(MeetingSourceRow).where(*match))
+
+            known: dict[str, tuple[str, str | None]] = {}
+            for part in _chunks(sorted(prepared)):
+                for row in session.execute(
+                    select(
+                        MeetingSourceRow.event_id,
+                        MeetingSourceRow.meeting_id,
+                        MeetingSourceRow.etag,
+                    ).where(*mine, MeetingSourceRow.event_id.in_(part))
+                ):
+                    known[row.event_id] = (row.meeting_id, row.etag)
+            by_key: dict[tuple[str, str], str] = {}
+            for part in _chunks(sorted({e.dedupe_key for e, _, _ in prepared.values()})):
+                for row in session.execute(
+                    select(MeetingRow.id, MeetingRow.dedupe_key, MeetingRow.start_utc).where(
+                        MeetingRow.dedupe_key.in_(part)
+                    )
+                ):
+                    by_key[(row.dedupe_key, row.start_utc)] = row.id
+
+            new_meetings: list[dict[str, object]] = []
+            new_sources: list[dict[str, object]] = []
+            etags: list[dict[str, object]] = []
+            seen: dict[str, dict[tuple[str, str, str], SourceEvent]] = {}
+
+            def flush_new() -> None:
+                if new_meetings:
+                    session.execute(insert(MeetingRow), new_meetings)
+                if new_sources:
+                    session.execute(insert(MeetingSourceRow), new_sources)
+                new_meetings.clear()
+                new_sources.clear()
+
+            def source_row(meeting_id: str, event: SourceEvent) -> dict[str, object]:
+                return {
+                    "meeting_id": meeting_id,
+                    "account_id": account_id,
+                    "calendar_id": calendar_id,
+                    "event_id": event.event_id,
+                    "etag": event.etag,
+                }
+
+            for event_id, (event, start_text, fields) in prepared.items():
+                key = (event.dedupe_key, start_text)
+                target = by_key.get(key)
+                current = known.get(event_id)
+                name = (account_id, calendar_id, event_id)
+                if current is not None and target is not None and target == current[0]:
+                    seen.setdefault(target, {})[name] = event
+                    if current[1] != event.etag:
+                        etags.append(source_row(target, event))
+                    continue
+                if current is not None:  # moved to another start or key
+                    old_id = current[0]
+                    flush_new()
+                    session.execute(
+                        delete(MeetingSourceRow).where(
+                            *mine,
+                            MeetingSourceRow.meeting_id == old_id,
+                            MeetingSourceRow.event_id == event_id,
+                        )
+                    )
+                    old = session.get(MeetingRow, old_id)
+                    left = session.scalar(
+                        select(func.count()).where(MeetingSourceRow.meeting_id == old_id)
+                    )
+                    if target is None and old is not None and not left:
+                        by_key.pop((old.dedupe_key, old.start_utc), None)
+                        if old.start_utc != start_text:
+                            for column, value in _RESET.items():
+                                setattr(old, column, value)
+                            old.start_utc = start_text
+                        old.dedupe_key = event.dedupe_key
+                        by_key[key] = target = old.id
+                        gained.add(target)
+                        new_sources.append(source_row(target, event))
+                        seen.setdefault(target, {})[name] = event
+                        continue
+                    lost.add(old_id)
+                if target is None:
+                    target = uuid4().hex
+                    by_key[key] = target
+                    new_meetings.append(
+                        {
+                            "id": target,
+                            "dedupe_key": event.dedupe_key,
+                            "start_utc": start_text,
+                            **fields,
+                            **_RESET,
+                            "updated_at": stamp,
+                        }
+                    )
+                gained.add(target)
+                new_sources.append(source_row(target, event))
+                seen.setdefault(target, {})[name] = event
+            flush_new()
+            if etags:
+                session.execute(update(MeetingSourceRow), etags)
+            session.flush()
+            gained |= self._rewrite(session, seen, gained, stamp)
+            deleted = set(_drop_orphans(session, lost | gained))
+            return ChangeSummary(
+                changed=frozenset((gained | lost) - deleted), deleted=frozenset(deleted)
+            )
+
+    @staticmethod
+    def _rewrite(
+        session: Session,
+        seen: dict[str, dict[tuple[str, str, str], SourceEvent]],
+        fresh: Collection[str],
+        stamp: str,
+    ) -> set[str]:
+        """Writes the owner source's description into each meeting it differs from.
+
+        Returns the ids of the meetings that changed. Meetings in `fresh` were written a moment
+        ago from one of their events; they are corrected here but already count as changed.
+        """
+        changed: set[str] = set()
+        for part in _chunks(sorted(seen)):
+            owner: dict[str, tuple[str, str, str]] = {}
+            for row in session.execute(
+                select(
+                    MeetingSourceRow.meeting_id,
+                    MeetingSourceRow.account_id,
+                    MeetingSourceRow.calendar_id,
+                    MeetingSourceRow.event_id,
+                ).where(MeetingSourceRow.meeting_id.in_(part))
+            ):
+                name = (row.account_id, row.calendar_id, row.event_id)
+                if row.meeting_id not in owner or name < owner[row.meeting_id]:
+                    owner[row.meeting_id] = name
+            for meeting in session.scalars(select(MeetingRow).where(MeetingRow.id.in_(part))):
+                event = seen[meeting.id].get(owner.get(meeting.id, ("", "", "")))
+                if event is None:
+                    continue  # another source describes it
+                differs = False
+                for column, value in _fields(event).items():
+                    if getattr(meeting, column) != value:
+                        setattr(meeting, column, value)
+                        differs = True
+                if differs:
+                    meeting.updated_at = stamp
+                    changed.add(meeting.id)
+        return changed - set(fresh) | (changed & set(fresh))
+
+    def get_meeting(self, meeting_id: str) -> MeetingRecord | None:
+        with self._db.session() as session:
+            row = session.get(MeetingRow, meeting_id)
+            if row is None:
+                return None
+            return self._records(session, [row])[0]
+
+    def list_meetings(self, start: datetime, end: datetime) -> list[MeetingRecord]:
+        """Meetings overlapping [start, end), ordered by start, each with its sources."""
+        low, high = _text(start), _text(end)
+        with self._db.session() as session:
+            rows = session.scalars(
+                select(MeetingRow)
+                .where(
+                    MeetingRow.start_utc < high,
+                    or_(MeetingRow.end_utc > low, MeetingRow.start_utc >= low),
+                )
+                .order_by(MeetingRow.start_utc, MeetingRow.dedupe_key, MeetingRow.id)
+            ).all()
+            return self._records(session, rows)
+
+    @staticmethod
+    def _records(session: Session, rows: Sequence[MeetingRow]) -> list[MeetingRecord]:
+        sources: dict[str, list[SourceRef]] = {}
+        ids = [row.id for row in rows]
+        for part in _chunks(ids):
+            for source in session.scalars(
+                select(MeetingSourceRow)
+                .where(MeetingSourceRow.meeting_id.in_(part))
+                .order_by(
+                    MeetingSourceRow.account_id,
+                    MeetingSourceRow.calendar_id,
+                    MeetingSourceRow.event_id,
+                )
+            ):
+                sources.setdefault(source.meeting_id, []).append(
+                    SourceRef.model_validate(source, from_attributes=True)
+                )
+        return [
+            MeetingRecord.model_validate(row, from_attributes=True).model_copy(
+                update={"sources": tuple(sources.get(row.id, ()))}
+            )
+            for row in rows
+        ]
+
+    def prune_ended(self, before: datetime) -> list[str]:
+        """Deletes meetings that ended before `before`, with their sources. Returns their ids."""
+        cutoff = _text(before)
+        with self._db.session() as session:
+            ids = list(session.scalars(select(MeetingRow.id).where(MeetingRow.end_utc < cutoff)))
+            for part in _chunks(ids):
+                session.execute(
+                    delete(MeetingSourceRow).where(MeetingSourceRow.meeting_id.in_(part))
+                )
+                session.execute(delete(MeetingRow).where(MeetingRow.id.in_(part)))
+            return ids
+
+    def _set(self, meeting_id: str, *where: object, **values: object) -> bool:
+        with self._db.session() as session:
+            result = session.execute(
+                update(MeetingRow).where(MeetingRow.id == meeting_id, *where).values(**values)  # type: ignore[arg-type]
+            )
+            return result.rowcount > 0  # type: ignore[attr-defined]
+
+    def set_mark(self, meeting_id: str, marked: bool, by: MarkedBy | None) -> bool:
+        """Marks or unmarks a meeting for recording (nothing records). False if it is gone."""
+        if marked and by is None:
+            raise ValueError("a mark needs to say who set it")
+        return self._set(
+            meeting_id,
+            marked_for_recording=marked,
+            marked_by=(by or MarkedBy.USER).value if marked else MarkedBy.USER.value,
+        )
+
+    def set_skipped(self, meeting_id: str, skipped: bool) -> bool:
+        """Skips a meeting's reminder; undoing it makes a skipped one pending again."""
+        with self._db.session() as session:
+            if skipped:
+                values: dict[str, object] = {
+                    "skipped": True,
+                    "remind_state": RemindState.SKIPPED.value,
+                }
+                result = session.execute(
+                    update(MeetingRow).where(MeetingRow.id == meeting_id).values(**values)
+                )
+                return result.rowcount > 0  # type: ignore[attr-defined]
+            session.execute(
+                update(MeetingRow)
+                .where(
+                    MeetingRow.id == meeting_id,
+                    MeetingRow.remind_state == RemindState.SKIPPED.value,
+                )
+                .values(remind_state=RemindState.PENDING.value)
+            )
+            result = session.execute(
+                update(MeetingRow).where(MeetingRow.id == meeting_id).values(skipped=False)
+            )
+            return result.rowcount > 0  # type: ignore[attr-defined]
+
+    def claim_reminder(self, meeting_id: str, start: datetime, now: datetime) -> bool:
+        """Takes the one reminder a meeting gets for this start; False if taken or skipped.
+
+        One conditional UPDATE, so two callers cannot both win. `start` must still be the
+        meeting's start, so a claim made before a move cannot spend the new time's reminder.
+        """
+        at = _text(start)
+        _text(now)  # refuses a naive clock
+        return self._set(
+            meeting_id,
+            MeetingRow.start_utc == at,
+            MeetingRow.remind_state.in_([RemindState.PENDING.value, RemindState.SNOOZED.value]),
+            or_(
+                MeetingRow.reminded_for_start_utc.is_(None),
+                MeetingRow.reminded_for_start_utc != at,
+            ),
+            remind_state=RemindState.SHOWN.value,
+            reminded_for_start_utc=at,
+            snooze_until=None,
+        )
+
+    def snooze(self, meeting_id: str, until: datetime) -> bool:
+        """Snoozes the meeting's reminder until `until`. False if the meeting is gone.
+
+        The reminder that was shown is given back, so the one after the snooze can be claimed.
+        """
+        return self._set(
+            meeting_id,
+            remind_state=RemindState.SNOOZED.value,
+            snooze_until=_text(until),
+            reminded_for_start_utc=None,
+        )

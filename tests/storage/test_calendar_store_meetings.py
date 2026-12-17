@@ -1,0 +1,347 @@
+"""The calendar store's merged meetings and their sources against a real database."""
+
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from scribe.core.calendar_types import MarkedBy, Platform, RemindState, SourceEvent
+from scribe.storage.calendar import CalendarStore
+from scribe.storage.database import Database
+from scribe.storage.models import MeetingRow, MeetingSourceRow
+from tests.storage.helpers import opened
+
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+START = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+LATER = START + timedelta(hours=3)
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[Database]:
+    database = opened(tmp_path)
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def store(db: Database) -> CalendarStore:
+    return CalendarStore(db)
+
+
+def _event(
+    event_id: str = "e1",
+    *,
+    account: str = "acc1",
+    calendar: str = "cal",
+    key: str = "uid-1",
+    start: datetime = START,
+    title: str = "Standup",
+    series: str | None = None,
+    join_url: str | None = None,
+    etag: str | None = None,
+) -> SourceEvent:
+    return SourceEvent(
+        account_id=account,
+        calendar_id=calendar,
+        event_id=event_id,
+        etag=etag,
+        ical_uid=key,
+        series_key=series,
+        dedupe_key=key,
+        title=title,
+        start=start,
+        end=start + timedelta(hours=1),
+        organiser_name="Org",
+        organiser_address="org@example.com",
+        platform=Platform.NONE,
+        join_url=join_url,
+    )
+
+
+def _apply(store: CalendarStore, events: list[SourceEvent], removed: list[str] = (), **kw):  # type: ignore[assignment]
+    account = events[0].account_id if events else kw.pop("account", "acc1")
+    calendar = events[0].calendar_id if events else kw.pop("calendar", "cal")
+    return store.apply_events(
+        account, calendar, events, removed, replace_all=kw.pop("replace_all", False)
+    )
+
+
+def _all(store: CalendarStore):
+    return store.list_meetings(START - timedelta(days=30), START + timedelta(days=30))
+
+
+def _only(store: CalendarStore):
+    (meeting,) = _all(store)
+    return meeting
+
+
+def _source_rows(db: Database) -> int:
+    with db.session() as session:
+        return len(session.scalars(select(MeetingSourceRow)).all())
+
+
+def test_same_key_and_start_from_two_accounts_is_one_meeting(store: CalendarStore) -> None:
+    first = _apply(store, [_event(account="a1")])
+    second = _apply(store, [_event(account="a2", event_id="x9")])
+    meeting = _only(store)
+    assert {s.account_id for s in meeting.sources} == {"a1", "a2"}
+    assert first.changed == frozenset({meeting.id})
+    assert second.changed == frozenset({meeting.id}) and second.deleted == frozenset()
+
+
+def test_removing_sources_keeps_then_deletes_the_meeting(
+    store: CalendarStore, db: Database
+) -> None:
+    _apply(store, [_event(account="a1")])
+    _apply(store, [_event(account="a2")])
+    meeting_id = _only(store).id
+    summary = store.apply_events("a1", "cal", [], ["e1"], replace_all=False)
+    assert [m.id for m in _all(store)] == [meeting_id] and summary.deleted == frozenset()
+    summary = store.apply_events("a2", "cal", [], ["e1"], replace_all=False)
+    assert _all(store) == [] and summary.deleted == frozenset({meeting_id})
+    assert _source_rows(db) == 0
+
+
+def test_series_gives_one_meeting_per_start_sharing_the_series_key(store: CalendarStore) -> None:
+    events = [
+        _event(f"occ{n}", key="series-uid", start=START + timedelta(days=n), series="series-uid")
+        for n in range(3)
+    ]
+    _apply(store, events)
+    meetings = _all(store)
+    assert len(meetings) == 3 and {m.series_key for m in meetings} == {"series-uid"}
+
+
+def test_same_join_key_at_different_starts_is_two_meetings(store: CalendarStore) -> None:
+    _apply(
+        store,
+        [
+            _event("a", key="join:x", start=START),
+            _event("b", key="join:x", start=START + timedelta(days=1)),
+        ],
+    )
+    assert len(_all(store)) == 2
+
+
+def _mark_everything(store: CalendarStore, meeting_id: str) -> None:
+    assert store.set_mark(meeting_id, True, MarkedBy.RULE)
+    assert store.claim_reminder(meeting_id, START, NOW)
+    assert store.set_skipped(meeting_id, True)
+
+
+def test_a_moved_event_clears_choices_but_a_title_change_keeps_them(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event(title="Old")])
+    before = _only(store)
+    _mark_everything(store, before.id)
+
+    summary = _apply(store, [_event(title="New")])
+    kept = _only(store)
+    assert kept.id == before.id and kept.title == "New" and summary.changed == {before.id}
+    assert kept.skipped and kept.marked_for_recording and kept.marked_by is MarkedBy.RULE
+    assert kept.reminded_for_start_utc == START and kept.remind_state is RemindState.SKIPPED
+
+    summary = _apply(store, [_event(title="New", start=LATER)])
+    moved = _only(store)
+    assert moved.id in summary.changed
+    assert moved.start_utc == LATER and moved.end_utc == LATER + timedelta(hours=1)
+    assert moved.remind_state is RemindState.PENDING and moved.skipped is False
+    assert moved.reminded_for_start_utc is None and moved.snooze_until is None
+    assert moved.marked_for_recording is False and moved.marked_by is MarkedBy.USER
+
+
+def test_a_snooze_survives_a_title_change_but_not_a_move(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.snooze(meeting_id, START)
+    _apply(store, [_event(title="Renamed")])
+    assert _only(store).snooze_until == START
+    assert _only(store).remind_state is RemindState.SNOOZED
+    _apply(store, [_event(title="Renamed", start=LATER)])
+    moved = _only(store)
+    assert moved.snooze_until is None and moved.remind_state is RemindState.PENDING
+
+
+def test_moved_user_mark_is_cleared_too(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.set_mark(meeting_id, True, MarkedBy.USER)
+    _apply(store, [_event(start=LATER)])
+    assert _only(store).marked_for_recording is False
+
+
+def test_a_move_off_a_shared_meeting_leaves_the_other_source_untouched(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event(account="a1")])
+    _apply(store, [_event(account="a2")])
+    old_id = _only(store).id
+    store.set_skipped(old_id, True)
+    summary = _apply(store, [_event(account="a1", start=LATER)])
+    by_start = {m.start_utc: m for m in _all(store)}
+    assert set(by_start) == {START, LATER}
+    assert by_start[START].id == old_id and by_start[START].skipped is True
+    assert [s.account_id for s in by_start[START].sources] == ["a2"]
+    assert by_start[LATER].skipped is False and by_start[LATER].id != old_id
+    assert summary.changed == {old_id, by_start[LATER].id} and summary.deleted == frozenset()
+
+
+def test_unchanged_events_report_no_change(store: CalendarStore) -> None:
+    _apply(store, [_event(etag="1")])
+    summary = _apply(store, [_event(etag="2")])
+    assert summary.changed == frozenset() and summary.deleted == frozenset()
+
+
+def test_both_sources_differing_do_not_flip_flop(store: CalendarStore) -> None:
+    _apply(store, [_event(account="a1", title="One")])
+    _apply(store, [_event(account="a2", title="Two")])
+    title = _only(store).title
+    assert _apply(store, [_event(account="a1", title="One")]).changed == frozenset()
+    assert _apply(store, [_event(account="a2", title="Two")]).changed == frozenset()
+    assert _only(store).title == title
+
+
+def test_replace_all_drops_sources_missing_from_the_read(store: CalendarStore) -> None:
+    _apply(store, [_event("keep", key="k1"), _event("gone", key="k2")])
+    _apply(store, [_event("other", key="k3", calendar="cal2")])
+    summary = _apply(store, [_event("keep", key="k1")], replace_all=True)
+    assert {m.dedupe_key for m in _all(store)} == {"k1", "k3"}
+    assert len(summary.deleted) == 1
+
+
+def test_an_empty_read_clears_the_calendar_only_with_replace_all(store: CalendarStore) -> None:
+    _apply(store, [_event("a", key="k1")])
+    store.apply_events("acc1", "cal", [], [], replace_all=False)
+    assert len(_all(store)) == 1
+    summary = store.apply_events("acc1", "cal", [], [], replace_all=True)
+    assert _all(store) == [] and len(summary.deleted) == 1
+
+
+def test_claim_reminder_is_once_per_start(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.claim_reminder(meeting_id, START, NOW) is True
+    assert store.claim_reminder(meeting_id, START, NOW) is False
+    claimed = _only(store)
+    assert claimed.remind_state is RemindState.SHOWN and claimed.reminded_for_start_utc == START
+    _apply(store, [_event(start=LATER)])
+    assert store.claim_reminder(_only(store).id, LATER, NOW) is True
+
+
+def test_a_snoozed_reminder_can_be_claimed_again_once(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.claim_reminder(meeting_id, START, NOW)
+    assert store.snooze(meeting_id, START)
+    assert _only(store).remind_state is RemindState.SNOOZED
+    assert store.claim_reminder(meeting_id, START, NOW) is True
+    assert store.claim_reminder(meeting_id, START, NOW) is False
+
+
+def test_skipped_meetings_cannot_be_claimed_and_unskip_makes_them_pending(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.set_skipped(meeting_id, True)
+    assert _only(store).remind_state is RemindState.SKIPPED
+    assert store.claim_reminder(meeting_id, START, NOW) is False
+    assert store.set_skipped(meeting_id, False)
+    assert _only(store).remind_state is RemindState.PENDING and not _only(store).skipped
+    assert store.claim_reminder(meeting_id, START, NOW) is True
+
+
+def test_a_claim_for_an_old_start_is_refused_after_a_move(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    _apply(store, [_event(start=LATER)])
+    assert store.claim_reminder(meeting_id, START, NOW) is False
+    assert store.claim_reminder(meeting_id, LATER, NOW) is True
+
+
+def test_mutations_on_a_missing_meeting_return_false(store: CalendarStore) -> None:
+    assert store.set_mark("nope", True, MarkedBy.USER) is False
+    assert store.set_skipped("nope", True) is False
+    assert store.claim_reminder("nope", START, NOW) is False
+    assert store.snooze("nope", START) is False
+    assert store.get_meeting("nope") is None
+
+
+def test_unmarking_resets_who_marked(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    store.set_mark(meeting_id, True, MarkedBy.USER)
+    store.set_mark(meeting_id, False, None)
+    meeting = store.get_meeting(meeting_id)
+    assert meeting is not None
+    assert meeting.marked_for_recording is False and meeting.marked_by is MarkedBy.USER
+
+
+def test_prune_ended_deletes_meetings_that_ended_before_the_cutoff(
+    store: CalendarStore, db: Database
+) -> None:
+    _apply(store, [_event("old", key="old", start=START - timedelta(days=9))])
+    _apply(store, [_event("edge", key="edge", start=START - timedelta(days=8))])
+    _apply(store, [_event("new", key="new")])
+    cutoff = START - timedelta(days=8) + timedelta(hours=1)  # exactly the edge's end
+    pruned = store.prune_ended(cutoff)
+    assert len(pruned) == 1 and {m.dedupe_key for m in _all(store)} == {"edge", "new"}
+    assert _source_rows(db) == 2
+
+
+def test_list_meetings_overlap_and_order(store: CalendarStore) -> None:
+    _apply(store, [_event("b", key="b", start=START + timedelta(hours=2)), _event("a", key="a")])
+    got = store.list_meetings(START + timedelta(minutes=30), START + timedelta(hours=1))
+    assert [m.dedupe_key for m in got] == ["a"]  # b starts after the range, a is in progress
+    assert [m.dedupe_key for m in store.list_meetings(START, START + timedelta(days=1))] == [
+        "a",
+        "b",
+    ]
+    assert store.list_meetings(START + timedelta(hours=1), START + timedelta(hours=2)) == []
+
+
+def test_a_meeting_across_a_dst_change_is_the_same_instant(
+    store: CalendarStore, db: Database
+) -> None:
+    london = ZoneInfo("Europe/London")
+    start = datetime(2026, 3, 29, 0, 30, tzinfo=london)  # 00:30 GMT; the clocks go forward at 01:00
+    end = datetime(2026, 3, 29, 3, 0, tzinfo=london)  # 03:00 BST: two hours, not 2.5
+    event = replace(_event(start=start), end=end)
+    _apply(store, [event])
+    meeting = _only_in(store, start)
+    assert meeting.start_utc == datetime(2026, 3, 29, 0, 30, tzinfo=UTC)
+    assert meeting.end_utc == datetime(2026, 3, 29, 2, 0, tzinfo=UTC)
+    assert meeting.start_utc == start and meeting.end_utc == end
+    assert meeting.start_utc.utcoffset() == timedelta(0)
+    # Found by a UTC range that straddles the change, and not by one just before it.
+    hit = store.list_meetings(
+        datetime(2026, 3, 29, 1, 0, tzinfo=UTC), datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+    )
+    assert [m.id for m in hit] == [meeting.id]
+    assert (
+        store.list_meetings(
+            datetime(2026, 3, 28, 0, 0, tzinfo=UTC), datetime(2026, 3, 29, 0, 30, tzinfo=UTC)
+        )
+        == []
+    )
+    # The same instant, supplied in another zone, is the same meeting and no change.
+    again = replace(event, start=start.astimezone(ZoneInfo("America/New_York")))
+    assert _apply(store, [again]).changed == frozenset()
+    with db.session() as session:
+        assert session.scalar(select(MeetingRow.start_utc)) == "2026-03-29T00:30:00.000000+00:00"
+
+
+def _only_in(store: CalendarStore, at: datetime):
+    (meeting,) = store.list_meetings(at - timedelta(days=1), at + timedelta(days=1))
+    return meeting
+
+
+def test_naive_times_are_refused(store: CalendarStore) -> None:
+    naive = replace(_event(), start=datetime(2026, 12, 15, 10, 0))
+    with pytest.raises(ValueError):
+        _apply(store, [naive])
