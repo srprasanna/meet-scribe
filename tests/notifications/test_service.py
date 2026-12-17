@@ -204,3 +204,20 @@ def test_category_default_off_is_respected() -> None:
         lambda p: None,
     )
     assert service.notify("x", "t", "b") == "suppressed"
+
+
+def test_fallback_says_why_in_the_debug_log(caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness(FakeNotifier(available=False))
+    with caplog.at_level(logging.DEBUG, logger="scribe.notifications.service"):
+        assert h.service.notify("updates", "Title", "Body text") == "in_app"
+    records = [r for r in caplog.records if "shown in the app" in r.getMessage()]
+    assert len(records) == 1 and records[0].levelno == logging.DEBUG
+    assert "Notifications are off" in records[0].getMessage()
+    assert "Body text" not in records[0].getMessage()
+
+
+def test_fallback_log_is_below_info(caplog: pytest.LogCaptureFixture) -> None:
+    h = Harness(FakeNotifier(result="refused"))
+    with caplog.at_level(logging.INFO, logger="scribe.notifications.service"):
+        h.service.notify("updates", "Title", "Body text")
+    assert caplog.records == []

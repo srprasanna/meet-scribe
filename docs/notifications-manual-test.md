@@ -20,7 +20,7 @@ build has), then wait for the scheduled check or open Settings > Updates.
 | --- | --- | --- | --- |
 | a | Installed NSIS build on Windows 11, notifications allowed | Trigger a notification. Click the Install button. Trigger another and click its body. | A toast appears under the name "Meet Scribe". Install brings the window forward on the Updates page. A body click brings the window forward. |
 | b | Windows 11 with notifications turned off for the app (Settings > System > Notifications) | Trigger a notification. | No toast. The in-app notice banner appears with the same message. |
-| c | `pnpm dev` build on Windows (not installed) | Trigger a notification. | No toast and no error in the core log. The in-app banner appears, saying notifications need the installed app. |
+| c | `pnpm dev` build on Windows (not installed) | Trigger a notification. | No toast and no error in the core log. The in-app banner appears with the notification's own title and text. The core log, at debug level, says notifications need the installed app. |
 | d | Linux desktop with PipeWire and a notification daemon that supports actions | Trigger a notification. Click Install, then trigger another and click the body. | A notification with an Install button appears. The button and the body each bring the window forward. |
 | e | Linux with a daemon that reports no `actions` capability | Trigger a notification that has an action. | No native notification. The in-app banner appears. |
 | f | Linux with no notification service running | Trigger a notification. | No native notification and no error. The in-app banner appears. |

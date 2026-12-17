@@ -143,10 +143,17 @@ class NotificationService:
                 self._live[notification.id] = _Live(page, frozenset(a.id for a in wanted))
                 while len(self._live) > _MAX_LIVE:
                     self._live.popitem(last=False)
-            if self._sender.send(notification) == "sent":
+            result = self._sender.send(notification)
+            if result == "sent":
                 return "native"
             with self._lock:
                 self._live.pop(notification.id, None)
+            log.debug("Notification shown in the app: the system did not take it (%s)", result)
+        else:
+            log.debug(
+                "Notification shown in the app: %s",
+                capabilities.reason or "the system cannot show it with its actions",
+            )
         notice = Notice(uuid.uuid4().hex, category, title, body, wanted, page, key)
         with self._lock:
             if key is not None:
