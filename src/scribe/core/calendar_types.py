@@ -4,6 +4,7 @@ These are not table definitions: renaming a column must not change them. Every d
 and in UTC. Titles, addresses and join URLs are the user's data and are never logged.
 """
 
+from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict
@@ -47,6 +48,15 @@ class RuleAction(StrEnum):
     ALWAYS = "always"
     NEVER = "never"
     AUTO_RECORD = "auto_record"
+
+
+@dataclass(frozen=True)
+class CalendarInfo:
+    """A calendar a vendor reports for an account."""
+
+    id: str
+    name: str
+    is_primary: bool
 
 
 class _Frozen(BaseModel):
@@ -125,6 +135,7 @@ class RuleRecord(_Frozen):
 __all__ = [
     "AccountRecord",
     "AccountState",
+    "CalendarInfo",
     "MarkedBy",
     "MeetingRecord",
     "Platform",
