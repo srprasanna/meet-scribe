@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from scribe.storage.database import Database, DataState
-from scribe.storage.migrator import generation_revision
+from scribe.storage.migrator import generation_revision, latest_generation
 from tests.storage.fixtures import FIXTURES, RELEASES
 from tests.storage.helpers import opened
 from tests.storage.test_alembic_open import copy_fixture, data, query, user_version
@@ -26,8 +26,11 @@ def test_released_database_gains_the_job_tables(tag: str, tmp_path: Path) -> Non
         assert db.get("theme") == "dark"
     finally:
         db.close()
-    assert user_version(path) == 2
-    assert query(path, "SELECT version_num FROM alembic_version") == [(generation_revision(2),)]
+    # Opened with every revision: the jobs tables are generation 2, and later ones follow.
+    assert user_version(path) == latest_generation()
+    assert query(path, "SELECT version_num FROM alembic_version") == [
+        (generation_revision(latest_generation()),)
+    ]
     assert data(path) == before
     assert query(path, "SELECT count(*) FROM jobs") == [(0,)]
     assert query(path, "SELECT count(*) FROM job_schedules") == [(0,)]
@@ -50,8 +53,8 @@ def test_partial_unique_index_is_in_the_schema(tmp_path: Path) -> None:
 def test_generation_one_backup_restores_and_upgrades(tag: str, tmp_path: Path) -> None:
     staging = stage(FIXTURES / tag / "backup.zip", data_root(tmp_path))
     database = staging / "db" / "scribe.db"
-    assert backup_version(database) == 2
-    assert stamped(database) == [(generation_revision(2),)]
+    assert backup_version(database) == latest_generation()
+    assert stamped(database) == [(generation_revision(latest_generation()),)]
     db = Database(database)
     try:
         db.open()

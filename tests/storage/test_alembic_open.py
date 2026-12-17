@@ -108,7 +108,10 @@ def test_newer_generation_is_refused_untouched(tmp_path: Path) -> None:
     db_dir.mkdir()
     # One generation past the real latest.
     newer = make_script_location(
-        tmp_path / "newer", ("CREATE TABLE extra(x)",), ("CREATE TABLE extra2(x)",)
+        tmp_path / "newer",
+        ("CREATE TABLE extra(x)",),
+        ("CREATE TABLE extra2(x)",),
+        ("CREATE TABLE extra3(x)",),
     )
     assert latest_generation(newer) > latest_generation()
     opened(db_dir, newer).close()

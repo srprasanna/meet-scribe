@@ -70,6 +70,11 @@ def test_a_new_database_has_the_current_schema(tmp_path: Path) -> None:
         "files",
         "jobs",
         "job_schedules",
+        "calendar_accounts",
+        "calendar_watched",
+        "meetings",
+        "meeting_sources",
+        "reminder_rules",
         "alembic_version",
     }
     assert user_version(tmp_path) == latest_generation()
