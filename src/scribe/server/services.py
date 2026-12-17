@@ -21,6 +21,7 @@ from scribe.core.ports import (
     DataUnavailable,
     FolderOpener,
     NeverRecording,
+    NotificationAction,
     NotificationSender,
     RecordingState,
     StoreError,
@@ -30,7 +31,7 @@ from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
 from scribe.core.shell_link import LineWriter, ShellLink
 from scribe.core.tray import TrayMenu
-from scribe.core.updates import UpdateService, utc_now
+from scribe.core.updates import AvailableUpdate, UpdateService, utc_now
 from scribe.events.bus import EventBus
 from scribe.events.models import JobChanged, UpdateChanged
 from scribe.jobs.base import JobKind
@@ -70,6 +71,9 @@ DATA_DIR_ENV = "SCRIBE_DATA_DIR"
 INSTALL_TYPE_ENV = "SCRIBE_INSTALL_TYPE"
 UPDATE_FEED_ENV = "SCRIBE_UPDATE_FEED"
 
+INSTALL_UPDATE = "install_update"
+_UPDATE_TITLE = "Update ready to install"
+_UPDATES_PAGE = "/settings/updates"
 _DAY_MINUTES = 24 * 60
 _DELETE_RECORDING = (
     "Data cannot be deleted while a recording is in progress. Stop the recording, then try again."
@@ -81,6 +85,19 @@ _CREDENTIALS_KEPT = "The stored credentials could not be removed."
 def _log_show_window(page: str | None) -> None:
     """For a `Services` built without a shell; `build_services` uses `ShellLink.show`."""
     log.debug("Show window requested")
+
+
+class _UpdateEvents:
+    """The one place that turns what `UpdateService` did into an event and a notification."""
+
+    def __init__(self, services: Services) -> None:
+        self._services = services
+
+    def changed(self) -> None:
+        self._services.events.publish(UpdateChanged())  # looked up late, so tests can replace it
+
+    def announce(self, update: AvailableUpdate) -> None:
+        self._services.announce_update(update)
 
 
 @dataclass
@@ -124,7 +141,12 @@ class Services:
 
     def __post_init__(self) -> None:
         self.updates = UpdateService(
-            self.db, self.recording, self.install_type, self.tray, self.clock
+            self.db,
+            self.recording,
+            self.install_type,
+            self.tray,
+            self.clock,
+            observer=_UpdateEvents(self),
         )
         self.job_store = JobStore(self.db)
         self.jobs = JobRunner(
@@ -144,6 +166,27 @@ class Services:
             lambda page: self.show_window(page),
             redact=lambda text: self.redactor.redact(text, logging.INFO),
         )
+        self.notifications.register_action(INSTALL_UPDATE, self._install_update)
+
+    def announce_update(self, update: AvailableUpdate) -> None:
+        """Tells the user an update is ready, once per version (the service sees to that)."""
+        self.notifications.notify(
+            "updates",
+            _UPDATE_TITLE,
+            f"Meet Scribe {update.version} is available.",
+            actions=[NotificationAction(INSTALL_UPDATE, "Install")],
+            page=_UPDATES_PAGE,
+            key=f"update-{update.version}",
+        )
+
+    def _install_update(self) -> None:
+        view = self.updates.view()
+        if view.install_allowed:
+            self.show_window(_UPDATES_PAGE + "?install=1")
+        else:
+            self.notifications.notify(
+                "updates", "Update not installed", view.blocked_reason or "", key="update-blocked"
+            )
 
     def _make_job_kinds(self) -> Iterable[JobKind]:
         if self.job_kinds is not None:
@@ -155,7 +198,6 @@ class Services:
             feed_url=self.update_feed,
             app_version=scribe.__version__,
             http=lambda: self.http(),  # looked up late, so tests can replace it
-            update_changed=lambda: self.events.publish(UpdateChanged()),
         )
 
     def schedule_jobs(self) -> None:

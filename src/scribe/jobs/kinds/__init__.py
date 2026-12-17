@@ -29,12 +29,9 @@ def builtin_job_kinds(
     feed_url: str | None = None,
     app_version: str = "0.0.0",
     http: Callable[[], httpx2.Client] = default_client,
-    update_changed: Callable[[], None] | None = None,
 ) -> tuple[JobKind, ...]:
     """Without `updates` there is no update check (a test of other kinds needs none)."""
     kinds: list[JobKind] = [PruneJobs(store, clock)]
     if updates is not None:
-        kinds.append(
-            CheckForUpdate(updates, feed_url, app_version, platform_key(), http, update_changed)
-        )
+        kinds.append(CheckForUpdate(updates, feed_url, app_version, platform_key(), http))
     return tuple(kinds)

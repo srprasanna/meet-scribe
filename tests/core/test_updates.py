@@ -203,3 +203,66 @@ def test_the_tray_is_told_without_the_service_lock_held(action: str) -> None:
     else:
         rig.service.reset()
     assert held == [False]
+
+
+class Observer:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def changed(self) -> None:
+        self.calls.append("changed")
+
+    def announce(self, update: AvailableUpdate) -> None:
+        self.calls.append("announce " + update.version)
+
+
+def _observed(settings: FakeSettings | None = None) -> tuple[UpdateService, Observer]:
+    rig = Rig(settings=settings)
+    observer = Observer()
+    service = UpdateService(
+        rig.settings, rig.recording, "nsis", TrayMenu(rig.tray_lines.append), rig.clock,
+        observer=observer,
+    )  # fmt: skip
+    return service, observer
+
+
+def test_announces_a_version_once_and_changed_each_time() -> None:
+    service, observer = _observed()
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    assert observer.calls == ["changed", "announce 2.0.0", "changed"]
+
+
+def test_a_failed_result_tells_the_observer_nothing() -> None:
+    service, observer = _observed()
+    service.record_result(False, None)
+    assert observer.calls == []
+
+
+def test_no_update_changes_but_announces_nothing() -> None:
+    service, observer = _observed()
+    service.record_result(True, None)
+    assert observer.calls == ["changed"]
+
+
+class WriteFails(FakeSettings):
+    def set(self, key: str, value: Any) -> None:
+        if key == "updates.notified_version":
+            raise DataUnavailable("no")
+        super().set(key, value)
+
+
+def test_unkept_notified_version_still_announces_once_per_process() -> None:
+    service, observer = _observed(WriteFails())
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    assert observer.calls.count("announce 2.0.0") == 1
+
+
+def test_reset_forgets_the_notified_version_and_tells_the_observer() -> None:
+    service, observer = _observed()
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    service.reset()
+    service.record_result(True, AvailableUpdate("2.0.0", None))
+    assert observer.calls.count("announce 2.0.0") == 2
+    assert observer.calls[2] == "changed"

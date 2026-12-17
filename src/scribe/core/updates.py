@@ -1,16 +1,21 @@
 """When to check for updates and whether one may be installed. The UI calls the updater itself."""
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 from scribe.core.datadir import InstallType
 from scribe.core.ports import DataUnavailable, RecordingState, SettingsStore
 from scribe.core.tray import TrayMenu
 
+log = logging.getLogger(__name__)
+
 _AUTO_CHECK = "updates.auto_check"
 _LAST_SUCCESS = "updates.last_success"
+_NOTIFIED = "updates.notified_version"
 _INTERVAL = timedelta(hours=24)
 _SELF_UPDATING: frozenset[str] = frozenset({"nsis", "msi", "appimage"})
 _NOT_SELF_UPDATING = (
@@ -41,6 +46,18 @@ class UpdatesView:
     available: AvailableUpdate | None
 
 
+class UpdateObserver(Protocol):
+    """Told, with no lock held, what the service did."""
+
+    def changed(self) -> None:
+        """What `view()` shows has changed."""
+        ...
+
+    def announce(self, update: AvailableUpdate) -> None:
+        """An update this user has not been told about yet."""
+        ...
+
+
 class UpdateService:
     """Policy only: the schedule, the last success, the update found and whether to install.
 
@@ -55,7 +72,10 @@ class UpdateService:
         install_type: InstallType,
         tray: TrayMenu,
         clock: Callable[[], datetime] = utc_now,
+        observer: UpdateObserver | None = None,
     ) -> None:
+        self._observer = observer
+        self._notified: str | None = None  # this launch only, for when settings cannot keep it
         self._settings = settings
         self._recording = recording
         self._install_type: InstallType = install_type
@@ -115,20 +135,47 @@ class UpdateService:
         with self._lock:
             # First, so that a success that cannot be kept does not leave a check due at every poll.
             self._last_attempt = now
-        if ok:
-            self._settings.set(_LAST_SUCCESS, now.isoformat())
         if not ok:
             return
+        self._settings.set(_LAST_SUCCESS, now.isoformat())
         with self._lock:
             self._available = available
         # After the lock is let go: the tray writes to the shell, which may be slow to read.
         self._tray.set_update(available.version if available else None)
+        announce = available is not None and self._claim(available.version)
+        if self._observer is not None:
+            self._observer.changed()
+            if announce and available is not None:
+                self._observer.announce(available)
 
     def reset(self) -> None:
-        """Forgets the update found, as after all data is deleted."""
+        """Forgets the update found and the one announced, as after all data is deleted."""
         with self._lock:
             self._available = None
+            self._notified = None
+        try:
+            self._settings.set(_NOTIFIED, None)
+        except DataUnavailable:
+            log.debug("The announced version could not be cleared")
         self._tray.set_update(None)
+        if self._observer is not None:
+            self._observer.changed()
+
+    def _claim(self, version: str) -> bool:
+        """True once per version: records that it is to be announced."""
+        try:
+            stored = self._settings.get(_NOTIFIED)
+        except DataUnavailable:
+            stored = None
+        with self._lock:
+            if version in (stored, self._notified):
+                return False
+            self._notified = version
+        try:
+            self._settings.set(_NOTIFIED, version)
+        except DataUnavailable:
+            log.debug("The announced version could not be kept")
+        return True
 
     def _read_last_success(self) -> datetime | None:
         value = self._settings.get(_LAST_SUCCESS)

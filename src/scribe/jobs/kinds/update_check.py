@@ -77,14 +77,12 @@ class CheckForUpdate(JobKind):
         app_version: str,
         platform_key: str,
         http: Callable[[], httpx2.Client] = default_client,
-        changed: Callable[[], None] | None = None,
     ) -> None:
         self._updates = updates
         self._feed_url = feed_url
         self._app_version = app_version
         self._platform = platform_key
         self._http = http
-        self._changed = changed
 
     def run(self, ctx: JobContext) -> None:
         if not self._feed_url:
@@ -103,16 +101,9 @@ class CheckForUpdate(JobKind):
                 self._updates.record_result(False, None)
             except DataUnavailable, DataBeingReplaced:
                 _log.debug("The failed check could not be recorded", exc_info=True)
-            else:
-                self._notify()
             raise
         self._updates.record_result(True, found)
-        self._notify()
         _log.info("job %s checked for updates: %s", ctx.job_id, "found" if found else "none")
-
-    def _notify(self) -> None:
-        if self._changed is not None:
-            self._changed()
 
     def _fetch(self) -> AvailableUpdate | None:
         assert self._feed_url is not None

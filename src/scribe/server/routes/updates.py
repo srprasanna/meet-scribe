@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, StrictBool
 
 from scribe.core.datadir import InstallType
 from scribe.core.updates import AvailableUpdate
-from scribe.events.models import SettingsChanged, UpdateChanged
+from scribe.events.models import SettingsChanged
 from scribe.server.errors import ERROR_RESPONSES, require_services
 from scribe.server.services import Services
 
@@ -75,7 +75,7 @@ def save_check_result(result: CheckResult, services: Running) -> None:
         services.updates.record_result(
             result.ok, AvailableUpdate(found.version, found.notes) if found else None
         )
-    services.events.publish(UpdateChanged())
+    # `UpdateChanged` is published by the service's observer.
 
 
 @router.get("/updates/settings", operation_id="updateSettings")
