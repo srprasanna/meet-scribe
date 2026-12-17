@@ -4,7 +4,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 
 ## 1. Registry: OAuth sign-in and several accounts
 
-- [ ] 1.1 Add `ProviderKind.CALENDAR`, `OAuthSignIn`, `multi_account` and optional `tester` to `core/registry.py`; refuse declarations with both or neither of `fields` and `sign_in`. Satisfies: Calendar is a provider kind; A vendor can declare an OAuth sign-in. Verify: registry unit tests for valid, both, neither and duplicate ids; existing registry tests still pass.
+- [x] 1.1 Add `ProviderKind.CALENDAR`, `OAuthSignIn`, `multi_account` and optional `tester` to `core/registry.py`; refuse declarations with both or neither of `fields` and `sign_in`. Satisfies: Calendar is a provider kind; A vendor can declare an OAuth sign-in. Verify: registry unit tests for valid, both, neither and duplicate ids; existing registry tests still pass.
 - [ ] 1.2 Add `registration_for` with the built-in fallback hook and `registration_source`. Satisfies: A default app registration can be added later. Verify: tests with and without a declared default, and that no caller names the source.
 - [ ] 1.3 List calendar vendors through the existing vendors route and mention sign-in vs fields in the pydantic model; run `pnpm gen:api`. Satisfies: Vendors are listed by provider kind. Verify: server test lists a fake calendar vendor; `pnpm gen:api` leaves no diff.
 
