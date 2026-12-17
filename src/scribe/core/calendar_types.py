@@ -4,11 +4,12 @@ These are not table definitions: renaming a column must not change them. Every d
 and in UTC. Titles, addresses and join URLs are the user's data and are never logged.
 """
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, model_validator
 
 
 class Platform(StrEnum):
@@ -165,19 +166,202 @@ class RuleRecord(_Frozen):
     created_at: AwareDatetime
 
 
+# --- What the calendar provider base class (design D2) and its vendors exchange. ---
+# Fields that may hold a token, a secret or the user's data are left out of `repr`.
+
+
+class VendorProblem(StrEnum):
+    """A vendor's answer in neutral terms; vendors map their own codes to these."""
+
+    ADMIN_CONSENT_REQUIRED = "admin_consent_required"
+    BLOCKED_BY_POLICY = "blocked_by_policy"
+    ACCESS_REVOKED = "access_revoked"
+    POSITION_INVALID = "position_invalid"
+    RATE_LIMITED = "rate_limited"
+    UNREACHABLE = "unreachable"
+    OTHER = "other"
+
+
+class ProviderProblem(Exception):
+    """Raised inside a calendar provider; never carries the vendor's own text."""
+
+    def __init__(self, problem: VendorProblem, retry_after: float | None = None) -> None:
+        super().__init__(problem.value)
+        self.problem = problem
+        self.retry_after = retry_after
+
+
+class Window(_Frozen):
+    """The span of time a calendar read covers."""
+
+    start: AwareDatetime
+    end: AwareDatetime
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Window:
+        if self.end < self.start:
+            raise ValueError("A window cannot end before it starts.")
+        return self
+
+
+@dataclass(frozen=True)
+class SignInRequest:
+    """The address to open in the browser, and what the caller keeps to finish the sign-in."""
+
+    url: str = field(repr=False)
+    verifier: str = field(repr=False)
+    state: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class AuthorizationCodeGrant:
+    code: str = field(repr=False)
+    verifier: str = field(repr=False)
+    redirect_uri: str
+
+
+@dataclass(frozen=True)
+class RefreshGrant:
+    refresh_token: str = field(repr=False)
+
+
+type Grant = AuthorizationCodeGrant | RefreshGrant
+
+
+@dataclass(frozen=True)
+class TokenResponse:
+    access_token: str = field(repr=False)
+    refresh_token: str | None = field(repr=False)
+    expires_at: datetime
+    id_token: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class StoredTokens:
+    """An account's tokens as the vault holds them."""
+
+    access_token: str | None = field(repr=False)
+    refresh_token: str = field(repr=False)
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AccountIdentity:
+    address: str = field(repr=False)
+    display_name: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RawCalendar:
+    """A calendar as a vendor hook reports it."""
+
+    id: str
+    name: str = field(repr=False)
+    is_primary: bool = False
+
+
+@dataclass(frozen=True)
+class RawChanges:
+    """One page of a calendar read, as a vendor hook returns it.
+
+    `items` are the vendor's raw events (given one by one to `_to_event`); `removed_ids` are
+    event ids the vendor reports deleted. `next_page` is an opaque cursor for the next page,
+    passed back to the hook as its `position`; `position` is the vendor's new delta position,
+    set on the last page.
+    """
+
+    items: Sequence[object] = ()
+    removed_ids: Sequence[str] = ()
+    next_page: str | None = field(default=None, repr=False)
+    position: str | None = field(default=None, repr=False)
+
+
+class EventStatus(StrEnum):
+    CONFIRMED = "confirmed"
+    TENTATIVE = "tentative"
+    CANCELLED = "cancelled"
+
+
+class ResponseStatus(StrEnum):
+    """The user's own answer to an invitation; `UNKNOWN` when the vendor does not say."""
+
+    ACCEPTED = "accepted"
+    TENTATIVE = "tentative"
+    DECLINED = "declined"
+    NOT_ANSWERED = "not_answered"
+    ORGANISER = "organiser"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class CalendarEvent:
+    """One event as a vendor's `_to_event` hook reads it. Times must be aware.
+
+    `join_url` is the vendor's structured online-meeting link, if it has one; `location` and
+    `description` are free text searched for a link when it has not.
+    """
+
+    event_id: str
+    start: datetime
+    end: datetime
+    title: str = field(default="", repr=False)
+    ical_uid: str | None = None
+    series_key: str | None = None
+    etag: str | None = None
+    all_day: bool = False
+    status: EventStatus = EventStatus.CONFIRMED
+    response: ResponseStatus = ResponseStatus.UNKNOWN
+    organiser_name: str | None = field(default=None, repr=False)
+    organiser_address: str | None = field(default=None, repr=False)
+    join_url: str | None = field(default=None, repr=False)
+    location: str | None = field(default=None, repr=False)
+    description: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class SyncResult:
+    """What one calendar read found.
+
+    `full` means the read covered the whole window: the caller replaces the calendar's events.
+    Otherwise `events` are upserts and `removed_event_ids` deletions. `position` is the next
+    delta position, or None when there is none to keep.
+    """
+
+    events: list[SourceEvent]
+    removed_event_ids: list[str]
+    position: str | None = field(repr=False)
+    full: bool
+
+
 __all__ = [
+    "AccountIdentity",
     "AccountRecord",
     "AccountState",
+    "AuthorizationCodeGrant",
+    "CalendarEvent",
     "CalendarInfo",
     "ChangeSummary",
+    "EventStatus",
+    "Grant",
     "MarkedBy",
     "MeetingRecord",
     "Platform",
+    "ProviderProblem",
+    "RawCalendar",
+    "RawChanges",
+    "RefreshGrant",
     "RemindState",
+    "ResponseStatus",
     "RuleAction",
     "RuleRecord",
     "RuleScope",
+    "SignInRequest",
     "SourceEvent",
     "SourceRef",
+    "StoredTokens",
+    "SyncResult",
+    "TokenResponse",
+    "VendorProblem",
     "WatchedCalendar",
+    "Window",
 ]

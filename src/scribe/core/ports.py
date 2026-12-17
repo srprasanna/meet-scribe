@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from scribe.core.calendar_types import StoredTokens, VendorProblem
+
 
 class StoreError(Exception):
     """A credential store operation did not happen. The message is safe to show."""
@@ -107,15 +109,52 @@ class SettingsStore(Protocol):
 
 
 class CredentialsRejected(Exception):
-    """The vendor does not accept the credentials."""
+    """The vendor does not accept the credentials.
+
+    A calendar provider sets `problem` (which says why) and leaves `retry_after` None.
+    """
+
+    problem: VendorProblem | None = None
+    retry_after: float | None = None
 
 
 class VendorUnreachable(Exception):
-    """The vendor could not be reached, or did not answer in time."""
+    """The vendor could not be reached, or did not answer in time.
+
+    A calendar provider sets `problem` and, when the vendor said when to retry, `retry_after`.
+    """
+
+    problem: VendorProblem | None = None
+    retry_after: float | None = None
 
 
 class VendorFailed(Exception):
-    """The vendor answered with an error that is not about the credentials."""
+    """The vendor answered with an error that is not about the credentials.
+
+    A calendar provider sets `problem`.
+    """
+
+    problem: VendorProblem | None = None
+    retry_after: float | None = None
+
+
+class NotSupported(Exception):
+    """The vendor does not declare the capability asked for. The message is safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__("This vendor does not support that.")
+
+
+class AccountSecrets(Protocol):
+    """A calendar account's secrets in the vault. Operations raise `StoreError`."""
+
+    def tokens(self, account_id: str) -> StoredTokens | None:
+        """The stored tokens, or None when the account has no refresh token."""
+        ...
+
+    def save_tokens(self, account_id: str, tokens: StoredTokens) -> None: ...
+
+    def client_secret(self, account_id: str) -> str | None: ...
 
 
 class ConnectionTester(Protocol):

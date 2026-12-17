@@ -1,0 +1,571 @@
+"""The base class of every calendar vendor (design D2).
+
+A vendor is a subclass that implements the abstract hooks and declares `capabilities` and
+`scopes`. Everything shared lives here, in the public methods vendors never override: PKCE and
+state, token refresh (saved to the vault before use, one refresh per account at a time),
+timeouts, retries with backoff and `Retry-After`, mapping problems to the core's exceptions,
+paging with a cap, dropping events the agenda leaves out, join links and dedupe keys, and the
+guard that lets no request but GET (and the token POST) leave the machine.
+
+Nothing here logs a token, a secret, a title, an address, a link, a position or vendor text:
+entries hold counts and problem names only, at DEBUG.
+"""
+
+import abc
+import contextlib
+import logging
+import threading
+import time
+from collections.abc import Callable, Generator, Mapping
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from typing import ClassVar, final
+from urllib.parse import parse_qs, urlsplit
+
+import httpx2
+
+from scribe.core.calendar_types import (
+    AccountIdentity,
+    AccountRecord,
+    AuthorizationCodeGrant,
+    CalendarEvent,
+    CalendarInfo,
+    EventStatus,
+    Grant,
+    ProviderProblem,
+    RawCalendar,
+    RawChanges,
+    RefreshGrant,
+    ResponseStatus,
+    SignInRequest,
+    SourceEvent,
+    StoredTokens,
+    SyncResult,
+    TokenResponse,
+    VendorProblem,
+    WatchedCalendar,
+    Window,
+)
+from scribe.core.ports import (
+    AccountSecrets,
+    CredentialsRejected,
+    NotSupported,
+    StoreError,
+    VendorFailed,
+    VendorUnreachable,
+)
+from scribe.core.registry import Registration
+from scribe.providers._common.join_links import extract_join, join_key
+from scribe.providers._common.oauth import new_pkce, new_state
+
+_log = logging.getLogger(__name__)
+
+MAX_PAGES = 50
+"""Pages read from one calendar in one sync, at most."""
+MAX_TRIES = 3
+"""Tries of one vendor call when the vendor is rate limiting or cannot be reached."""
+TIMEOUT_S = 20.0
+REFRESH_SKEW = timedelta(seconds=30)
+"""An access token this close to expiry is refreshed first."""
+_BACKOFF_S = 1.0
+_MAX_WAIT_S = 30.0
+"""A longer `Retry-After` is not waited for: the call fails and the next sync tries again."""
+
+# The keys of the `Registration` the base builds for a token refresh from the account row and
+# the vault. A vendor's registration fields use these ids.
+CLIENT_ID = "client_id"
+AUTHORITY = "authority"
+CLIENT_SECRET = "client_secret"
+
+_REJECTED = frozenset(
+    {
+        VendorProblem.ADMIN_CONSENT_REQUIRED,
+        VendorProblem.BLOCKED_BY_POLICY,
+        VendorProblem.ACCESS_REVOKED,
+    }
+)
+_RETRIED = frozenset({VendorProblem.RATE_LIMITED, VendorProblem.UNREACHABLE})
+_PUBLIC = ("sign_in_request", "complete_sign_in", "list_calendars", "sync", "check_capability")
+
+# Providers are built per call, so refreshes of one account are serialised across instances.
+_refresh_locks: dict[str, threading.Lock] = {}
+_refresh_locks_guard = threading.Lock()
+
+
+def _refresh_lock(account_id: str) -> threading.Lock:
+    with _refresh_locks_guard:
+        return _refresh_locks.setdefault(account_id, threading.Lock())
+
+
+class ReadOnlyHttp:
+    """The HTTP client vendor hooks use. It sends GET requests only: anything else raises
+    `AssertionError("no writes")` before it is sent. An answer that is not a success raises
+    `ProviderProblem`, classified by the vendor's `_classify_error`.
+    """
+
+    def __init__(
+        self, client: httpx2.Client, exchange: Callable[[httpx2.Request], httpx2.Response]
+    ) -> None:
+        self.__client = client
+        self.__exchange = exchange
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx2.Response:
+        return self.request("GET", url, params=params, headers=headers)
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> httpx2.Response:
+        request = self.__client.build_request(
+            method, url, params=params, headers=headers, timeout=TIMEOUT_S
+        )
+        return self.send(request)
+
+    def send(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method != "GET":
+            raise AssertionError("no writes")
+        return self.__exchange(request)
+
+
+class CalendarProvider(abc.ABC):
+    """One vendor's calendars. Callers use only the public methods; vendors implement the hooks.
+
+    `capabilities` may hold `delta-sync` (positions; without it every read is full),
+    `multiple-calendars`, `join-link-data` (the event's structured join link is trusted) and
+    `response-status`. `scopes` are exactly the permissions the sign-in asks for.
+    """
+
+    capabilities: ClassVar[frozenset[str]]
+    scopes: ClassVar[tuple[str, ...]]
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        overridden = [name for name in _PUBLIC if name in vars(cls)]
+        if overridden:
+            raise TypeError(f"{cls.__name__} overrides public methods: {', '.join(overridden)}")
+
+    def __init__(
+        self,
+        http: httpx2.Client,
+        secrets: AccountSecrets,
+        clock: Callable[[], datetime],
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.__client = http
+        self.__secrets = secrets
+        self.__clock = clock
+        self.__sleep = sleep
+        self.__http = ReadOnlyHttp(http, self.__exchange)
+
+    # --- Public: callers use only these. Never overridden. ---
+
+    @final
+    def sign_in_request(self, registration: Registration, redirect_uri: str) -> SignInRequest:
+        """A browser address asking for exactly `scopes`, with a fresh PKCE pair and state.
+
+        Raises `ValueError` if the vendor's address does not carry them as required.
+        """
+        pkce = new_pkce()
+        state = new_state()
+        url = self._authorize_url(registration, pkce.challenge, state, redirect_uri)
+        self.__check_authorize_url(url, pkce.challenge, state, redirect_uri)
+        return SignInRequest(url=url, verifier=pkce.verifier, state=state)
+
+    @final
+    def complete_sign_in(
+        self, registration: Registration, code: str, verifier: str, redirect_uri: str
+    ) -> tuple[AccountIdentity, TokenResponse]:
+        """Exchange the code for tokens and read who signed in. The caller stores the tokens.
+
+        Raises `CredentialsRejected`, `VendorUnreachable` or `VendorFailed`, with `problem` set.
+        """
+        grant = AuthorizationCodeGrant(code=code, verifier=verifier, redirect_uri=redirect_uri)
+        with self.__public():
+            # A code is used once: only a rate-limited exchange (never processed) is repeated.
+            tokens = self.__call(
+                lambda: self._token_request(registration, grant),
+                retry=frozenset({VendorProblem.RATE_LIMITED}),
+            )
+            identity = self.__call(lambda: self._identity(tokens))
+        return identity, tokens
+
+    @final
+    def list_calendars(self, account: AccountRecord) -> list[CalendarInfo]:
+        """The account's calendars, without blank or repeated ids."""
+        with self.__public():
+            token = self.__access_token(account)
+            found = self.__call(lambda: self._fetch_calendars(self.__http, token))
+        calendars: list[CalendarInfo] = []
+        seen: set[str] = set()
+        for raw in found:
+            if not raw.id.strip() or raw.id in seen:
+                continue
+            seen.add(raw.id)
+            calendars.append(CalendarInfo(id=raw.id, name=raw.name, is_primary=raw.is_primary))
+        return calendars
+
+    @final
+    def sync(
+        self,
+        account: AccountRecord,
+        calendar: WatchedCalendar,
+        position: str | None,
+        window: Window,
+    ) -> SyncResult:
+        """Read what changed since `position` (None: the whole `window`).
+
+        A position the vendor no longer accepts is dropped for a full read (`full=True`).
+        Declined, all-day and cancelled events are not in `events`; their ids are in
+        `removed_event_ids`. Raises `CredentialsRejected`, `VendorUnreachable` or
+        `VendorFailed`, with `problem` set; nothing is returned from a read that failed.
+        """
+        if "delta-sync" not in self.capabilities:
+            position = None
+        with self.__public():
+            token = self.__access_token(account)
+            if position is not None:
+                try:
+                    return self.__read(account.id, calendar.calendar_id, token, position, window)
+                except ProviderProblem as problem:
+                    if problem.problem is not VendorProblem.POSITION_INVALID:
+                        raise
+                    _log.debug("A calendar position is no longer valid; reading the window.")
+            return self.__read(account.id, calendar.calendar_id, token, None, window)
+
+    @final
+    def check_capability(self, name: str) -> None:
+        """Raise `NotSupported` unless the vendor declares `name`."""
+        if name not in self.capabilities:
+            raise NotSupported
+
+    # --- Abstract hooks: the whole of a vendor. ---
+
+    @abc.abstractmethod
+    def _authorize_url(
+        self, registration: Registration, challenge: str, state: str, redirect_uri: str
+    ) -> str:
+        """The vendor's authorize address: `response_type=code`, `scope` (the `scopes`, joined
+        by spaces), `state`, `redirect_uri`, `code_challenge` and `code_challenge_method=S256`.
+        """
+
+    @abc.abstractmethod
+    def _token_request(self, registration: Registration, grant: Grant) -> TokenResponse:
+        """Send the code or refresh grant with `_post_token` and read the answer."""
+
+    @abc.abstractmethod
+    def _identity(self, tokens: TokenResponse) -> AccountIdentity:
+        """The signed-in address and display name (from the ID token or `_read_only_http`)."""
+
+    @abc.abstractmethod
+    def _fetch_calendars(self, http: ReadOnlyHttp, token: str) -> list[RawCalendar]: ...
+
+    @abc.abstractmethod
+    def _fetch_changes(
+        self,
+        http: ReadOnlyHttp,
+        token: str,
+        calendar_id: str,
+        position: str | None,
+        window: Window,
+    ) -> RawChanges:
+        """One page. `position` is None (first page of a full read of `window`), a delta
+        position from an earlier sync, or a `next_page` cursor this hook returned. Events the
+        vendor reports deleted, or cancelled without their details, go in `removed_ids`.
+        """
+
+    @abc.abstractmethod
+    def _to_event(self, raw: object) -> CalendarEvent | None:
+        """One raw item as an event, or None for an item that is not an event.
+
+        Report all-day, declined and cancelled events (rather than None) so that an event that
+        became one of these is removed. An item that raises is skipped.
+        """
+
+    @abc.abstractmethod
+    def _classify_error(self, response: httpx2.Response) -> VendorProblem:
+        """The problem an answer that is not a success means. Connection failures and timeouts
+        are `UNREACHABLE` without asking; `Retry-After` is read by the base.
+        """
+
+    # --- Protected helpers for vendors. ---
+
+    @property
+    def _read_only_http(self) -> ReadOnlyHttp:
+        return self.__http
+
+    def _now(self) -> datetime:
+        return self.__clock()
+
+    def _post_token(self, url: str, data: Mapping[str, str]) -> httpx2.Response:
+        """POST a form to the vendor's token endpoint: the only request that is not a GET."""
+        request = self.__client.build_request(
+            "POST", url, data=dict(data), headers={"Accept": "application/json"}, timeout=TIMEOUT_S
+        )
+        return self.__exchange(request, follow_redirects=False)
+
+    # --- Internals. ---
+
+    def __exchange(
+        self, request: httpx2.Request, follow_redirects: bool | None = None
+    ) -> httpx2.Response:
+        try:
+            if follow_redirects is None:
+                response = self.__client.send(request)
+            else:
+                response = self.__client.send(request, follow_redirects=follow_redirects)
+        except httpx2.TransportError:
+            raise ProviderProblem(VendorProblem.UNREACHABLE) from None
+        except httpx2.HTTPError:
+            raise ProviderProblem(VendorProblem.OTHER) from None
+        if response.is_success:
+            return response
+        try:
+            problem = self._classify_error(response)
+        except Exception:
+            problem = VendorProblem.OTHER
+        retry_after = self.__retry_after(response) if problem in _RETRIED else None
+        _log.debug("A calendar vendor answered %d: %s.", response.status_code, problem.value)
+        raise ProviderProblem(problem, retry_after) from None
+
+    def __retry_after(self, response: httpx2.Response) -> float | None:
+        value = response.headers.get("Retry-After")
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            pass
+        try:
+            when = parsedate_to_datetime(value)
+        except TypeError, ValueError:
+            return None
+        if when.tzinfo is None:
+            return None
+        return max(0.0, (when - self.__clock()).total_seconds())
+
+    def __call[T](self, hook: Callable[[], T], retry: frozenset[VendorProblem] = _RETRIED) -> T:
+        """Run a hook, trying again (at most `MAX_TRIES` in all) when the problem is in `retry`.
+
+        Anything else a hook raises becomes `ProviderProblem(OTHER)`, except the no-writes guard
+        and vault errors, which are not the vendor's.
+        """
+        attempt = 1
+        while True:
+            try:
+                return hook()
+            except ProviderProblem as problem:
+                if problem.problem not in retry or attempt >= MAX_TRIES:
+                    raise
+                wait = problem.retry_after
+                if wait is None:
+                    wait = _BACKOFF_S * 2 ** (attempt - 1)
+                if wait > _MAX_WAIT_S:
+                    raise
+                _log.debug("Calendar vendor %s; trying again in %.1f s.", problem.problem, wait)
+                self.__sleep(wait)
+                attempt += 1
+            except AssertionError, StoreError, NotSupported:
+                raise
+            except Exception as error:
+                _log.debug("A calendar vendor hook failed: %s.", type(error).__name__)
+                raise ProviderProblem(VendorProblem.OTHER) from None
+
+    @contextlib.contextmanager
+    def __public(self) -> Generator[None]:
+        """Turn a `ProviderProblem` into the core's exception, without the vendor's text."""
+        try:
+            yield
+        except ProviderProblem as problem:
+            raise _core_error(problem) from None
+
+    def __access_token(self, account: AccountRecord) -> str:
+        """A usable access token, refreshed (and saved to the vault first) when needed."""
+        tokens = self.__secrets.tokens(account.id)
+        if tokens is not None and self.__usable(tokens):
+            return _access(tokens)
+        with _refresh_lock(account.id):
+            # Another caller may have refreshed while this one waited.
+            tokens = self.__secrets.tokens(account.id)
+            if tokens is None:
+                raise ProviderProblem(VendorProblem.ACCESS_REVOKED)
+            if self.__usable(tokens):
+                return _access(tokens)
+            registration = self.__registration(account)
+            grant = RefreshGrant(refresh_token=tokens.refresh_token)
+            fresh = self.__call(lambda: self._token_request(registration, grant))
+            self.__secrets.save_tokens(
+                account.id,
+                StoredTokens(
+                    access_token=fresh.access_token,
+                    refresh_token=fresh.refresh_token or tokens.refresh_token,
+                    expires_at=fresh.expires_at,
+                ),
+            )
+            _log.debug("A calendar account's access token was refreshed.")
+            return fresh.access_token
+
+    def __usable(self, tokens: StoredTokens) -> bool:
+        return (
+            bool(tokens.access_token)
+            and tokens.expires_at is not None
+            and tokens.expires_at - REFRESH_SKEW > self.__clock()
+        )
+
+    def __registration(self, account: AccountRecord) -> Registration:
+        """The account's app registration: client ID and authority from its row, the client
+        secret (if any) from the vault. Passed to `_token_request` only; never logged.
+        """
+        values = {CLIENT_ID: account.client_id}
+        if account.authority:
+            values[AUTHORITY] = account.authority
+        secret = self.__secrets.client_secret(account.id)
+        if secret:
+            values[CLIENT_SECRET] = secret
+        return Registration(values)
+
+    def __read(
+        self,
+        account_id: str,
+        calendar_id: str,
+        token: str,
+        position: str | None,
+        window: Window,
+    ) -> SyncResult:
+        full = position is None
+        events: list[SourceEvent] = []
+        removed: list[str] = []
+        skipped = 0
+        cursor = position
+        for pages in range(1, MAX_PAGES + 1):
+            page = self.__call(
+                lambda at=cursor: self._fetch_changes(self.__http, token, calendar_id, at, window)
+            )
+            for item in page.items:
+                event = self.__event(item)
+                if event is None:
+                    skipped += 1
+                elif _left_out(event):
+                    removed.append(event.event_id)
+                else:
+                    events.append(self.__source(account_id, calendar_id, event))
+            removed.extend(page.removed_ids)
+            if page.next_page is None:
+                _log.debug(
+                    "Calendar read: %d events, %d removed, %d skipped, %d pages, full=%s.",
+                    len(events),
+                    len(removed),
+                    skipped,
+                    pages,
+                    full,
+                )
+                return SyncResult(events, removed, page.position, full)
+            cursor = page.next_page
+        # A vendor whose pages never end: keep what was read, and no position, so that the
+        # next sync starts over with a full read.
+        _log.warning("A calendar read stopped after %d pages.", MAX_PAGES)
+        return SyncResult(events, removed, None, full)
+
+    def __event(self, raw: object) -> CalendarEvent | None:
+        """The hook's event if it is usable: an id, aware times, an end not before its start."""
+        try:
+            event = self._to_event(raw)
+        except Exception:
+            return None
+        if event is None or not event.event_id:
+            return None
+        if event.start.utcoffset() is None or event.end.utcoffset() is None:
+            return None
+        if event.end < event.start:
+            return None
+        return event
+
+    def __source(self, account_id: str, calendar_id: str, event: CalendarEvent) -> SourceEvent:
+        structured = event.join_url if "join-link-data" in self.capabilities else None
+        join = extract_join(structured, event.location, event.description)
+        ical_uid = event.ical_uid or None
+        return SourceEvent(
+            account_id=account_id,
+            calendar_id=calendar_id,
+            event_id=event.event_id,
+            etag=event.etag,
+            ical_uid=ical_uid,
+            series_key=event.series_key or ical_uid,
+            dedupe_key=_dedupe_key(ical_uid, join.url, account_id, event.event_id),
+            title=event.title,
+            start=event.start.astimezone(UTC),
+            end=event.end.astimezone(UTC),
+            organiser_name=event.organiser_name,
+            organiser_address=event.organiser_address,
+            platform=join.platform,
+            join_url=join.url,
+        )
+
+    def __check_authorize_url(
+        self, url: str, challenge: str, state: str, redirect_uri: str
+    ) -> None:
+        """The vendor's address must be https and ask for exactly `scopes`, with S256 PKCE."""
+        parts = urlsplit(url)
+        query = parse_qs(parts.query, keep_blank_values=True)
+        expected = {
+            "response_type": ["code"],
+            "state": [state],
+            "redirect_uri": [redirect_uri],
+            "code_challenge": [challenge],
+            "code_challenge_method": ["S256"],
+        }
+        scope = query.get("scope", [])
+        if (
+            parts.scheme != "https"
+            or any(query.get(name) != value for name, value in expected.items())
+            or len(scope) != 1
+            or sorted(scope[0].split()) != sorted(self.scopes)
+        ):
+            raise ValueError("The vendor's sign-in address does not follow the rules.")
+
+
+def _dedupe_key(ical_uid: str | None, join_url: str | None, account_id: str, event_id: str) -> str:
+    """Task 14 moves this to `core/calendar_merge.py`."""
+    return (
+        ical_uid + "|"
+        if ical_uid
+        else "join:" + join_key(join_url)
+        if join_url
+        else "src:" + account_id + ":" + event_id
+    )
+
+
+def _left_out(event: CalendarEvent) -> bool:
+    return (
+        event.all_day
+        or event.status is EventStatus.CANCELLED
+        or event.response is ResponseStatus.DECLINED
+    )
+
+
+def _access(tokens: StoredTokens) -> str:
+    assert tokens.access_token is not None  # checked by `__usable`
+    return tokens.access_token
+
+
+def _core_error(problem: ProviderProblem) -> Exception:
+    error: CredentialsRejected | VendorUnreachable | VendorFailed
+    if problem.problem in _REJECTED:
+        error = CredentialsRejected("The vendor did not accept this account's sign-in.")
+    elif problem.problem in _RETRIED:
+        error = VendorUnreachable("The vendor could not be reached.")
+        error.retry_after = problem.retry_after
+    else:
+        error = VendorFailed("The vendor answered with an error.")
+    error.problem = problem.problem
+    return error
