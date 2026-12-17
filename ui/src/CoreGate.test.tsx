@@ -6,6 +6,7 @@ import { useCore, type CoreClient } from './api/client'
 import { createCoreClient, getCoreEndpoint } from './api/core'
 import { getCoreStatus, onCoreStatus, quitApp, retryCore, type CoreStatus } from './api/shell'
 import { checkForUpdate, downloadUpdate, installAndRelaunch } from './api/updates'
+import { useUpdatesStore } from './updates/store'
 import { renderWithProviders, resetUpdatesStore } from './test-utils'
 import { fakeShell } from './test-shell'
 
@@ -102,7 +103,9 @@ test('shows the install while the core is stopped for it, then the gate again if
   vi.mocked(installAndRelaunch).mockImplementation(() => new Promise((_, reject) => (fail = reject)))
   await show()
   await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Check for updates' })))
-  await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Install' })))
+  // The panel itself offers no install without a core; the install is already under way here.
+  expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
+  await act(async () => void useUpdatesStore.getState().startInstall())
   // Stopping the core shows as starting, which must not hide the install.
   await act(async () => shell.status({ state: 'starting' }))
   expect(screen.getByRole('status')).toHaveTextContent('Installing Meet Scribe 0.9.0')

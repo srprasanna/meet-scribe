@@ -15,7 +15,7 @@ import {
 import UpdatesPage from '../pages/UpdatesPage'
 import { renderWithProviders } from '../test-utils'
 import { CoreFreeUpdatePanel } from './UpdatePanel'
-import { resetUpdatesStore } from './store'
+import { resetUpdatesStore, useUpdatesStore } from './store'
 import { UpdatesRunner } from './UpdatesRunner'
 
 vi.mock('../api/updates')
@@ -192,6 +192,15 @@ test('checks by hand without a core, and reports it', async () => {
   expect(screen.getByText('Version 0.5.0 is available.')).toBeInTheDocument()
 })
 
+test('without a core it offers no install and no last check, and points to the releases', async () => {
+  vi.mocked(checkForUpdate).mockResolvedValue(found('0.5.0', 'notes'))
+  await show(null)
+  await click('Check for updates')
+  expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument()
+  expect(screen.getByText(/cannot install updates while its core is not running/)).toBeInTheDocument()
+  expect(screen.queryByText(/Last successful check|No check has succeeded/)).not.toBeInTheDocument()
+})
+
 describe('installing', () => {
   const available = async (view: Partial<View> = {}, version = '0.2.0', body = 'Notes') => {
     const core = fakeCore(view)
@@ -297,7 +306,7 @@ describe('installing', () => {
     vi.mocked(installAndRelaunch).mockResolvedValue()
     await show(null)
     await click('Check for updates')
-    await click('Install')
+    await act(async () => void (await useUpdatesStore.getState().startInstall()))
     expect(installAndRelaunch).toHaveBeenCalledTimes(1)
   })
 
@@ -314,9 +323,9 @@ describe('installing', () => {
     vi.mocked(downloadUpdate).mockResolvedValue()
     const view = await show(null, 'ready')
     await click('Check for updates')
-    await click('Install')
+    await act(async () => void (await useUpdatesStore.getState().startInstall()))
     expect(installAndRelaunch).not.toHaveBeenCalled()
-    expect(screen.getByRole('status')).toHaveTextContent('could not say whether a recording')
+    expect(useUpdatesStore.getState().install).toMatchObject({ phase: 'waiting' })
     view.unmount()
   })
 
@@ -325,7 +334,7 @@ describe('installing', () => {
     vi.mocked(downloadUpdate).mockResolvedValue()
     await show(null, state)
     await click('Check for updates')
-    await click('Install')
+    await act(async () => void (await useUpdatesStore.getState().startInstall()))
     expect(installAndRelaunch).not.toHaveBeenCalled()
   })
 

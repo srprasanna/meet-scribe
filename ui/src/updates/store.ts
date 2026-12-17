@@ -39,7 +39,7 @@ export type UpdatesState = {
   /** The user's consent: nothing is downloaded before this. */
   startInstall(): Promise<void>
   /** Not now: nothing is installed and the update stays listed in the update settings. */
-  postpone(version: string | null): void
+  postpone(version: string): void
   /** Records the running core, null while there is none, and what the shell says of it. */
   attach(core: CoreClient | null, coreState?: CoreStatus['state']): void
 }

@@ -1,5 +1,5 @@
 import { Box, Button, Stack, Text } from '@chakra-ui/react'
-import InstallControls from './InstallControls'
+import InstallControls, { ReleasesLink } from './InstallControls'
 import { useCheckNow, useUpdates } from './queries'
 import { useUpdatesStore, type UpdatesView } from './store'
 import { useAvailable } from './useAvailable'
@@ -21,7 +21,16 @@ export function UpdateNotes({ version, notes }: { version: string; notes: string
 }
 
 /** The panel for a given view of the core, which is undefined while there is none to ask. */
-export function UpdatePanelView({ view, onCheck }: { view: UpdatesView | undefined; onCheck: () => void }) {
+export function UpdatePanelView({
+  view,
+  onCheck,
+  coreFree = false,
+}: {
+  view: UpdatesView | undefined
+  onCheck: () => void
+  /** There is no core to ask, so the install type, whether installing is allowed and the last check are unknown. */
+  coreFree?: boolean
+}) {
   const status = useUpdatesStore((s) => s.status)
   const available = useAvailable(view)
   const last = view?.last_success ? new Date(view.last_success).toLocaleString() : undefined
@@ -34,8 +43,13 @@ export function UpdatePanelView({ view, onCheck }: { view: UpdatesView | undefin
       {status === 'upToDate' && !available && <Text role="status">Meet Scribe is up to date.</Text>}
       {status === 'failed' && <Text role="alert">The update check failed. Meet Scribe may not be up to date.</Text>}
       {available && <UpdateNotes {...available} />}
-      {available && <InstallControls view={view} version={available.version} />}
-      <Text>{last ? `Last successful check: ${last}` : 'No check has succeeded yet.'}</Text>
+      {available && !coreFree && <InstallControls view={view} version={available.version} />}
+      {available && coreFree && (
+        <Text>
+          Meet Scribe cannot install updates while its core is not running. Get the new version from <ReleasesLink />.
+        </Text>
+      )}
+      {!coreFree && <Text>{last ? `Last successful check: ${last}` : 'No check has succeeded yet.'}</Text>}
     </Stack>
   )
 }
@@ -49,5 +63,5 @@ export default function UpdatePanel() {
 
 /** For when there is no core to ask: the updater alone, which may be what repairs it. */
 export function CoreFreeUpdatePanel() {
-  return <UpdatePanelView view={undefined} onCheck={() => void useUpdatesStore.getState().checkNow()} />
+  return <UpdatePanelView coreFree view={undefined} onCheck={() => void useUpdatesStore.getState().checkNow()} />
 }

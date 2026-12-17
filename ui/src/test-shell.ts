@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import * as shell from './api/shell'
-import { parseNavigateTarget, type NavigateTarget } from './updates/navigate'
+import { parseNavigateTarget, type NavigateTarget } from './api/navigate'
 
 /** Drives a mocked `./api/shell`. The test file must `vi.mock` that module itself. */
 export function fakeShell(initial: shell.CoreStatus = { state: 'ready' }) {

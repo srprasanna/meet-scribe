@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { parseNavigateTarget, type NavigateTarget } from '../updates/navigate'
+import { parseNavigateTarget, type NavigateTarget } from './navigate'
 
 /** Mirrors `CoreStatus` in `src-tauri/src/core_process.rs`. */
 export type CoreStatus =
