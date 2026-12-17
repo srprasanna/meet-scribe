@@ -14,7 +14,7 @@ from typing import Any, ClassVar, Protocol, cast
 
 import httpx2
 
-from scribe.core.ports import VendorFailed, VendorUnreachable
+from scribe.core.ports import DataBeingReplaced, DataUnavailable, VendorFailed, VendorUnreachable
 from scribe.core.updates import AvailableUpdate
 from scribe.jobs.base import JobCannotSucceed, JobContext, JobKind, JobSettings
 
@@ -30,6 +30,8 @@ _VERSION = re.compile(r"v?(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:[-+][0-9A-Za-z.+-]*)
 
 
 class UpdateRecorder(Protocol):
+    def auto_check(self) -> bool: ...
+
     def record_result(self, ok: bool, available: AvailableUpdate | None) -> None: ...
 
 
@@ -88,11 +90,21 @@ class CheckForUpdate(JobKind):
         if not self._feed_url:
             raise JobCannotSucceed(_NOT_SET_UP)
         try:
+            on = self._updates.auto_check()
+        except DataUnavailable:
+            raise DataBeingReplaced from None  # interrupted: it runs again when the data is back
+        if not on:
+            return  # the user's choice may have changed since this was scheduled
+        try:
             found = self._fetch()
         except VendorUnreachable, VendorFailed:
             # A failed check changes only when the next one is due.
-            self._updates.record_result(False, None)
-            self._notify()
+            try:
+                self._updates.record_result(False, None)
+            except DataUnavailable, DataBeingReplaced:
+                _log.debug("The failed check could not be recorded", exc_info=True)
+            else:
+                self._notify()
             raise
         self._updates.record_result(True, found)
         self._notify()

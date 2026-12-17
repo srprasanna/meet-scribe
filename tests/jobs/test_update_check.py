@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
+from scribe.core.ports import DataUnavailable
 from scribe.core.updates import AvailableUpdate
 from scribe.jobs.base import JobContext
 from scribe.jobs.kinds import builtin_job_kinds
@@ -36,6 +37,12 @@ def feed(name: str) -> bytes:
 @dataclass
 class Recorder:
     results: list[tuple[bool, AvailableUpdate | None]] = field(default_factory=list)
+    on: bool | Exception = True
+
+    def auto_check(self) -> bool:
+        if isinstance(self.on, Exception):
+            raise self.on
+        return self.on
 
     def record_result(self, ok: bool, available: AvailableUpdate | None) -> None:
         self.results.append((ok, available))
@@ -242,3 +249,18 @@ def test_feed_url_matches_tauri_conf() -> None:
     endpoints = conf["plugins"]["updater"]["endpoints"]
     # The shell passes the first one to the core as SCRIBE_UPDATE_FEED, so there must be one.
     assert len(endpoints) == 1 and endpoints[0].startswith("https://")
+
+
+def test_check_with_auto_check_off_sends_nothing() -> None:
+    recorder = Recorder(on=False)
+    seen: list[httpx2.Request] = []
+    assert kind(recorder, serving(feed("newer"), seen=seen)).execute(ctx()).kind == "succeeded"
+    assert seen == [] and recorder.results == []
+
+
+def test_check_with_data_unavailable_sends_nothing_and_is_interrupted() -> None:
+    recorder = Recorder(on=DataUnavailable("no data"))
+    seen: list[httpx2.Request] = []
+    outcome = kind(recorder, serving(feed("newer"), seen=seen)).execute(ctx())
+    assert outcome.kind == "interrupted"
+    assert seen == [] and recorder.results == []

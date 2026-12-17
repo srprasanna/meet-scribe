@@ -305,6 +305,8 @@ def restore(services: Services, source: Path) -> None:
             # Damage found while running may not show when the database is opened again.
             if not swapped and state is DataState.DAMAGED and db.state is DataState.OK:
                 db.mark_damaged(problem or "The database is damaged.")
+    # Locks are released: the restored data holds its own choice about update checks.
+    services.updates_schedule_sync()
     log.info("Backup restored")
 
 
@@ -340,6 +342,8 @@ def delete_all(services: Services) -> DeleteResult:
                 remaining = remove_data(paths)
             finally:
                 _start_afresh(services, paths, state, problem)
+    # Locks are released: fresh data has the default choice about update checks.
+    services.updates_schedule_sync()
     # Counts only: the names of what remains say what meetings were.
     if remaining:
         log.warning("Delete all: %d items could not be removed", len(remaining))

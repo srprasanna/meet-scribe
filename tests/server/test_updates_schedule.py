@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
+from scribe.core.ports import DataUnavailable
 from scribe.core.updates import AvailableUpdate
 from scribe.jobs.records import JobStatus
 from scribe.server.services import Services
@@ -121,3 +122,96 @@ def test_turning_checks_off_stops_a_running_schedule(
     services.jobs.tick()
     settle(services)
     assert len(seen) == 1
+
+
+def test_restore_brings_the_schedule_in_step_with_the_restored_choice(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    clock = FakeClock(NOW)
+    client, services = client_with(
+        tmp_path / "data",
+        clock=clock.now,
+        update_feed=FEED_URL,
+        http=serving(feed("same"), seen=seen),
+    )
+    assert client.put("/updates/settings", json={"auto_check": False}).status_code == 204
+    backup = tmp_path / "backup.zip"
+    assert client.post("/data/backup", json={"destination": str(backup)}).json()["ok"]
+    assert client.put("/updates/settings", json={"auto_check": True}).status_code == 204
+    begin(services)
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1
+    assert client.post("/data/restore", json={"source": str(backup)}).json()["ok"]
+    clock.advance(timedelta(days=2))
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1  # the restored choice is off
+
+
+def test_delete_all_brings_the_schedule_in_step_with_the_default(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    clock = FakeClock(NOW)
+    client, services = client_with(
+        tmp_path / "data",
+        clock=clock.now,
+        update_feed=FEED_URL,
+        http=serving(feed("same"), seen=seen),
+    )
+    assert client.put("/updates/settings", json={"auto_check": False}).status_code == 204
+    begin(services)
+    services.jobs.tick()
+    settle(services)
+    assert seen == []
+    assert client.post("/data/delete", json={"confirm": True}).json()["ok"]
+    clock.advance(timedelta(days=2))
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1  # fresh data checks again
+
+
+def test_a_due_check_makes_no_request_when_the_choice_is_off_whatever_the_schedule(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    client, services = client_with(
+        tmp_path, update_feed=FEED_URL, http=serving(feed("newer"), seen=seen)
+    )
+    assert client.put("/updates/settings", json={"auto_check": False}).status_code == 204
+    begin(services)
+    # Something re-enabled the schedule, as a startup that could not read the choice does.
+    services.jobs.enable_schedule("updates.check", "default")
+    services.jobs.tick()
+    settle(services)
+    assert seen == []
+    assert services.updates.view().available is None
+
+
+def test_startup_without_readable_data_makes_no_request_when_the_choice_is_off(
+    client_with: ClientWith,
+    tmp_path: Path,
+    begin: Callable[[Services], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx2.Request] = []
+    client, services = client_with(
+        tmp_path, update_feed=FEED_URL, http=serving(feed("newer"), seen=seen)
+    )
+    assert client.put("/updates/settings", json={"auto_check": False}).status_code == 204
+    real = services.updates.auto_check
+    calls = {"n": 0}
+
+    def flaky() -> bool:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise DataUnavailable("not readable yet")
+        return real()
+
+    monkeypatch.setattr(services.updates, "auto_check", flaky)
+    begin(services)  # the sync sees DataUnavailable and turns the schedule on
+    services.jobs.tick()
+    settle(services)
+    assert seen == []

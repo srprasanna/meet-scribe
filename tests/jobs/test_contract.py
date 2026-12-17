@@ -25,6 +25,9 @@ class FakeStore:
 
 
 class FakeUpdates:
+    def auto_check(self) -> bool:
+        return True
+
     def record_result(self, ok: bool, available: object) -> None:
         pass
 
