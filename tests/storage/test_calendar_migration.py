@@ -6,9 +6,10 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from alembic import command
 
 from scribe.storage.database import Database, DataState
-from scribe.storage.migrator import SCRIPT_LOCATION, generation_revision
+from scribe.storage.migrator import SCRIPT_LOCATION, connect, generation_revision, make_config
 from tests.storage.fixtures import FIXTURES, RELEASES
 from tests.storage.helpers import opened
 from tests.storage.revisions import make_script_location
@@ -182,3 +183,46 @@ def test_unique_keys_and_cascades(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM calendar_accounts WHERE id = 'a1'")
     assert conn.execute("SELECT count(*) FROM meeting_sources").fetchone() == (0,)
     assert conn.execute("SELECT count(*) FROM meetings").fetchone() == (1,)
+
+
+def downgrade_to(path: Path, revision: str) -> None:
+    """Runs Alembic's downgrade on the database file as `migrate` runs an upgrade."""
+    with closing(sqlite3.connect(path, isolation_level=None)) as raw:
+        config = make_config(raw)
+        with connect(raw) as connection:
+            raw.execute("BEGIN IMMEDIATE")
+            try:
+                connection.begin()
+                config.attributes["connection"] = connection
+                command.downgrade(config, revision)
+                raw.execute("COMMIT")
+            finally:
+                if raw.in_transaction:
+                    raw.execute("ROLLBACK")
+
+
+def test_downgrade_to_generation_2_and_upgrade_again(tmp_path: Path) -> None:
+    db_dir = tmp_path / "db"
+    path = at_generation_2(db_dir, tmp_path)
+    before_jobs, before = jobs(path), data(path)
+    opened(db_dir).close()
+    assert user_version(path) == 3
+    copy = tmp_path / "copy.db"  # downgrade a copy, as a developer would
+    shutil.copyfile(path, copy)
+    downgrade_to(copy, generation_revision(2))
+    assert user_version(copy) == 2
+    assert query(copy, "SELECT version_num FROM alembic_version") == [(generation_revision(2),)]
+    for table in CALENDAR_TABLES:
+        assert not query(copy, f"SELECT name FROM sqlite_master WHERE name = '{table}'"), table
+    assert not query(copy, "SELECT name FROM sqlite_master WHERE name LIKE '%calendar%'")
+    assert jobs(copy) == before_jobs and data(copy) == before
+    copy_dir = tmp_path / "again"
+    copy_dir.mkdir()
+    shutil.copyfile(copy, copy_dir / "scribe.db")
+    db = opened(copy_dir)
+    try:
+        assert db.state is DataState.OK
+    finally:
+        db.close()
+    assert user_version(copy_dir / "scribe.db") == 3
+    assert_calendar_tables_are_empty(copy_dir / "scribe.db")
