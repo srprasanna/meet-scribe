@@ -643,6 +643,7 @@ class CalendarStore:
         return self._set(
             meeting_id,
             MeetingRow.start_utc == at,
+            MeetingRow.skipped.is_(False),
             MeetingRow.remind_state.in_([RemindState.PENDING.value, RemindState.SNOOZED.value]),
             or_(
                 MeetingRow.reminded_for_start_utc.is_(None),
@@ -654,12 +655,14 @@ class CalendarStore:
         )
 
     def snooze(self, meeting_id: str, until: datetime) -> bool:
-        """Snoozes the meeting's reminder until `until`. False if the meeting is gone.
+        """Snoozes the meeting's reminder until `until`. False, and nothing changes, if the
+        meeting is gone or skipped (a stale Snooze click after a Skip must not undo the skip).
 
         The reminder that was shown is given back, so the one after the snooze can be claimed.
         """
         return self._set(
             meeting_id,
+            MeetingRow.skipped.is_(False),
             remind_state=RemindState.SNOOZED.value,
             snooze_until=_text(until),
             reminded_for_start_utc=None,

@@ -7,7 +7,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from scribe.core.calendar_types import MarkedBy, Platform, RemindState, SourceEvent
 from scribe.storage.calendar import CalendarStore
@@ -345,3 +345,71 @@ def test_naive_times_are_refused(store: CalendarStore) -> None:
     naive = replace(_event(), start=datetime(2026, 12, 15, 10, 0))
     with pytest.raises(ValueError):
         _apply(store, [naive])
+
+
+def test_a_single_source_move_keeps_the_meeting_id_and_resets_its_state(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    _mark_everything(store, meeting_id)
+    assert store.snooze(meeting_id, START) is False  # skipped: refused, state untouched
+    summary = _apply(store, [_event(start=LATER)])
+    moved = _only(store)
+    assert moved.id == meeting_id and moved.start_utc == LATER
+    assert summary.changed == frozenset({meeting_id}) and summary.deleted == frozenset()
+    assert moved.skipped is False and moved.remind_state is RemindState.PENDING
+    assert moved.snooze_until is None and moved.reminded_for_start_utc is None
+    assert moved.marked_for_recording is False and moved.marked_by is MarkedBy.USER
+
+
+def test_a_move_onto_an_existing_meeting_deletes_the_sourceless_old_one(
+    store: CalendarStore, db: Database
+) -> None:
+    _apply(store, [_event("e1", account="a1")])
+    _apply(store, [_event("e2", account="a2", start=LATER)])
+    old = next(m for m in _all(store) if m.start_utc == START)
+    target = next(m for m in _all(store) if m.start_utc == LATER)
+    summary = _apply(store, [_event("e1", account="a1", start=LATER)])
+    (left,) = _all(store)
+    assert left.id == target.id and {s.account_id for s in left.sources} == {"a1", "a2"}
+    assert summary.deleted == frozenset({old.id})
+    assert summary.changed == frozenset({target.id})
+    assert _source_rows(db) == 2
+
+
+def test_a_move_onto_an_existing_meeting_keeps_an_old_one_with_other_sources(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event("e1", account="a1")])
+    _apply(store, [_event("e3", account="a3")])
+    _apply(store, [_event("e2", account="a2", start=LATER)])
+    old = next(m for m in _all(store) if m.start_utc == START)
+    target = next(m for m in _all(store) if m.start_utc == LATER)
+    summary = _apply(store, [_event("e1", account="a1", start=LATER)])
+    by_id = {m.id: m for m in _all(store)}
+    assert set(by_id) == {old.id, target.id} and summary.deleted == frozenset()
+    assert summary.changed == frozenset({old.id, target.id})
+    assert [s.account_id for s in by_id[old.id].sources] == ["a3"]
+    assert {s.account_id for s in by_id[target.id].sources} == {"a1", "a2"}
+
+
+def test_snooze_after_skip_is_refused_and_changes_nothing(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    assert store.set_skipped(meeting_id, True)
+    before = _only(store)
+    assert store.snooze(meeting_id, START) is False
+    assert _only(store) == before and before.remind_state is RemindState.SKIPPED
+    assert store.claim_reminder(meeting_id, START, NOW) is False
+
+
+def test_a_skipped_meeting_cannot_be_claimed_even_if_its_state_is_pending(
+    store: CalendarStore, db: Database
+) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    with db.session() as session:
+        session.execute(update(MeetingRow).where(MeetingRow.id == meeting_id).values(skipped=True))
+    assert _only(store).remind_state is RemindState.PENDING
+    assert store.claim_reminder(meeting_id, START, NOW) is False
