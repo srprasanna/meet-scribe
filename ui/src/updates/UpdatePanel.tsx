@@ -1,5 +1,5 @@
 import { Box, Button, Stack, Text } from '@chakra-ui/react'
-import InstallControls, { ReleasesLink } from './InstallControls'
+import InstallControls from './InstallControls'
 import { useCheckNow, useUpdates } from './queries'
 import { useUpdatesStore, type UpdatesView } from './store'
 import { useAvailable } from './useAvailable'
@@ -28,7 +28,7 @@ export function UpdatePanelView({
 }: {
   view: UpdatesView | undefined
   onCheck: () => void
-  /** There is no core to ask, so the install type, whether installing is allowed and the last check are unknown. */
+  /** There is no core to ask, so the last successful check is unknown and not shown. */
   coreFree?: boolean
 }) {
   const status = useUpdatesStore((s) => s.status)
@@ -43,12 +43,7 @@ export function UpdatePanelView({
       {status === 'upToDate' && !available && <Text role="status">Meet Scribe is up to date.</Text>}
       {status === 'failed' && <Text role="alert">The update check failed. Meet Scribe may not be up to date.</Text>}
       {available && <UpdateNotes {...available} />}
-      {available && !coreFree && <InstallControls view={view} version={available.version} />}
-      {available && coreFree && (
-        <Text>
-          Meet Scribe cannot install updates while its core is not running. Get the new version from <ReleasesLink />.
-        </Text>
-      )}
+      {available && <InstallControls view={view} version={available.version} />}
       {!coreFree && <Text>{last ? `Last successful check: ${last}` : 'No check has succeeded yet.'}</Text>}
     </Stack>
   )
@@ -61,7 +56,11 @@ export default function UpdatePanel() {
   return <UpdatePanelView view={updates.data} onCheck={() => checkNow.mutate()} />
 }
 
-/** For when there is no core to ask: the updater alone, which may be what repairs it. */
+/**
+ * For when there is no core to ask: the updater alone, which may be what repairs it, so Install stays.
+ * Known limitation: the install type is unknown without the core, so deb/unknown installs see Install too
+ * and the plugin / startInstall gating decides what happens.
+ */
 export function CoreFreeUpdatePanel() {
   return <UpdatePanelView coreFree view={undefined} onCheck={() => void useUpdatesStore.getState().checkNow()} />
 }
