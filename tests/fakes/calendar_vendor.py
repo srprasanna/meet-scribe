@@ -1,6 +1,5 @@
 """A calendar vendor that exists only in tests: its declaration and its provider."""
 
-import json
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -235,6 +234,8 @@ _PROBLEMS: dict[VendorProblem, tuple[int, str]] = {
     VendorProblem.OTHER: (400, "boom"),
 }
 
+FAKE_PROBLEMS = frozenset(_PROBLEMS)
+
 
 def _ev(event_id: str, hours: float = 1, **fields: Any) -> dict[str, Any]:
     start = _START + timedelta(hours=hours)
@@ -259,7 +260,12 @@ class _Scenario:
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         if self.name.startswith("problem:"):
             status, code = _PROBLEMS[VendorProblem(self.name.removeprefix("problem:"))]
-            return _reply({"error": code, "error_description": FAKE_VENDOR_TEXT}, status=status)
+            headers = {"Retry-After": "1"} if status in (429, 503) else {}
+            return _reply(
+                {"error": code, "error_description": FAKE_VENDOR_TEXT},
+                status=status,
+                headers=headers,
+            )
         path = request.url.path
         if path == "/token" and request.method == "POST":
             return _reply(
@@ -351,5 +357,7 @@ def _body(
     }
 
 
-def _reply(body: object, *, status: int = 200) -> httpx2.Response:
-    return httpx2.Response(status, content=json.dumps(body).encode())
+def _reply(
+    body: object, *, status: int = 200, headers: dict[str, str] | None = None
+) -> httpx2.Response:
+    return httpx2.Response(status, json=body, headers=headers)

@@ -15,6 +15,8 @@ from scribe.core.calendar_types import (
     AccountRecord,
     AccountState,
     Platform,
+    RawCalendar,
+    RawChanges,
     StoredTokens,
     SyncResult,
     VendorProblem,
@@ -22,15 +24,13 @@ from scribe.core.calendar_types import (
     Window,
 )
 from scribe.core.ports import CredentialsRejected, NotSupported, VendorFailed, VendorUnreachable
-from scribe.providers.calendar.base import MAX_PAGES, CalendarProvider
-from tests.fakes.calendar_vendor import FakeAccountSecrets
-from tests.providers.calendar.cases import CASES, KEEP_ID, NOW, ODD_ID, ContractCase
+from scribe.providers.calendar.base import MAX_PAGES, CalendarProvider, ReadOnlyHttp, WriteRefused
+from tests.fakes.calendar_vendor import FAKE_BASE, FakeAccountSecrets, FakeCalendarProvider
+from tests.providers.calendar.cases import CASES, NOW, ContractCase
 
 REDIRECT = "http://127.0.0.1:53123/"
 WINDOW = Window(start=NOW, end=NOW + timedelta(days=14))
 ACCOUNT_ID = "contract-account"
-
-pytestmark = pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
 
 
 class Recorder(httpx2.BaseTransport):
@@ -49,12 +49,14 @@ class Recorder(httpx2.BaseTransport):
 
 
 def _build(
-    case: ContractCase, scenario: str
+    case: ContractCase, scenario: str, *, expired: bool = False
 ) -> tuple[CalendarProvider, Recorder, AccountRecord, WatchedCalendar]:
     recorder = Recorder(case.transport(scenario))
     secrets = FakeAccountSecrets()
     secrets.stored[ACCOUNT_ID] = StoredTokens(
-        access_token="stored-access", refresh_token="stored-refresh", expires_at=NOW + timedelta(1)
+        access_token="stored-access",
+        refresh_token="stored-refresh",
+        expires_at=NOW - timedelta(1) if expired else NOW + timedelta(1),
     )
     provider = case.make(httpx2.Client(transport=recorder), secrets, lambda: NOW, lambda _: None)
     account = AccountRecord(
@@ -160,12 +162,15 @@ def test_calendars_are_listed_once_each_by_get(case: ContractCase) -> None:
 def test_a_first_sync_reads_events_with_title_times_and_platform(case: ContractCase) -> None:
     result, recorder = _sync(case, "first_sync")
     assert result.full is True
-    assert result.position
-    event = next(e for e in result.events if e.event_id == KEEP_ID)
+    if "delta-sync" in case.declaration.capabilities:
+        assert result.position
+    event = next(e for e in result.events if e.event_id == case.keep_id)
     assert event.title
     assert event.start.utcoffset() == timedelta(0) and event.end > event.start
     assert WINDOW.start <= event.start <= WINDOW.end
-    assert event.platform is Platform.TEAMS and event.join_url
+    assert event.platform is case.join_platform
+    assert bool(event.join_url) is case.expects_join_url
+    assert all(isinstance(e.platform, Platform) for e in result.events)
     assert event.account_id == ACCOUNT_ID and event.calendar_id == case.calendar_id
     _only_gets(recorder)
 
@@ -188,7 +193,7 @@ def test_one_change_returns_exactly_one_event(case: ContractCase) -> None:
 def test_a_refused_position_ends_with_a_full_read(case: ContractCase) -> None:
     result, recorder = _sync(case, "invalid_position", case.position)
     assert result.full is True
-    assert [e.event_id for e in result.events] == [KEEP_ID]
+    assert [e.event_id for e in result.events] == [case.keep_id]
     _only_gets(recorder)
 
 
@@ -199,8 +204,8 @@ def test_declined_all_day_and_cancelled_events_are_left_out_and_reported_removed
 ) -> None:
     result, recorder = _sync(case, scenario, case.position if incremental else None)
     ids = [e.event_id for e in result.events]
-    assert KEEP_ID in ids and ODD_ID not in ids
-    assert ODD_ID in result.removed_event_ids
+    assert case.keep_id in ids and case.odd_id not in ids
+    assert case.odd_id in result.removed_event_ids
     _only_gets(recorder)
 
 
@@ -237,7 +242,7 @@ def test_an_undeclared_capability_is_not_supported(case: ContractCase) -> None:
 
 # --- Problems ---
 
-PROBLEMS = {
+EXCEPTIONS = {
     VendorProblem.ACCESS_REVOKED: CredentialsRejected,
     VendorProblem.ADMIN_CONSENT_REQUIRED: CredentialsRejected,
     VendorProblem.BLOCKED_BY_POLICY: CredentialsRejected,
@@ -247,25 +252,85 @@ PROBLEMS = {
 }
 
 
-@pytest.mark.parametrize("problem", list(PROBLEMS), ids=[p.value for p in PROBLEMS])
-@pytest.mark.parametrize("method", ["sign_in", "calendars", "sync"])
+def test_the_problems_a_case_declares_are_known(case: ContractCase) -> None:
+    assert set(case.problems) <= set(EXCEPTIONS)
+    assert all(methods and methods <= set(METHODS) for methods in case.problems.values())
+
+
+METHODS = ("sign_in", "calendars", "sync", "calendars_refresh", "sync_refresh")
+
+
+@pytest.mark.parametrize("problem", list(EXCEPTIONS), ids=[p.value for p in EXCEPTIONS])
+@pytest.mark.parametrize("method", METHODS)
 def test_each_problem_is_the_right_exception_with_its_problem_and_no_vendor_text(
     case: ContractCase, problem: VendorProblem, method: str
 ) -> None:
-    provider, recorder, account, calendar = _build(case, f"problem:{problem.value}")
-    with pytest.raises(PROBLEMS[problem]) as caught:
+    if method not in case.problems.get(problem, frozenset()):
+        pytest.skip("this vendor has no such answer here")
+    provider, recorder, account, calendar = _build(
+        case, f"problem:{problem.value}", expired=method.endswith("_refresh")
+    )
+    with pytest.raises(EXCEPTIONS[problem]) as caught:
         match method:
             case "sign_in":
                 provider.complete_sign_in(case.registration, "code", "verifier", REDIRECT)
-            case "calendars":
+            case "calendars" | "calendars_refresh":
                 provider.list_calendars(account)
             case _:
                 provider.sync(account, calendar, None, WINDOW)
     error = caught.value
     assert getattr(error, "problem", None) is problem
+    if problem is VendorProblem.RATE_LIMITED:
+        assert getattr(error, "retry_after", None) is not None
     for text in (str(error), repr(error), repr(error.args)):
         assert case.vendor_text not in text
     assert error.__cause__ is None and error.__suppress_context__
-    assert set(recorder.methods()) <= {"GET", "POST"}
-    if method != "sign_in":
+    if method.endswith("_refresh"):
+        assert "POST" in recorder.methods()
+    if method in ("calendars", "sync"):
         _only_gets(recorder)
+    assert set(recorder.methods()) <= {"GET", "POST"}
+
+
+# --- Negative controls: a vendor that breaks the rules must fail ---
+
+
+class _WritesCalendars(FakeCalendarProvider):
+    def _fetch_calendars(self, http: ReadOnlyHttp, token: str) -> list[RawCalendar]:
+        http.request("POST", f"{FAKE_BASE}/calendars", headers={"Authorization": token})
+        return []
+
+
+class _WritesEvents(FakeCalendarProvider):
+    def _fetch_changes(
+        self, http: ReadOnlyHttp, token: str, calendar_id: str, position: str | None, window: Window
+    ) -> RawChanges:
+        http.request("POST", f"{FAKE_BASE}/calendars/{calendar_id}/events")
+        return RawChanges([], [], None, None)
+
+
+@pytest.mark.parametrize("cls", [_WritesCalendars, _WritesEvents])
+def test_a_vendor_that_writes_is_refused_and_sends_nothing(
+    cls: type[FakeCalendarProvider],
+) -> None:
+    case = CASES[0]
+    recorder = Recorder(case.transport("first_sync"))
+    secrets = FakeAccountSecrets()
+    secrets.stored[ACCOUNT_ID] = StoredTokens("tok", "refresh", NOW + timedelta(1))
+    provider = cls(httpx2.Client(transport=recorder), secrets, lambda: NOW, sleep=lambda _: None)
+    _, _, account, calendar = _build(case, "first_sync")
+    with pytest.raises(WriteRefused):
+        if cls is _WritesCalendars:
+            provider.list_calendars(account)
+        else:
+            provider.sync(account, calendar, None, WINDOW)
+    assert [m for m in recorder.methods() if m != "GET"] == []
+
+
+def test_the_network_guard_stops_a_vendor_that_builds_its_own_client(
+    network_attempts: list[object],
+) -> None:
+    with pytest.raises(httpx2.ConnectError):
+        httpx2.get("https://example.com")
+    assert network_attempts
+    network_attempts.clear()
