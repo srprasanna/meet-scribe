@@ -17,7 +17,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 
 ## 3. Calendar base class and contract suite
 
-- [ ] 3.1 Write `providers/calendar/base.py` (public methods, abstract hooks, `VendorProblem`, capability check, window, filters, redaction, token refresh persisted before use). Satisfies: Calendar is a provider kind; Only read-only permissions are requested. Verify: base tests with a fake vendor, including that only GET and the token POST are ever sent.
+- [x] 3.1 Write `providers/calendar/base.py` (public methods, abstract hooks, `VendorProblem`, capability check, window, filters, redaction, token refresh persisted before use). Satisfies: Calendar is a provider kind; Only read-only permissions are requested. Verify: base tests with a fake vendor, including that only GET and the token POST are ever sent.
 - [x] 3.2 Write `providers/_common/oauth.py` (PKCE, state, token calls over `httpx2`) and `loopback.py` (127.0.0.1 port 0, one route, state check, 10-minute timeout, Host check). Satisfies: Sign-in uses the system browser and a loopback address. Verify: tests for wrong state, cancel, timeout, wrong Host, port closed afterwards.
 - [x] 3.3 Write `providers/_common/join_links.py` (platform table, order: structured data, location, description; https only). Satisfies: Each meeting records its platform and join link. Verify: table-driven tests for Teams, Meet, Zoom, Webex, other, none, non-https.
 - [ ] 3.4 Write `tests/providers/calendar/test_contract.py`, parametrised over the fake and every registered calendar vendor, using recorded responses. Verify: the suite runs with no network and fails if a vendor sends a write.
