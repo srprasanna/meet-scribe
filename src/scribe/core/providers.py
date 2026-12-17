@@ -126,6 +126,7 @@ class _Attempt:
 
     def _run(self, credentials: dict[str, str]) -> None:
         try:
+            assert self._vendor.tester is not None  # `_vendor` refuses sign-in vendors
             self._vendor.tester.test(credentials, self._timeout)
         except CredentialsRejected:
             self._result = _REJECTED
@@ -350,7 +351,8 @@ class ProviderService:
 
     def _vendor(self, vendor_id: str) -> VendorDeclaration:
         vendor = self._registry.get(vendor_id)
-        if vendor is None:
+        # Key-based operations do not apply to a vendor whose accounts sign in.
+        if vendor is None or vendor.sign_in is not None:
             raise UnknownVendor
         return vendor
 

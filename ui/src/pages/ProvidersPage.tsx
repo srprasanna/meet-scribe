@@ -7,7 +7,11 @@ import VendorSettings from './VendorSettings'
 
 type Kind = components['schemas']['KindInfo']
 
-const titles: Record<Kind['kind'], string> = { transcription: 'Transcription', llm: 'Language models' }
+const titles: Record<Kind['kind'], string> = {
+  transcription: 'Transcription',
+  llm: 'Language models',
+  calendar: 'Calendars',
+}
 
 export default function ProvidersPage() {
   const core = useCore()

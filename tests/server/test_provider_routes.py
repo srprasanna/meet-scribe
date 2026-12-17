@@ -58,12 +58,13 @@ def running(client_with: ClientWith, tmp_path: Path) -> Running:
     return Running(client, services, tester)
 
 
-def test_the_built_in_list_is_empty_for_both_kinds(client_with: ClientWith, tmp_path: Path) -> None:
+def test_the_built_in_list_is_empty_for_every_kind(client_with: ClientWith, tmp_path: Path) -> None:
     client, _ = client_with(tmp_path)
     assert client.get("/providers").json() == {
         "kinds": [
             {"kind": ProviderKind.TRANSCRIPTION, "vendors": []},
             {"kind": ProviderKind.LLM, "vendors": []},
+            {"kind": ProviderKind.CALENDAR, "vendors": []},
         ]
     }
 

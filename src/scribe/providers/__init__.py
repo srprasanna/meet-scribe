@@ -2,11 +2,14 @@
 
 To add a vendor:
 
-1. Add `providers/<kind>/<vendor>.py`, where the kind is `transcription` or `llm`.
+1. Add `providers/<kind>/<vendor>.py`, where the kind is `transcription`, `llm` or `calendar`.
 2. In it, declare a `VendorDeclaration`: an id (lower case, digits and "-"), a name, the kind,
    its capabilities, the credential fields it needs and a `ConnectionTester`.
 3. Append the declaration to `BUILTIN_VENDORS` below.
 4. Import the vendor's SDK only in that module.
+
+   A vendor whose users sign in (OAuth) declares `sign_in` and `multi_account=True` instead of
+   fields and a tester: one app registration, several connected accounts.
 
 Nothing else changes: the app stores, shows and tests the credentials from the declaration. A
 declaration that is not valid is logged and left out.

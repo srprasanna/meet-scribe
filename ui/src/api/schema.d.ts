@@ -705,7 +705,7 @@ export interface components {
          * ProviderKind
          * @enum {string}
          */
-        ProviderKind: "transcription" | "llm";
+        ProviderKind: "transcription" | "llm" | "calendar";
         /** ProviderList */
         ProviderList: {
             /** Kinds */
