@@ -281,3 +281,50 @@ def test_default_sender_selects_linux(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(sys, "platform", "linux")
     assert isinstance(default_sender("unknown"), LinuxNotifier)
+
+
+def test_the_call_connection_serves_one_call_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+    import types
+
+    from scribe.system.notifications.linux import _JeepneySession  # pyright: ignore[reportPrivateUsage]
+
+    class Header:
+        message_type = "reply"
+        fields = types.MappingProxyType({})
+
+    class Reply:
+        header = Header()
+        body = (1,)
+
+    class Connection:
+        def __init__(self) -> None:
+            self.inside = 0
+            self.most = 0
+
+        def send_and_get_reply(self, message: object, timeout: float) -> Reply:
+            self.inside += 1
+            self.most = max(self.most, self.inside)
+            time.sleep(0.02)
+            self.inside -= 1
+            return Reply()
+
+    fake: Any = types.ModuleType("jeepney")
+    fake.DBusAddress = lambda *a, **k: None
+    fake.HeaderFields = types.SimpleNamespace(error_name="error_name")
+    fake.MessageType = types.SimpleNamespace(error="error")
+    fake.new_method_call = lambda *a, **k: None
+    connection = Connection()
+    blocking: Any = types.ModuleType("jeepney.io.blocking")
+    blocking.open_dbus_connection = lambda bus: connection
+    monkeypatch.setitem(sys.modules, "jeepney", fake)
+    monkeypatch.setitem(sys.modules, "jeepney.io", types.ModuleType("jeepney.io"))
+    monkeypatch.setitem(sys.modules, "jeepney.io.blocking", blocking)
+
+    session = _JeepneySession()
+    threads = [threading.Thread(target=session.call, args=("Notify", "", ())) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert connection.most == 1

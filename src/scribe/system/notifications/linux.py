@@ -54,6 +54,8 @@ class _JeepneySession:
         self._open = open_dbus_connection
         self._closed = threading.Event()
         self._calls = self._open("SESSION")
+        # One blocking connection: concurrent calls would take each other's replies.
+        self._call_lock = threading.Lock()
         self._listen: Any = None
 
     def call(self, member: str, signature: str, body: tuple[Any, ...]) -> tuple[Any, ...]:
@@ -65,9 +67,10 @@ class _JeepneySession:
         )
 
         address = DBusAddress(_PATH, bus_name=_BUS_NAME, interface=_BUS_NAME)
-        reply = self._calls.send_and_get_reply(
-            new_method_call(address, member, signature, body), timeout=_CALL_TIMEOUT
-        )
+        with self._call_lock:
+            reply = self._calls.send_and_get_reply(
+                new_method_call(address, member, signature, body), timeout=_CALL_TIMEOUT
+            )
         if reply.header.message_type == MessageType.error:
             name = reply.header.fields.get(HeaderFields.error_name, "error")
             raise OSError(f"{member} failed: {name}")
