@@ -11,8 +11,8 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 ## 2. Storage
 
 - [ ] 2.1 Add models in `storage/models/calendar.py` (accounts, watched calendars, meetings, sources, rules) and storage functions returning pydantic types. Satisfies: The agenda is stored locally and migrated safely. Verify: storage tests for CRUD, unique keys, cascade, UTC round trip; no model leaves `scribe.storage`.
-- [ ] 2.2 Draft revision `0003_calendar` with `--autogenerate`, review by hand, set `PRAGMA user_version = 3`. Verify: `alembic check` passes and `downgrade`/`upgrade` run on a copy.
-- [ ] 2.3 Upgrade tests: from the 0001 and 0002 generations with data, and restore of a backup made by each released version; a failing migration leaves old data untouched. Verify: new tests in `tests/storage/` pass.
+- [x] 2.2 Draft revision `0003_calendar` with `--autogenerate`, review by hand, set `PRAGMA user_version = 3`. Verify: `alembic check` passes and `downgrade`/`upgrade` run on a copy.
+- [x] 2.3 Upgrade tests: from the 0001 and 0002 generations with data, and restore of a backup made by each released version; a failing migration leaves old data untouched. Verify: new tests in `tests/storage/` pass.
 - [ ] 2.4 Make delete-all and restore handle calendar data and vault entries, and extend the lock-order comment. Verify: wipe test shows no accounts, meetings or `calendar/*` vault names remain.
 
 ## 3. Calendar base class and contract suite
