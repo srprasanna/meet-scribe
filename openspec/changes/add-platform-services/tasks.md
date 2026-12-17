@@ -49,12 +49,12 @@ Requirement names refer to the specs in this change. Python tests use fakes; not
 - [x] 6.2 Notify once per version in the `updates` category with an Install action (`updates.notified_version`), publish `update.changed`, and implement the `install_update` handler (allowed → `SHOW /settings/updates?install=1`; blocked → in-app notice with reason); verify tests including category off and recording. (The user is told what changed)
 - [x] 6.3 Remove `check_due` and its use from `UpdateService`, routes and `schema.d.ts`; verify core tests and `pnpm gen:api` clean. (Automatic update checks)
 - [x] 6.4 Convert the Updates feature to TanStack Query (`ui/src/updates/queries.ts`: `['updates']`, `['updates','settings']`), shrink the zustand store to install progress and the plugin handle, delete `UpdatesRunner`'s timer, and read `?install=1` with zod to start the install; verify Vitest tests of refresh on an `update.changed` event, install param valid and invalid, and install blocked. (Automatic update checks; The user is told what changed)
-- [ ] 6.5 End-to-end check with fakes: a fake feed with a newer version and a fake notifier produce one notification, one `update.changed`, a refreshed Updates page, and the Install action sending `SHOW`; verify the test passes.
+- [x] 6.5 End-to-end check with fakes: a fake feed with a newer version and a fake notifier produce one notification, one `update.changed`, a refreshed Updates page, and the Install action sending `SHOW`; verify the test passes.
 
 ## 7. Final checks
 
-- [ ] 7.1 Run `pnpm check`, `alembic check`, pyright strict, `cargo clippy -D warnings` and `openspec validate add-platform-services --strict`; verify all pass and record the output for the PR.
-- [ ] 7.2 Confirm "core failed" is unchanged (window and tray from the shell) by running its existing tests; verify they pass.
+- [x] 7.1 Run `pnpm check`, `alembic check`, pyright strict, `cargo clippy -D warnings` and `openspec validate add-platform-services --strict`; verify all pass and record the output for the PR.
+- [x] 7.2 Confirm "core failed" is unchanged (window and tray from the shell) by running its existing tests; verify they pass.
 
 ## Workflow follow-up
 
