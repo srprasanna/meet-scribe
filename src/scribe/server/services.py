@@ -206,10 +206,15 @@ class Services:
             self.jobs.schedule_every("jobs.prune", "default", _DAY_MINUTES)
         except UnknownJobKind:
             log.debug("No job cleanup is scheduled: the kind is not known")
-        self.updates_schedule_sync()
+        if self.updates_schedule_sync():
+            # "At startup and every 24 hours": a stored rhythm must not skip the check at a start.
+            self.jobs.make_due("updates.check", "default")
 
-    def updates_schedule_sync(self) -> None:
-        """Makes the update check run every 24 hours if automatic checks are on, else not at all."""
+    def updates_schedule_sync(self) -> bool:
+        """Makes the update check run every 24 hours if automatic checks are on, else not at all.
+
+        Returns whether the schedule is on.
+        """
         try:
             on = self.updates.auto_check()
         except DataUnavailable:
@@ -222,6 +227,8 @@ class Services:
                 self.jobs.disable_schedule("updates.check", "default")
         except UnknownJobKind:
             log.debug("No update check is scheduled: the kind is not known")
+            return False
+        return on
 
     def _job_changed(self, job: JobRecord) -> None:
         # Ids and enums only: the error text stays out of events.

@@ -215,3 +215,65 @@ def test_startup_without_readable_data_makes_no_request_when_the_choice_is_off(
     services.jobs.tick()
     settle(services)
     assert seen == []
+
+
+def test_a_restart_checks_at_once_though_the_stored_check_is_hours_away(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    clock = FakeClock(NOW)
+    _, services = client_with(
+        tmp_path, clock=clock.now, update_feed=FEED_URL, http=serving(feed("same"), seen=seen)
+    )
+    begin(services)
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1
+    clock.advance(timedelta(hours=4))
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1  # the stored rhythm: the next one is 20 hours away
+    services.schedule_jobs()  # a start of the core, over the same database
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 2
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 2
+
+
+def test_a_restart_with_a_due_check_runs_it_once(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    clock = FakeClock(NOW)
+    _, services = client_with(
+        tmp_path, clock=clock.now, update_feed=FEED_URL, http=serving(feed("same"), seen=seen)
+    )
+    begin(services)
+    services.jobs.tick()
+    settle(services)
+    clock.advance(timedelta(hours=25))
+    services.schedule_jobs()
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 2
+
+
+def test_a_restart_with_checks_off_runs_nothing(
+    client_with: ClientWith, tmp_path: Path, begin: Callable[[Services], None]
+) -> None:
+    seen: list[httpx2.Request] = []
+    clock = FakeClock(NOW)
+    client, services = client_with(
+        tmp_path, clock=clock.now, update_feed=FEED_URL, http=serving(feed("same"), seen=seen)
+    )
+    begin(services)
+    services.jobs.tick()
+    settle(services)
+    assert client.put("/updates/settings", json={"auto_check": False}).status_code == 204
+    clock.advance(timedelta(hours=4))
+    services.schedule_jobs()
+    services.jobs.tick()
+    settle(services)
+    assert len(seen) == 1

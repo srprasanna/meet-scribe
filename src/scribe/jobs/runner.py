@@ -528,6 +528,19 @@ class JobRunner:
     def enable_schedule(self, kind: str, key: str) -> None:
         self._set_enabled(kind, key, True)
 
+    def make_due(self, kind: str, key: str) -> None:
+        """Brings a declared schedule's next run forward to now, if it is later. A schedule that is
+        already due is left as it is, so it runs once. Nothing else about the rhythm changes.
+        """
+        with self._pass_lock:
+            now = self._clock()
+            try:
+                for schedule in self._store.list_schedules():
+                    if (schedule.kind, schedule.key) == (kind, key) and schedule.next_run_at > now:
+                        self._store.set_next_run(schedule.id, now)
+            except DataUnavailable:
+                self._note_unavailable()
+
     def _declare(self, kind: str, key: str, timing: _Timing) -> None:
         if self._registry.get(kind) is None:
             raise UnknownJobKind(f"There is no job kind {kind!r}.")
