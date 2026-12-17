@@ -1,7 +1,8 @@
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { useQuery } from '@tanstack/react-query'
+import { act, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
+import { renderWithProviders } from '../test-utils'
 import { useEventsStore } from './store'
 import { CoreEventsListener } from './useCoreEvents'
 
@@ -16,22 +17,19 @@ function setup() {
     return { data: body, response: { ok: true } as Response }
   })
   const client = { GET } as unknown as CoreClient
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const setQueryData = vi.spyOn(queryClient, 'setQueryData')
-  const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   let loads = 0
   function Probe() {
     const { data } = useQuery({ queryKey: ['jobs'], queryFn: async () => ++loads })
     return <p>loads {data}</p>
   }
-  render(
+  const { queryClient } = renderWithProviders(
     <CoreContext value={client}>
-      <QueryClientProvider client={queryClient}>
-        <CoreEventsListener />
-        <Probe />
-      </QueryClientProvider>
+      <CoreEventsListener />
+      <Probe />
     </CoreContext>,
   )
+  const setQueryData = vi.spyOn(queryClient, 'setQueryData')
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   return { bodies, GET, setQueryData, invalidate }
 }
 
