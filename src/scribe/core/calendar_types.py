@@ -88,7 +88,7 @@ class WatchedCalendar(_Frozen):
     is_primary: bool
     watched: bool
     position: str | None
-    position_kind: str
+    position_kind: str | None
     synced_through: AwareDatetime | None
 
 

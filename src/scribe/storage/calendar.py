@@ -51,7 +51,19 @@ def _account(row: CalendarAccountRow) -> AccountRecord:
 
 
 def _calendar(row: WatchedCalendarRow) -> WatchedCalendar:
-    return WatchedCalendar.model_validate(row, from_attributes=True)
+    # The column is NOT NULL, so "no position kind" is stored as empty text.
+    return WatchedCalendar.model_validate(
+        {
+            "account_id": row.account_id,
+            "calendar_id": row.calendar_id,
+            "name": row.name,
+            "is_primary": row.is_primary,
+            "watched": row.watched,
+            "position": row.position,
+            "position_kind": row.position_kind or None,
+            "synced_through": row.synced_through,
+        }
+    )
 
 
 def _find(session: Session, vendor_id: str, address: str) -> CalendarAccountRow | None:

@@ -171,6 +171,7 @@ def test_first_replace_watches_only_the_primary(store: CalendarStore) -> None:
     assert seen["p"].watched is True and seen["p"].is_primary is True
     assert seen["x"].watched is False
     assert seen["p"].position is None and seen["p"].synced_through is None
+    assert seen["p"].position_kind is None and seen["x"].position_kind is None
 
 
 def test_second_replace_keeps_choices_and_drops_vanished(store: CalendarStore) -> None:
@@ -193,7 +194,15 @@ def test_set_position_none_clears(store: CalendarStore) -> None:
     store.set_position(account.id, "p", "tok", "delta", NOW)
     store.set_position(account.id, "p", None, None, None)
     [cal] = store.list_calendars(account.id)
-    assert (cal.position, cal.synced_through) == (None, None)
+    assert (cal.position, cal.position_kind, cal.synced_through) == (None, None, None)
+
+
+def test_set_position_kind_reads_back(store: CalendarStore) -> None:
+    account = _add(store)
+    store.replace_calendars(account.id, [PRIMARY])
+    store.set_position(account.id, "p", "token", "delta", NOW)
+    [cal] = store.list_calendars(account.id)
+    assert (cal.position, cal.position_kind, cal.synced_through) == ("token", "delta", NOW)
 
 
 def test_unwatching_deletes_only_meetings_with_no_other_source(
