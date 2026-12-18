@@ -154,9 +154,13 @@ class NotificationService:
         key: str | None = None,
         *,
         handlers: Mapping[str, Callable[[], None]] | None = None,
+        in_app_only: bool = False,
     ) -> Outcome:
         """`handlers` are this notification's own, by action id (each must be one of
-        `actions`, else `ValueError`); they take precedence over `register_action`'s."""
+        `actions`, else `ValueError`); they take precedence over `register_action`'s.
+
+        `in_app_only` skips the sender entirely: the notice is shown in the app only, for text
+        that must not leave it (a link to copy). The category still applies."""
         wanted = tuple(actions)
         own = dict(handlers or {})
         if not own.keys() <= {a.id for a in wanted}:
@@ -165,8 +169,10 @@ class NotificationService:
             return "suppressed"
         title, body = self._redact(title), self._redact(body)
         notification = Notification(uuid.uuid4().hex, title, body, wanted)
-        capabilities = self._sender.capabilities()
-        if capabilities.available and (capabilities.actions or not wanted):
+        capabilities = None if in_app_only else self._sender.capabilities()
+        if capabilities is None:
+            log.debug("Notification shown in the app: in-app only")
+        elif capabilities.available and (capabilities.actions or not wanted):
             # Remembered before sending: a click can arrive before `send` returns.
             with self._lock:
                 self._live[notification.id] = _Live(page, frozenset(a.id for a in wanted), own)
