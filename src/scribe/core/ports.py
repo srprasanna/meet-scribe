@@ -290,3 +290,27 @@ class NotificationSender(Protocol):
         ...
 
     def close(self) -> None: ...
+
+
+class WatcherUnavailable(Exception):
+    """A watcher's platform mechanism is not available. Raised by `start`."""
+
+
+class PowerWatcher(Protocol):
+    """Reports that the machine woke from sleep."""
+
+    def start(self, on_event: Callable[[], None]) -> None:
+        """Begin watching. Raises `WatcherUnavailable` when the platform cannot."""
+        ...
+
+    def stop(self) -> None: ...
+
+
+class NetworkWatcher(Protocol):
+    """Reports that the network came back or changed."""
+
+    def start(self, on_event: Callable[[], None]) -> None:
+        """Begin watching. Raises `WatcherUnavailable` when the platform cannot."""
+        ...
+
+    def stop(self) -> None: ...
