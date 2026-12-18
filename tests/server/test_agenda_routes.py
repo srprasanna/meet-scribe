@@ -36,6 +36,7 @@ from tests.core.meeting_helpers import (
     SECRET_TITLE,
     SECRET_URL,
     START,
+    selects,
 )
 from tests.core.meeting_helpers import World as Meetings
 from tests.fakes.openers import FakeUrlOpener
@@ -862,6 +863,18 @@ def test_the_label_of_each_listed_rule_is_its_own(a: Agenda) -> None:
         "two@example.com": "two@example.com",
         "gone": None,
     }
+
+
+def test_listing_rules_labels_them_all_in_one_query(a: Agenda) -> None:
+    for n in range(20):
+        meeting = a.put(f"k{n}", series=f"s{n}", title=f"Title {n}")
+        _from_meeting(a, meeting, scope="series")
+
+    with selects(a.store) as seen:
+        listed = a.rules()
+
+    assert len(listed) == 20 and all(r["label"] for r in listed)
+    assert len(seen) == 2, seen  # the rules, and one query for every title
 
 
 def test_the_rule_made_by_key_answers_with_its_label_too(a: Agenda) -> None:

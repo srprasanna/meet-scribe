@@ -219,7 +219,8 @@ class RuleInfo(BaseModel):
     """A readable name, worked out when the rule is listed or made and never stored: an organiser
     rule's address; a series rule's the title of the latest meeting of that series still stored,
     or None when none is. A title is the user's own text of any length: the UI must bound it and
-    render it as text, never as markup."""
+    render it as text, never as markup. It is not sanitised: a series title may hold control or
+    bidi characters."""
 
 
 class RuleList(BaseModel):

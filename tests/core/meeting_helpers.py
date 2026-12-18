@@ -1,7 +1,11 @@
 """Helpers for the meeting and rule tests: a real calendar store with two watched accounts."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import event
 
 from scribe.core.calendar_types import MeetingRecord, Platform, SourceEvent
 from scribe.core.meetings import MeetingService
@@ -13,6 +17,24 @@ START = NOW + timedelta(hours=3)
 SECRET_TITLE = "SECRET-TITLE"
 SECRET_ORGANISER = "secret-organiser@example.com"
 SECRET_URL = "https://teams.microsoft.com/l/meetup-join/SECRET-URL"
+
+
+@contextmanager
+def selects(store: CalendarStore) -> Iterator[list[str]]:
+    """The SELECT statements the store's database runs inside the block."""
+    seen: list[str] = []
+    engine = store._db._engine  # pyright: ignore[reportPrivateUsage]
+    assert engine is not None
+
+    def record(conn: object, cursor: object, statement: str, *rest: object) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
 
 
 class Notifier:

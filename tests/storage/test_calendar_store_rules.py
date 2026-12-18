@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from sqlalchemy import event, select
@@ -234,17 +235,24 @@ def test_series_titles_is_empty_without_series_rules(store: CalendarStore) -> No
     assert store.series_titles() == {}
 
 
-def test_series_titles_breaks_a_tie_on_start_by_the_larger_meeting_id(store: CalendarStore) -> None:
-    _put(
-        store,
-        replace(_event("e1", key="k1", series="s1"), title="One"),
-        replace(_event("e2", key="k2", series="s1"), title="Two"),
-    )
+def test_series_titles_breaks_a_tie_on_start_by_the_larger_meeting_id(
+    store: CalendarStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Meeting ids are made in the order of the puts: the largest id is the one put second of three.
+    ids = iter([UUID(int=2), UUID(int=3), UUID(int=1)])
+    monkeypatch.setattr("scribe.storage.calendar.uuid4", lambda: next(ids))
+    for n, title in enumerate(("First put", "Second put", "Third put")):
+        _put(store, replace(_event(f"e{n}", key=f"k{n}", series="s1"), title=title))
+    monkeypatch.undo()
     store.add_rule(RuleScope.SERIES, "s1", RuleAction.NEVER, NOW)
-    ids = {m.title: m.id for m in store.list_meetings(START - timedelta(days=1), START + HOUR)}
-    expected = max(ids, key=lambda title: ids[title])
+    found = {m.title: m.id for m in store.list_meetings(START - timedelta(days=1), START + HOUR)}
+    assert found == {
+        "First put": UUID(int=2).hex,
+        "Second put": UUID(int=3).hex,
+        "Third put": UUID(int=1).hex,
+    }
 
-    assert store.series_titles() == {"s1": expected}
+    assert store.series_titles() == {"s1": "Second put"}
 
 
 def test_series_titles_is_one_query_however_many_rules_and_meetings(

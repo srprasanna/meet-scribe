@@ -130,18 +130,15 @@ class RuleService:
         self, meeting_id: str, scope: RuleScope, action: RuleAction
     ) -> RuleRecord:
         """Makes the rule for the meeting's series (its series key) or its organiser (its address,
-        lower-cased), exactly as `create` does: the same checks, lock, marks and announcement, and
-        the rule for this scope and key it replaces. A skipped meeting or one that has ended is
-        fine. Raises `MeetingNotFound`, or `NoRuleKey` (nothing changes) for a meeting without a
-        series key or without an organiser address. The key never leaves the core."""
+        trimmed; the store lower-cases it), exactly as `create` does: the same checks, lock, marks
+        and announcement, and the rule for this scope and key it replaces. A skipped meeting or
+        one that has ended is fine. Raises `MeetingNotFound`, or `NoRuleKey` (nothing changes) for
+        a meeting without a series key or without an organiser address. The key never leaves the
+        core."""
         meeting = self._meetings.get(meeting_id)
         if meeting is None:
             raise MeetingNotFound(meeting_id)
-        key = (
-            meeting.series_key
-            if scope is RuleScope.SERIES
-            else meeting.organiser_address.strip().lower()
-        )
+        key = meeting.series_key if scope is RuleScope.SERIES else meeting.organiser_address.strip()
         if key is None or not key.strip():
             raise NoRuleKey(NO_KEY)
         return self.create(scope, key, action)
@@ -151,7 +148,8 @@ class RuleService:
         series rule's the title of its latest meeting still stored, else None. One query, however
         many rules. Titles are the user's data: callers bound them and show them as text, and
         nothing logs them. Never stored with the rule."""
-        titles = self._store.series_titles() if rules else {}
+        has_series = any(rule.scope is RuleScope.SERIES for rule in rules)
+        titles = self._store.series_titles() if has_series else {}
         return {
             rule.id: rule.key if rule.scope is RuleScope.ORGANISER else titles.get(rule.key)
             for rule in rules

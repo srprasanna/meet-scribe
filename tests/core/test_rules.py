@@ -14,7 +14,14 @@ from scribe.core.registry import ProviderRegistry
 from scribe.core.rules import InvalidRule, NoRuleKey, RuleNotFound, RuleService
 from scribe.storage.calendar import CalendarStore
 from tests.core.calendar_helpers import Script, ev, full
-from tests.core.meeting_helpers import NOW, SECRET_ORGANISER, SECRET_TITLE, START, World
+from tests.core.meeting_helpers import (
+    NOW,
+    SECRET_ORGANISER,
+    SECRET_TITLE,
+    START,
+    World,
+    selects,
+)
 from tests.fakes.calendar_vendor import fake_calendar_declaration
 
 
@@ -732,3 +739,44 @@ def test_a_label_is_not_stored_with_the_rule(mw: World, rules: RuleService) -> N
     rule = rules.create(RuleScope.SERIES, "s", RuleAction.NEVER)
 
     assert "label" not in type(rule).model_fields
+
+
+def test_labels_is_one_query_however_many_series_rules(mw: World, rules: RuleService) -> None:
+    made = []
+    for n in range(30):
+        mw.put(f"k{n}", series=f"s{n}", title=f"Title {n}")
+        made.append(rules.create(RuleScope.SERIES, f"s{n}", RuleAction.NEVER))
+    made.append(rules.create(RuleScope.ORGANISER, "org@example.com", RuleAction.NEVER))
+
+    with selects(mw.store) as seen:
+        labels = rules.labels(rules.list())
+
+    assert len(seen) == 2, seen  # the list of rules, and one query for every title
+    assert labels[made[7].id] == "Title 7" and len(labels) == 31
+    with selects(mw.store) as seen:
+        rules.labels(made)  # the caller has the rules already
+    assert len(seen) == 1, seen
+
+
+def test_labels_ask_the_store_for_no_titles_when_no_rule_is_a_series_rule(
+    mw: World, rules: RuleService
+) -> None:
+    one = rules.create(RuleScope.ORGANISER, "a@example.com", RuleAction.NEVER)
+    two = rules.create(RuleScope.ORGANISER, "b@example.com", RuleAction.ALWAYS)
+
+    with selects(mw.store) as seen:
+        labels = rules.labels([one, two])
+
+    assert seen == []
+    assert labels == {one.id: "a@example.com", two.id: "b@example.com"}
+
+
+def test_an_organiser_address_padded_with_whitespace_makes_the_stripped_lower_case_rule(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(organiser="  Boss@Example.com\n")
+
+    rule = rules.create_for_meeting(meeting.id, RuleScope.ORGANISER, RuleAction.ALWAYS)
+
+    assert rule.key == "boss@example.com"
+    assert rules.effective(mw.get(meeting.id)) is RuleAction.ALWAYS
