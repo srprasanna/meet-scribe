@@ -11,8 +11,9 @@ import contextlib
 import logging
 import sys
 import threading
+import time
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, cast
 
 from scribe.core.ports import WatcherUnavailable
 
@@ -26,6 +27,7 @@ _RESUME_EVENTS = frozenset({PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND})
 START_TIMEOUT_S = 5.0
 STOP_TIMEOUT_S = 5.0
 NETWORK_SETTLE_S = 2.0
+NETWORK_MAX_WAIT_S = 10.0
 
 
 class PowerApi(Protocol):
@@ -73,62 +75,80 @@ def _thread_timer(delay: float, fn: Callable[[], None]) -> _Timer:
     return timer
 
 
+class _Loop:
+    """One start of the power watcher: its API, thread and hand-shake."""
+
+    def __init__(self, api: PowerApi) -> None:
+        self.api = api
+        self.thread: threading.Thread
+        self.ready = threading.Event()
+        self.failure: list[Exception] = []
+        self.abandoned = threading.Event()  # stop (or a start timeout) was requested
+
+
 class WindowsPowerWatcher:
     """Calls `on_event` on resume from sleep or hibernation (`WM_POWERBROADCAST`)."""
 
     def __init__(self, api: PowerApi | None = None) -> None:
         self._api = api
-        self._lock = threading.Lock()
-        self._thread: threading.Thread | None = None
-        self._active: PowerApi | None = None
+        self._start_lock = threading.Lock()  # serialises starts; never held by `stop`
+        self._lock = threading.Lock()  # guards `_current`; never held while waiting
+        self._current: _Loop | None = None
 
     def start(self, on_event: Callable[[], None]) -> None:
-        with self._lock:
-            if self._thread is not None:
-                return
-            api = self._api or _default_power_api()
-            ready = threading.Event()
-            failure: list[Exception] = []
-            abandoned = threading.Event()
-            thread = threading.Thread(
-                target=self._loop,
-                args=(api, on_event, ready, failure, abandoned),
-                name="scribe-power-watcher",
-                daemon=True,
-            )
-            thread.start()
-            if not ready.wait(START_TIMEOUT_S):
-                abandoned.set()  # the loop thread closes itself if it ever gets there
+        with self._start_lock:
+            with self._lock:
+                if self._current is not None:
+                    return
+                api = self._api or _default_power_api()
+                loop = _Loop(api)
+                loop.thread = threading.Thread(
+                    target=self._loop,
+                    args=(loop, on_event),
+                    name="scribe-power-watcher",
+                    daemon=True,
+                )
+                self._current = loop
+                loop.thread.start()
+            ready = loop.ready.wait(START_TIMEOUT_S)  # `stop` may run meanwhile
+            if loop.failure:
+                self._discard(loop)
+                loop.thread.join(STOP_TIMEOUT_S)
+                log.warning("The wake watcher could not start: %s", type(loop.failure[0]).__name__)
+                raise WatcherUnavailable("Wake events could not be watched")
+            if not ready:
+                self._discard(loop)
+                self._quit(loop)  # the thread may already be inside `run`
                 log.warning("The wake watcher did not start in time")
                 raise WatcherUnavailable("Wake events could not be watched")
-            if failure:
-                thread.join(STOP_TIMEOUT_S)
-                log.warning("The wake watcher could not start: %s", type(failure[0]).__name__)
-                raise WatcherUnavailable("Wake events could not be watched")
-            self._thread = thread
-            self._active = api
 
     def stop(self) -> None:
         with self._lock:
-            thread, self._thread = self._thread, None
-            api, self._active = self._active, None
-        if thread is None or api is None:
+            loop, self._current = self._current, None
+        if loop is None:
             return
-        try:
-            api.quit()
-        except Exception as exc:
-            log.warning("Stopping the wake watcher failed: %s", type(exc).__name__)
-        if thread is not threading.current_thread():
-            thread.join(STOP_TIMEOUT_S)
+        self._quit(loop)
+        # A loop still opening is not waited for: it closes itself when `open` returns.
+        if loop.ready.is_set() and loop.thread is not threading.current_thread():
+            loop.thread.join(STOP_TIMEOUT_S)
+
+    def _discard(self, loop: _Loop) -> None:
+        with self._lock:
+            if self._current is loop:
+                self._current = None
 
     @staticmethod
-    def _loop(
-        api: PowerApi,
-        on_event: Callable[[], None],
-        ready: threading.Event,
-        failure: list[Exception],
-        abandoned: threading.Event,
-    ) -> None:
+    def _quit(loop: _Loop) -> None:
+        loop.abandoned.set()
+        try:
+            loop.api.quit()
+        except Exception as exc:
+            log.warning("Stopping the wake watcher failed: %s", type(exc).__name__)
+
+    @staticmethod
+    def _loop(loop: _Loop, on_event: Callable[[], None]) -> None:
+        api, ready, failure, abandoned = loop.api, loop.ready, loop.failure, loop.abandoned
+
         def on_message(message: int, wparam: int) -> None:
             if message != WM_POWERBROADCAST or wparam not in _RESUME_EVENTS:
                 return
@@ -161,8 +181,9 @@ class WindowsNetworkWatcher:
 
     Windows reports one change per address, route or adapter, usually several at once. Each
     notification re-arms a settle timer (default 2 s); `on_event` runs when the burst has been
-    quiet that long (trailing edge). The 30 s debounce in `SystemEvents` is separate and
-    downstream. A never-ending stream would postpone the event; real streams end.
+    quiet that long (trailing edge), or after `max_wait_s` (10 s) from the burst's first
+    notification at the latest, so a flapping interface cannot postpone it forever. The 30 s
+    debounce in `SystemEvents` is separate and downstream.
     """
 
     def __init__(
@@ -170,10 +191,15 @@ class WindowsNetworkWatcher:
         api: NetworkApi | None = None,
         *,
         settle_s: float = NETWORK_SETTLE_S,
+        max_wait_s: float = NETWORK_MAX_WAIT_S,
+        clock: Callable[[], float] = time.monotonic,
         timer_factory: TimerFactory = _thread_timer,
     ) -> None:
         self._api = api
         self._settle_s = settle_s
+        self._max_wait_s = max_wait_s
+        self._clock = clock
+        self._burst_start: float | None = None
         self._timer_factory = timer_factory
         self._lock = threading.Lock()
         self._on_event: Callable[[], None] | None = None
@@ -201,6 +227,7 @@ class WindowsNetworkWatcher:
             registration, self._registration = self._registration, None
             pending, self._pending = self._pending, None
             self._on_event = None
+            self._burst_start = None
         if pending is not None:
             pending[1].cancel()
         if api is not None and registration is not None:
@@ -214,7 +241,12 @@ class WindowsNetworkWatcher:
         with self._lock:
             if self._active is None:
                 return
-            timer = self._timer_factory(self._settle_s, lambda: self._settled(token))
+            now = self._clock()
+            if self._burst_start is None:
+                self._burst_start = now
+            left = self._max_wait_s - (now - self._burst_start)
+            delay = max(0.0, min(self._settle_s, left))
+            timer = self._timer_factory(delay, lambda: self._settled(token))
             previous, self._pending = self._pending, (token, timer)
         if previous is not None:
             previous[1].cancel()
@@ -225,6 +257,7 @@ class WindowsNetworkWatcher:
             if self._pending is None or self._pending[0] is not token:
                 return
             self._pending = None
+            self._burst_start = None
             on_event = self._on_event
         if on_event is None:
             return
@@ -359,7 +392,7 @@ if sys.platform == "win32":
             self._registered = True
             hwnd = _user32.CreateWindowExW(
                 0, self._class_name, "ScribePower", 0, 0, 0, 0, 0,
-                _HWND_MESSAGE, None, self._hinstance, None,
+                ctypes.c_void_p(_HWND_MESSAGE), None, self._hinstance, None,
             )  # fmt: skip
             if not hwnd:
                 error = ctypes.get_last_error()
@@ -392,8 +425,8 @@ if sys.platform == "win32":
         ctypes.POINTER(wintypes.HANDLE),
     ]
     _iphlpapi.NotifyIpInterfaceChange.restype = wintypes.DWORD
-    _iphlpapi.CancelMipChangeNotify.argtypes = [wintypes.HANDLE]
-    _iphlpapi.CancelMipChangeNotify.restype = wintypes.DWORD
+    _iphlpapi.CancelMibChangeNotify2.argtypes = [ctypes.c_void_p]
+    _iphlpapi.CancelMibChangeNotify2.restype = wintypes.DWORD
 
     class _Registration:
         """Holds the OS handle and the callback that must outlive the registration."""
@@ -423,8 +456,10 @@ if sys.platform == "win32":
             return registration
 
         def unregister(self, registration: object) -> None:
-            assert isinstance(registration, _Registration)
-            _iphlpapi.CancelMipChangeNotify(registration.handle)
+            handle = cast(_Registration, registration).handle
+            # The returned NETIO_STATUS is deliberately ignored: nothing useful can be done
+            # on a failed cancel, and the watcher calls this exactly once.
+            _iphlpapi.CancelMibChangeNotify2(handle)
 else:
 
     class _Win32PowerApi:  # never used off Windows; keeps the names defined

@@ -1,5 +1,6 @@
 """Windows wake and network watchers, with fake backends. Runs on any OS."""
 
+import contextlib
 import gc
 import logging
 import queue
@@ -7,6 +8,7 @@ import sys
 import threading
 import weakref
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
@@ -254,13 +256,115 @@ class Timers:
         return [t for t in self.made if t.started and not t.cancelled]
 
 
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 def _net(
-    api: FakeNetworkApi | None = None,
+    api: FakeNetworkApi | None = None, clock: Clock | None = None
 ) -> tuple[WindowsNetworkWatcher, FakeNetworkApi, Timers, list[int]]:
     api = api or FakeNetworkApi()
     timers = Timers()
     events: list[int] = []
-    return WindowsNetworkWatcher(api, timer_factory=timers), api, timers, events
+    watcher = WindowsNetworkWatcher(api, timer_factory=timers, clock=clock or Clock())
+    return watcher, api, timers, events
+
+
+def test_a_continuous_stream_fires_after_at_most_max_wait() -> None:
+    clock = Clock()
+    watcher, api, timers, events = _net(clock=clock)
+    watcher.start(lambda: events.append(1))
+    elapsed = 0.0
+    while True:
+        api.notify()
+        timer = timers.made[-1]
+        if elapsed + timer.delay >= 10.0:
+            break
+        clock.now += 1.0
+        elapsed += 1.0
+        assert elapsed < 20
+    assert elapsed + timer.delay == 10.0  # capped exactly at max_wait
+    timer.fire()
+    assert events == [1]
+    api.notify()  # the next burst starts a fresh window
+    assert timers.made[-1].delay == 2.0
+
+
+def test_a_superseded_timer_firing_late_produces_no_event() -> None:
+    watcher, api, timers, events = _net()
+    watcher.start(lambda: events.append(1))
+    api.notify()
+    old = timers.made[-1]
+    api.notify()  # re-arms; `old` was cancelled but may already be running
+    old.fn()
+    assert events == []
+    timers.made[-1].fire()
+    assert events == [1]
+
+
+def test_start_timeout_quits_the_loop_and_a_late_open_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("scribe.system.events.windows.START_TIMEOUT_S", 0.05)
+    release = threading.Event()
+
+    class SlowApi(FakePowerApi):
+        def open(self, on_message: Callable[[int, int], None]) -> None:
+            self.opened_on = threading.current_thread()
+            release.wait(5)
+            super().open(on_message)
+
+    api = SlowApi()
+    watcher = WindowsPowerWatcher(api)
+    with pytest.raises(WatcherUnavailable):
+        watcher.start(lambda: None)
+    assert api.quits == 1
+    release.set()
+    assert api.opened_on is not None
+    api.opened_on.join(5)
+    assert api.closes == 1 and not api.opened_on.is_alive()
+
+
+def test_stop_during_a_slow_start_returns_promptly_and_quits_the_late_loop() -> None:
+    release = threading.Event()
+
+    class SlowApi(FakePowerApi):
+        def open(self, on_message: Callable[[int, int], None]) -> None:
+            self.opened_on = threading.current_thread()
+            release.wait(10)
+            super().open(on_message)
+
+    api = SlowApi()
+    watcher = WindowsPowerWatcher(api)
+    starter = threading.Thread(target=lambda: _swallow(watcher))
+    starter.start()
+    while api.opened_on is None:
+        threading.Event().wait(0.005)
+    stopper = threading.Thread(target=watcher.stop)
+    stopper.start()
+    stopper.join(1)
+    assert not stopper.is_alive()  # `stop` did not wait for the slow `open`
+    release.set()
+    starter.join(5)
+    api.opened_on.join(5)
+    assert api.quits >= 1 and api.closes == 1
+
+
+def _swallow(watcher: WindowsPowerWatcher) -> None:
+    with contextlib.suppress(WatcherUnavailable):
+        watcher.start(lambda: None)
+
+
+def test_binding_uses_the_real_iphlpapi_export_name() -> None:
+    """The real module cannot load here: guard the one name that was once misspelled."""
+    source = Path(__file__).parents[2].joinpath("src/scribe/system/events/windows.py")
+    text = source.read_text(encoding="utf-8")
+    assert "CancelMibChangeNotify2" in text
+    assert "CancelMipChangeNotify" not in text
 
 
 def test_a_burst_of_notifications_fires_once_after_the_settle_delay() -> None:
