@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "kind": "calendar#events",
+    "summary": "Work",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "owner",
+    "items": [],
+    "nextSyncToken": "synthetic-sync-1"
+  }
+}

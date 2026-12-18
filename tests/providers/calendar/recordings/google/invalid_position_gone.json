@@ -1,0 +1,17 @@
+{
+  "status": 410,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": 410,
+      "message": "google-vendor-text-that-must-not-surface",
+      "errors": [
+        {
+          "domain": "global",
+          "reason": "fullSyncRequired",
+          "message": "google-vendor-text-that-must-not-surface"
+        }
+      ]
+    }
+  }
+}

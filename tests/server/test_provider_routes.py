@@ -69,7 +69,7 @@ def test_only_the_calendar_kind_has_built_in_vendors(
     assert kinds == {
         ProviderKind.TRANSCRIPTION: [],
         ProviderKind.LLM: [],
-        ProviderKind.CALENDAR: ["microsoft"],
+        ProviderKind.CALENDAR: ["microsoft", "google"],
     }
 
 

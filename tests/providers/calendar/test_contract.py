@@ -39,10 +39,13 @@ class Recorder(httpx2.BaseTransport):
     def __init__(self, inner: httpx2.BaseTransport) -> None:
         self.inner = inner
         self.requests: list[httpx2.Request] = []
+        self.responses: list[httpx2.Response] = []
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
-        return self.inner.handle_request(request)
+        response = self.inner.handle_request(request)
+        self.responses.append(response)
+        return response
 
     def methods(self) -> list[str]:
         return [r.method for r in self.requests]
@@ -285,6 +288,9 @@ def test_each_problem_is_the_right_exception_with_its_problem_and_no_vendor_text
                 provider.sync(account, calendar, None, WINDOW)
     error = caught.value
     assert getattr(error, "problem", None) is problem
+    if problem is not VendorProblem.UNREACHABLE:
+        # Otherwise the leak checks below pass for a recording that has no vendor text.
+        assert any(case.vendor_text in response.text for response in recorder.responses)
     if problem is VendorProblem.RATE_LIMITED and case.retry_after_header:
         assert getattr(error, "retry_after", None) is not None
     for text in (str(error), repr(error), repr(error.args)):

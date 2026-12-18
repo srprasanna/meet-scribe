@@ -1,0 +1,24 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "kind": "calendar#calendarList",
+    "etag": "\"synthetic-list-etag\"",
+    "items": [
+      {
+        "kind": "calendar#calendarListEntry",
+        "id": "person@example.com",
+        "summary": "person@example.com",
+        "summaryOverride": "Work",
+        "primary": true,
+        "accessRole": "owner"
+      },
+      {
+        "kind": "calendar#calendarListEntry",
+        "id": "team-calendar@group.calendar.example.invalid",
+        "summary": "Team",
+        "accessRole": "reader"
+      }
+    ]
+  }
+}

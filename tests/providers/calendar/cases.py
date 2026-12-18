@@ -39,6 +39,7 @@ from tests.fakes.calendar_vendor import (
     fake_calendar_declaration,
     fake_calendar_transport,
 )
+from tests.providers.calendar.google_case import GoogleCase
 from tests.providers.calendar.microsoft_case import MicrosoftCase
 
 NOW = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
@@ -104,5 +105,4 @@ class FakeCase:
         return fake_calendar_transport(scenario)
 
 
-# Task 12 appends the Google case here.
-CASES: list[ContractCase] = [FakeCase(), MicrosoftCase()]
+CASES: list[ContractCase] = [FakeCase(), MicrosoftCase(), GoogleCase()]

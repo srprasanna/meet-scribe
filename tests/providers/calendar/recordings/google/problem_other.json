@@ -1,0 +1,10 @@
+{
+  "status": 500,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": 500,
+      "message": "google-vendor-text-that-must-not-surface"
+    }
+  }
+}
