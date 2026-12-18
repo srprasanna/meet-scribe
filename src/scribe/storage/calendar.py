@@ -752,21 +752,26 @@ class CalendarStore:
             return result.rowcount > 0  # type: ignore[attr-defined]
 
     def set_mark(self, meeting_id: str, marked: bool, by: MarkedBy | None) -> bool:
-        """Marks or unmarks a meeting for recording (nothing records). False if it is gone."""
+        """Marks or unmarks a meeting for recording (nothing records). False if it is gone.
+
+        Unmarking is the user's choice and is remembered (`MarkedBy.CLEARED`), so that no rule
+        marks the meeting again; marking, or a change of start time, forgets it."""
         if marked and by is None:
             raise ValueError("a mark needs to say who set it")
         return self._set(
             meeting_id,
             marked_for_recording=marked,
-            marked_by=(by or MarkedBy.USER).value if marked else MarkedBy.USER.value,
+            marked_by=(by or MarkedBy.USER).value if marked else MarkedBy.CLEARED.value,
         )
 
     def mark_by_rule(self, meeting_id: str) -> bool:
         """Marks an unmarked meeting for recording on a rule's behalf. A mark already there (the
-        user's, or another rule's) is left as it is; False if nothing was marked."""
+        user's, or another rule's) is left as it is, and so is a meeting the user unmarked; False
+        if nothing was marked."""
         return self._set(
             meeting_id,
             MeetingRow.marked_for_recording.is_(False),
+            MeetingRow.marked_by != MarkedBy.CLEARED.value,
             marked_for_recording=True,
             marked_by=MarkedBy.RULE.value,
         )

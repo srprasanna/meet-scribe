@@ -4,12 +4,14 @@ A rule says `always` or `never` remind, or `auto_record`. Auto-record only marks
 recording (nothing records in this version), and `RuleService.create` is the one place that makes
 a rule, called only for the user's explicit request: never from a reminder choice, a default, an
 import or a suggestion. A rule's marks are `marked_by == "rule"`; a mark the user set is never
-overwritten by a rule and never cleared by one.
+overwritten by a rule and never cleared by one, and a mark the user cleared is not set again
+(`MarkedBy.CLEARED`) until the meeting moves or the user marks it again.
 
 Logs hold rule and meeting ids and counts: never a key (a series key or an organiser's address).
 """
 
 import logging
+import threading
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from typing import Protocol
@@ -73,6 +75,9 @@ class RuleService:
         self._meetings = meetings
         self._notifier = notifier
         self._clock = clock
+        # One lock for create, delete and apply_auto_record: a sync that read the rules before
+        # a rule was deleted must not mark afterwards (the mark would outlive its rule).
+        self._lock = threading.Lock()
 
     def list(self) -> list[RuleRecord]:
         return self._store.list_rules()
@@ -81,8 +86,9 @@ class RuleService:
         """Makes the rule (replacing the one for this scope and key). The only way a rule is
         made. Raises ValueError for an empty key. An `auto_record` rule marks the upcoming
         meetings it matches; replacing one with another action clears the marks it set."""
-        rule = self._store.add_rule(scope, key, action, self._clock())
-        marked = self._reconcile(scope, rule.key)
+        with self._lock:
+            rule = self._store.add_rule(scope, key, action, self._clock())
+            marked = self._reconcile(scope, rule.key)
         _log.debug("Rule %s created (%s, %s), %d meetings changed.", rule.id, scope, action, marked)
         self._tell("rules")
         self._tell("agenda")
@@ -90,10 +96,11 @@ class RuleService:
 
     def delete(self, rule_id: str) -> None:
         """Deletes the rule and clears the marks it set; a mark the user set stays."""
-        rule = self._store.delete_rule(rule_id)
-        if rule is None:
-            raise RuleNotFound(rule_id)
-        changed = self._reconcile(rule.scope, rule.key)
+        with self._lock:
+            rule = self._store.delete_rule(rule_id)
+            if rule is None:
+                raise RuleNotFound(rule_id)
+            changed = self._reconcile(rule.scope, rule.key)
         _log.debug("Rule %s deleted, %d meetings changed.", rule_id, changed)
         self._tell("rules")
         self._tell("agenda")
@@ -106,20 +113,21 @@ class RuleService:
         """Marks those of the meetings (just merged by a sync) that an auto-record rule covers
         and that have not ended. A mark already there is left alone. Tells no one: the sync
         announces the agenda change."""
-        rules = self._store.list_rules()
-        if not any(rule.action is RuleAction.AUTO_RECORD for rule in rules):
-            return
-        now = self._clock()
-        marked = 0
-        for meeting_id in meeting_ids:
-            meeting = self._meetings.get(meeting_id)
-            if (
-                meeting is not None
-                and meeting.end_utc > now
-                and effective_action(meeting, rules) is RuleAction.AUTO_RECORD
-                and self._store.mark_by_rule(meeting_id)
-            ):
-                marked += 1
+        with self._lock:
+            rules = self._store.list_rules()
+            if not any(rule.action is RuleAction.AUTO_RECORD for rule in rules):
+                return
+            now = self._clock()
+            marked = 0
+            for meeting_id in meeting_ids:
+                meeting = self._meetings.get(meeting_id)
+                if (
+                    meeting is not None
+                    and meeting.end_utc > now
+                    and effective_action(meeting, rules) is RuleAction.AUTO_RECORD
+                    and self._store.mark_by_rule(meeting_id)
+                ):
+                    marked += 1
         if marked:
             _log.debug("Auto-record marked %d meetings.", marked)
 

@@ -37,8 +37,12 @@ class RemindState(StrEnum):
 
 
 class MarkedBy(StrEnum):
+    """Who set the meeting's mark. `CLEARED` is on an unmarked meeting the user unmarked: no rule
+    marks it again (a time change or a new user mark forgets it)."""
+
     USER = "user"
     RULE = "rule"
+    CLEARED = "cleared"
 
 
 class RuleScope(StrEnum):

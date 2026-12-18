@@ -374,7 +374,7 @@ def test_unmarking_resets_who_marked(store: CalendarStore) -> None:
     store.set_mark(meeting_id, False, None)
     meeting = store.get_meeting(meeting_id)
     assert meeting is not None
-    assert meeting.marked_for_recording is False and meeting.marked_by is MarkedBy.USER
+    assert meeting.marked_for_recording is False and meeting.marked_by is MarkedBy.CLEARED
 
 
 def test_prune_ended_deletes_meetings_that_ended_before_the_cutoff(
@@ -613,3 +613,45 @@ def test_clear_rule_mark_clears_only_a_rule_mark(store: CalendarStore) -> None:
 
     states = {i: store.get_meeting(i) for i in (a, b, c)}
     assert [m.marked_for_recording for m in states.values() if m] == [False, True, False]
+
+
+def test_a_user_clear_is_remembered_and_refuses_a_rule_mark(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    store.set_mark(meeting_id, True, MarkedBy.RULE)
+    store.set_mark(meeting_id, False, None)
+
+    assert store.mark_by_rule(meeting_id) is False
+    assert store.clear_rule_mark(meeting_id) is False
+    meeting = store.get_meeting(meeting_id)
+    assert meeting is not None
+    assert (meeting.marked_for_recording, meeting.marked_by) == (False, MarkedBy.CLEARED)
+
+    store.set_mark(meeting_id, True, MarkedBy.USER)  # marking again forgets the clear
+    store.set_mark(meeting_id, False, None)
+    store.set_mark(meeting_id, True, MarkedBy.USER)
+    meeting = store.get_meeting(meeting_id)
+    assert meeting is not None and meeting.marked_by is MarkedBy.USER
+
+
+def test_a_move_forgets_a_user_clear(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    store.set_mark(meeting_id, False, None)
+
+    _apply(store, [_event(start=LATER)])
+
+    assert store.mark_by_rule(meeting_id) is True
+
+
+def test_a_never_marked_meeting_is_not_user_cleared(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    assert store.mark_by_rule(_only(store).id) is True
+
+
+def test_clearing_a_rule_mark_leaves_the_meeting_free_for_rules(store: CalendarStore) -> None:
+    _apply(store, [_event()])
+    meeting_id = _only(store).id
+    store.mark_by_rule(meeting_id)
+    store.clear_rule_mark(meeting_id)
+    assert store.mark_by_rule(meeting_id) is True
