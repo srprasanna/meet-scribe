@@ -38,6 +38,7 @@ from typing import Protocol
 from scribe.core.calendar_types import MeetingRecord
 from scribe.core.meetings import MeetingNotFound
 from scribe.core.ports import ChangeNotifier, NotificationAction, UrlOpener
+from scribe.core.reminders import AGENDA_PAGE, CATEGORY
 
 __all__ = ["LINK_FAILED_TITLE", "ReminderActions"]
 
@@ -45,7 +46,7 @@ _log = logging.getLogger(__name__)
 
 LINK_FAILED_TITLE = "The link did not open"
 SNOOZE_FOR = timedelta(minutes=1)
-_CATEGORY = "reminders"
+_CATEGORY = CATEGORY
 _COPY_NOTE = "Copy this address into your browser: "
 _REFUSED_BODY = "This meeting's link is not a safe web address, so it was not opened."
 
@@ -154,7 +155,7 @@ class ReminderActions:
                 _CATEGORY,
                 LINK_FAILED_TITLE,
                 body,
-                page="/agenda",
+                page=AGENDA_PAGE,
                 key=f"link-failed:{meeting_id}",
                 in_app_only=True,
             )
