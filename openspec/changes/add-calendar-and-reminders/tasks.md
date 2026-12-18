@@ -39,14 +39,14 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 ## 6. Sync
 
 - [x] 6.1 `Merger`: dedupe key and series key, sources, declined/all-day exclusion, retention of 7 days. Satisfies: The same meeting seen twice appears once; Declined and all-day events are left out. Verify: table-driven tests for every dedupe scenario, including a series across two accounts.
-- [ ] 6.2 `CalendarSyncService` and job kind `calendar.sync` (concurrency 1, no duplicate queueing, per-account failure states, no retry for access revoked, Retry-After). Satisfies: Sync is incremental; Failures of one account do not stop the others. Verify: tests for no change, one change, invalid position with full read, interrupted full read, one account failing, outage, offline.
-- [ ] 6.3 Window handling for Microsoft delta (position stores window end; full read after drift). Satisfies: The agenda covers the next 14 days. Verify: test with a fake clock moving more than a day.
-- [ ] 6.4 Cancelled and moved events update within one sync, clearing skip and mark-by-rule on a time change. Satisfies: Cancelled and moved events update within one sync. Verify: tests for cancel, move, move after skip.
+- [x] 6.2 `CalendarSyncService` and job kind `calendar.sync` (concurrency 1, no duplicate queueing, per-account failure states, no retry for access revoked, Retry-After). Satisfies: Sync is incremental; Failures of one account do not stop the others. Verify: tests for no change, one change, invalid position with full read, interrupted full read, one account failing, outage, offline.
+- [x] 6.3 Window handling for Microsoft delta (position stores window end; full read after drift). Satisfies: The agenda covers the next 14 days. Verify: test with a fake clock moving more than a day.
+- [x] 6.4 Cancelled and moved events update within one sync, clearing skip and mark-by-rule on a time change. Satisfies: Cancelled and moved events update within one sync. Verify: tests for cancel, move, move after skip.
 - [ ] 6.5 Schedule: recurring 5 minutes, and immediate runs after connect, reconnect and calendar change. Satisfies: Sync runs on a schedule and when the situation changes. Verify: tests with the job fake showing one queued run for repeated triggers.
 - [ ] 6.6 `PowerWatcher` and `NetworkWatcher` ports; Windows (`ctypes`) and Linux (`jeepney`) implementations; clock-gap fallback; 30-second debounce; failures logged and ignored. Satisfies: sync on wake and on network return. Verify: unit tests with fake watchers and a fake clock for the gap fallback, one test per platform implementation with a fake backend.
 - [ ] 6.7 (hardware) Manual and marked tests for real wake and network events on Windows and on Linux; record steps in `docs/calendar-manual-test.md`. Verify: skipped by default; steps run as written.
 - [ ] 6.8 Agenda events (`calendar.accounts.changed`, `calendar.agenda.changed`, `calendar.rules.changed`, settings area `reminders`) in `events/models.py`, sent only on real change, no payload data; routes for agenda, mark, skip. Satisfies: Calendar events prompt refetching. Verify: bus tests (sent once on change, not on no change); `pnpm gen:api`.
-- [ ] 6.9 Log only counts and states. Satisfies: The agenda never exposes sensitive data in logs or events. Verify: a test runs a sync with titles and URLs in the data and scans captured logs at INFO and above.
+- [x] 6.9 Log only counts and states. Satisfies: The agenda never exposes sensitive data in logs or events. Verify: a test runs a sync with titles and URLs in the data and scans captured logs at INFO and above.
 
 ## 7. Reminders
 
