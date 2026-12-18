@@ -131,6 +131,16 @@ def _find(session: Session, vendor_id: str, address: str) -> CalendarAccountRow 
     )
 
 
+def _writable(session: Session, account_id: str) -> bool:
+    """Whether the account exists and is not being removed: what is read for one that is gone
+    or going must not be written back (a sync that ran while it was removed).
+    """
+    removing = session.scalar(
+        select(CalendarAccountRow.removing).where(CalendarAccountRow.id == account_id)
+    )
+    return removing is False
+
+
 def _drop_sources(session: Session, account_id: str, calendar_ids: Collection[str]) -> list[str]:
     """Deletes the account's sources in these calendars, then the meetings left with no source.
 
@@ -305,8 +315,11 @@ class CalendarStore:
 
         Calendars still present keep their watched flag and position; new ones are watched only if
         primary; vanished ones are dropped with their sources. Returns the dropped calendar ids.
+        Nothing is written for an account that is gone or being removed.
         """
         with self._db.session() as session:
+            if not _writable(session, account_id):
+                return []
             existing = {
                 row.calendar_id: row
                 for row in session.scalars(
@@ -410,7 +423,8 @@ class CalendarStore:
         event, and moves, keeps its id but loses the user's choices. With `replace_all` this
         calendar's sources not in `upserts` are removed first. Where several sources describe one
         meeting, the lowest (account, calendar, event) one sets the title and times, so two
-        differing calendars do not overwrite each other on every sync.
+        differing calendars do not overwrite each other on every sync. Nothing is written for an
+        account that is gone or being removed (checked in the same transaction as the writes).
         """
         stamp = _text(now or datetime.now(UTC))
         prepared = {
@@ -422,6 +436,8 @@ class CalendarStore:
             MeetingSourceRow.calendar_id == calendar_id,
         )
         with self._db.session() as session:
+            if not _writable(session, account_id):
+                return ChangeSummary()
             lost: set[str] = set()  # meetings that lost a source
             gained: set[str] = set()  # meetings that gained or were rewritten
             if replace_all:

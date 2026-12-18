@@ -300,3 +300,15 @@ def test_a_new_sign_in_sets_registration_and_state_together(store: CalendarStore
         AccountState.WORKING,
     )
     assert again.state_changed_at == later
+
+
+def test_calendars_of_an_unknown_or_removing_account_are_not_written(
+    store: CalendarStore,
+) -> None:
+    assert store.replace_calendars("f" * 32, [PRIMARY]) == []
+    assert store.list_calendars("f" * 32) == []
+    account = _add(store)
+    store.replace_calendars(account.id, [PRIMARY])
+    store.set_removing(account.id)
+    assert store.replace_calendars(account.id, [PRIMARY, EXTRA]) == []
+    assert [c.calendar_id for c in store.list_calendars(account.id)] == ["p"]

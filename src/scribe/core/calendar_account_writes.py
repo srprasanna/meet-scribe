@@ -142,7 +142,9 @@ class AccountWriter:
             self.restore(session.id, existing.id, previous_secret, previous)
             raise
         account = self._store.get_account(existing.id)
-        if account is None:  # removed meanwhile
+        if account is None:
+            # Removed meanwhile: no entry is kept for a row that no longer exists.
+            self.discard(existing.id)
             raise SignInFailed("sign_in_failed")
         return account
 
@@ -154,8 +156,24 @@ class AccountWriter:
         tokens: StoredTokens | None,
     ) -> None:
         """Write back an account's previous secrets, else mark it `needsReconnect`. Never
-        raises."""
-        if tokens is not None:
+        raises.
+
+        With no previous tokens to write back, the new ones (and the new client secret) are
+        removed, so that none is left under the account's old registration; its previous client
+        secret is kept for a reconnect.
+        """
+        if tokens is None:
+            self.discard(account_id)
+            if secret:
+                try:
+                    self._secrets.save_client_secret(account_id, secret)
+                except Exception as error:
+                    _log.warning(
+                        "Calendar sign-in %s could not restore the client secret: %s.",
+                        session_id,
+                        type(error).__name__,
+                    )
+        else:
             try:
                 self._secrets.save_client_secret(account_id, secret)
                 self._secrets.save_tokens(account_id, tokens)

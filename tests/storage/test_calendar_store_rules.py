@@ -24,9 +24,25 @@ def db(tmp_path: Path) -> Iterator[Database]:
     database.close()
 
 
+ACCOUNTS = ("acc1", "a1", "a2", "a3")
+"""The accounts the tests' events come from: a store writes no event of an unknown account."""
+
+
 @pytest.fixture
 def store(db: Database) -> CalendarStore:
-    return CalendarStore(db)
+    calendar = CalendarStore(db)
+    for account_id in ACCOUNTS:
+        calendar.add_account(
+            account_id=account_id,
+            vendor_id="microsoft",
+            address=f"{account_id}@example.com",
+            display_name=account_id,
+            client_id="client",
+            authority=None,
+            registration_source="own",
+            now=NOW,
+        )
+    return calendar
 
 
 def _event(

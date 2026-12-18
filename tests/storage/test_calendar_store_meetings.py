@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select, update
 
-from scribe.core.calendar_types import MarkedBy, Platform, RemindState, SourceEvent
+from scribe.core.calendar_types import ChangeSummary, MarkedBy, Platform, RemindState, SourceEvent
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database
 from scribe.storage.models import MeetingRow, MeetingSourceRow
@@ -27,9 +27,25 @@ def db(tmp_path: Path) -> Iterator[Database]:
     database.close()
 
 
+ACCOUNTS = ("acc1", "a1", "a2", "a3")
+"""The accounts the tests' events come from: a store writes no event of an unknown account."""
+
+
 @pytest.fixture
 def store(db: Database) -> CalendarStore:
-    return CalendarStore(db)
+    calendar = CalendarStore(db)
+    for account_id in ACCOUNTS:
+        calendar.add_account(
+            account_id=account_id,
+            vendor_id="microsoft",
+            address=f"{account_id}@example.com",
+            display_name=account_id,
+            client_id="client",
+            authority=None,
+            registration_source="own",
+            now=NOW,
+        )
+    return calendar
 
 
 def _event(
@@ -413,3 +429,29 @@ def test_a_skipped_meeting_cannot_be_claimed_even_if_its_state_is_pending(
         session.execute(update(MeetingRow).where(MeetingRow.id == meeting_id).values(skipped=True))
     assert _only(store).remind_state is RemindState.PENDING
     assert store.claim_reminder(meeting_id, START, NOW) is False
+
+
+# --- An account that is gone or being removed (Review Focus 3). ---
+
+
+def test_events_of_an_unknown_account_are_not_written(store: CalendarStore) -> None:
+    summary = store.apply_events("gone", "cal", [_event(account="gone")], [], replace_all=True)
+    assert summary == ChangeSummary()
+    assert _all(store) == []
+
+
+def test_events_of_an_account_being_removed_are_not_written(store: CalendarStore) -> None:
+    _apply(store, [_event("e1", account="a1", key="k1")])
+    store.set_removing("a1")
+    summary = store.apply_events(
+        "a1", "cal", [_event("e2", account="a1", key="k2")], [], replace_all=True
+    )
+    assert summary == ChangeSummary()
+    assert [m.dedupe_key for m in _all(store)] == ["k1"]
+
+
+def test_events_of_a_deleted_account_are_not_written(store: CalendarStore) -> None:
+    _apply(store, [_event("e1", account="a1", key="k1")])
+    store.delete_account("a1")
+    assert _apply(store, [_event("e1", account="a1", key="k1")]) == ChangeSummary()
+    assert _all(store) == []

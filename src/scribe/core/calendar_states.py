@@ -1,10 +1,12 @@
 """What a calendar sign-in or token failure means for an account, in fixed words.
 
 A vendor's own error text never gets here: vendors map their codes to a `VendorProblem`, and
-this module maps each problem to one of the account states the spec names. Problems that are
-not about the account's access (rate limiting, a delta position the vendor dropped, an error the
-vendor does not explain) are shown as `unreachable`: they pass, and the account keeps its
-tokens.
+this module maps each problem to one of the account states the spec names. For a connected
+account (a token refresh, a sync, listing its calendars), problems that are not about its access
+(rate limiting, a delta position the vendor dropped, an error the vendor does not explain) are
+shown as `unreachable`: they pass, and the account keeps its tokens. A sign-in shows only
+problems about access or the network as a state; it ends any other as a plain sign-in failure
+(see `calendar_sign_in`). The texts hold for both.
 """
 
 from collections.abc import Mapping
@@ -50,9 +52,7 @@ STATE_TEXT: Mapping[AccountState, str] = MappingProxyType(
             "Reconnect needed. Access was revoked, or the sign-in expired. For a Google app left "
             "in Testing mode, Google ends sign-ins after 7 days. Reconnect to continue."
         ),
-        AccountState.UNREACHABLE: (
-            "Could not reach the vendor. Your sign-in is kept and the account will retry."
-        ),
+        AccountState.UNREACHABLE: "Could not reach the vendor. Try again in a moment.",
     }
 )
 """The plain explanation and next step for each state. Safe to show."""

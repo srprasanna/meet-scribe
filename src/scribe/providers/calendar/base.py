@@ -15,7 +15,6 @@ import abc
 import contextlib
 import contextvars
 import logging
-import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from datetime import UTC, datetime, timedelta
@@ -25,6 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 
+from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
 from scribe.core.calendar_types import (
     AccountIdentity,
     AccountRecord,
@@ -89,11 +89,6 @@ _REJECTED = frozenset(
 _RETRIED = frozenset({VendorProblem.RATE_LIMITED, VendorProblem.UNREACHABLE})
 _PUBLIC = ("sign_in_request", "complete_sign_in", "list_calendars", "sync", "check_capability")
 
-# Providers are built per call, so refreshes of one account are serialised across instances.
-_refresh_locks: dict[str, threading.Lock] = {}
-_refresh_locks_guard = threading.Lock()
-
-
 # The provider whose own `_token_request` call is running in this thread (context), if any:
 # `_post_token` is refused anywhere else. A context variable, so other threads never see it.
 _token_request_by: contextvars.ContextVar[object | None] = contextvars.ContextVar(
@@ -107,11 +102,6 @@ class WriteRefused(AssertionError):
 
     def __init__(self) -> None:
         super().__init__("no writes")
-
-
-def _refresh_lock(account_id: str) -> threading.Lock:
-    with _refresh_locks_guard:
-        return _refresh_locks.setdefault(account_id, threading.Lock())
 
 
 class ReadOnlyHttp:
@@ -178,11 +168,16 @@ class CalendarProvider(abc.ABC):
         clock: Callable[[], datetime],
         *,
         sleep: Callable[[float], None] = time.sleep,
+        account_locks: AccountLocks = ACCOUNT_LOCKS,
     ) -> None:
+        """`account_locks` are the locks the account service also takes (providers are built
+        per call, so refreshes of one account are serialised across instances through them).
+        """
         self.__client = http
         self.__secrets = secrets
         self.__clock = clock
         self.__sleep = sleep
+        self.__locks = account_locks
         self.__http = ReadOnlyHttp(http, self.__exchange)
 
     # --- Public: callers use only these. Never overridden. ---
@@ -422,11 +417,18 @@ class CalendarProvider(abc.ABC):
             raise _core_error(problem) from None
 
     def __access_token(self, account: AccountRecord) -> str:
-        """A usable access token, refreshed (and saved to the vault first) when needed."""
+        """A usable access token, refreshed (and saved to the vault first) when needed.
+
+        The refresh holds the account's lock, shared with the account service, for its token
+        request and the save: a removal waits for it, and an account whose removal began
+        (retired) is not refreshed, so that no token of it is saved again.
+        """
         tokens = self.__secrets.tokens(account.id)
         if tokens is not None and self.__usable(tokens):
             return _access(tokens)
-        with _refresh_lock(account.id):
+        with self.__locks.lock_for(account.id):
+            if self.__locks.is_retired(account.id):
+                raise ProviderProblem(VendorProblem.ACCESS_REVOKED)
             # Another caller may have refreshed while this one waited.
             tokens = self.__secrets.tokens(account.id)
             if tokens is None:

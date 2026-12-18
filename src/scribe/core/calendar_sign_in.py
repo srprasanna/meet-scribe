@@ -27,6 +27,7 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.ports import (
     CredentialsRejected,
+    DataBeingReplaced,
     DataUnavailable,
     RedirectListener,
     StoreError,
@@ -147,7 +148,8 @@ class PendingSignIn:
 
 
 type Commit = Callable[[PendingSignIn, AccountIdentity, TokenResponse], AccountRecord]
-"""Store a signed-in account. Raises `SignInFailed`, `StoreError` or `DataUnavailable`."""
+"""Store a signed-in account. Raises `SignInFailed`, `StoreError`, `DataUnavailable` or
+`DataBeingReplaced`."""
 
 
 def start_daemon(work: Callable[[], None]) -> None:
@@ -333,7 +335,8 @@ class SignIns:
             status = SignInStatus("failed", None, failed.failure, failed.code)
         except StoreError as error:
             status = SignInStatus("failed", code=store_code(error))
-        except DataUnavailable:
+        except DataUnavailable, DataBeingReplaced:
+            # Being replaced: what was signed in to must not be written into the new data.
             status = SignInStatus("failed", code="data_unavailable")
         else:
             status = SignInStatus("done", account)
