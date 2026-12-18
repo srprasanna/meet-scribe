@@ -5,6 +5,7 @@ import { useCore, watchDataUnavailable } from './api/client'
 import type { components } from './api/schema'
 import { onNavigate } from './api/shell'
 import { Banner } from './components/Banner'
+import AgendaPage from './calendar/AgendaPage'
 import { DataActionsProvider } from './DataActions'
 import { useDataActions } from './data-actions'
 import OnboardingFlow from './onboarding/OnboardingFlow'
@@ -90,12 +91,16 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
     onSetup('resumed')
   }
   const inSettings = page.startsWith('/settings')
+  const inAgenda = page === '/agenda' || page.startsWith('/agenda?')
   const newSteps = onboarding?.new_steps.filter((id) => STEP_COMPONENTS[id]) ?? []
   return (
     <>
       <HStack as="nav" aria-label="Main" gap="2" mb="4">
-        <Button type="button" aria-current={inSettings ? undefined : 'page'} onClick={() => onPage('/')}>
+        <Button type="button" aria-current={inSettings || inAgenda ? undefined : 'page'} onClick={() => onPage('/')}>
           Home
+        </Button>
+        <Button type="button" aria-current={inAgenda ? 'page' : undefined} onClick={() => onPage('/agenda')}>
+          Agenda
         </Button>
         <Button type="button" aria-current={inSettings ? 'page' : undefined} onClick={() => onPage('/settings')}>
           Settings
@@ -127,6 +132,8 @@ function Pages({ page, onPage, setup, onSetup }: PagesProps) {
       )}
       {inSettings ? (
         <SettingsPage page={page} onNavigate={onPage} onResumeSetup={resume} />
+      ) : inAgenda ? (
+        <AgendaPage page={page} onNavigate={onPage} />
       ) : (
         <>
           <Text>Core {check.version} connected</Text>
