@@ -283,7 +283,10 @@ class JeepneyBus:
                     message = connection.receive(timeout=self._poll_s)
                 except TimeoutError:
                     continue
-                self._dispatch(message, subscriptions)
+                try:
+                    self._dispatch(message, subscriptions)
+                except Exception as exc:  # a malformed message must not end the listener
+                    log.warning("A D-Bus message could not be handled: %s", type(exc).__name__)
         except Exception as exc:
             if not stopping.is_set():
                 log.warning("The D-Bus signal listener stopped: %s", type(exc).__name__)

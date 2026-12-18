@@ -228,14 +228,18 @@ def test_start_twice_subscribes_once() -> None:
     assert hits == [1]
 
 
-def test_stop_is_idempotent_and_silences_events() -> None:
+def test_stop_is_idempotent_and_silences_events(caplog: pytest.LogCaptureFixture) -> None:
     bus, watcher, hits = started_network()
+    late = [callback for _, callback in bus.subscriptions]  # kept past `stop`
     watcher.stop()
     watcher.stop()
     assert bus.stops == 1
-    bus.running = True  # even a late signal is dropped
-    bus.emit(NM, "StateChanged", (70,))
+    caplog.set_level(logging.DEBUG)
+    for callback in late:  # a signal already in flight when stop ran
+        callback((70,))
+        callback(("org.freedesktop.network1.Manager", {"OperationalState": "routable"}, []))
     assert hits == []
+    assert caplog.records == []  # dropped by the guard, not by a swallowed failure
 
 
 def test_stop_without_start_is_safe() -> None:
@@ -421,3 +425,226 @@ def test_jeepney_bus_callback_failure_does_not_stop_the_loop(
     assert seen == [1, 1]
     assert "RuntimeError" in caplog.text
     assert "secret title" not in caplog.text
+
+
+# ---- more of the jeepney binding ---------------------------------------------------------
+
+
+def wait_for(condition: Callable[[], bool]) -> bool:
+    gate = threading.Event()
+    for _ in range(300):
+        if condition():
+            return True
+        gate.wait(0.01)
+    return condition()
+
+
+def new_listener(bus: JeepneyBus, before: set[threading.Thread]) -> threading.Thread:
+    return (set(threading.enumerate()) - before).pop()
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_survives_quiet_polls() -> None:
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)
+    bodies: list[tuple[Any, ...]] = []
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), bodies.append)
+    before = set(threading.enumerate())
+    bus.start()
+    listener = new_listener(bus, before)
+    threading.Event().wait(0.15)  # many empty polls: `receive` raises TimeoutError
+    assert listener.is_alive()
+    conn.push(signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,)))
+    assert wait_for(lambda: bodies == [(False,)])
+    assert listener.is_alive()
+    bus.stop()
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+@pytest.mark.parametrize("failing", [False, True])
+def test_jeepney_bus_never_logs_signal_contents(
+    failing: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)
+    seen: list[int] = []
+
+    def callback(body: tuple[Any, ...]) -> None:
+        seen.append(1)
+        if failing:
+            raise RuntimeError("SENTINEL-TITLE")
+
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), callback)
+    with caplog.at_level(logging.DEBUG):
+        bus.start()
+        conn.push(signal(LOGIN1, "PrepareForSleep", "/x", "s", ("SENTINEL-TITLE",)))
+        assert wait_for(lambda: seen == [1])
+        bus.stop()
+    assert "SENTINEL-TITLE" not in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+@pytest.mark.parametrize("make", [LinuxPowerWatcher, LinuxNetworkWatcher])
+def test_start_failure_hides_the_vendor_error(
+    make: Callable[[FakeBus], LinuxPowerWatcher | LinuxNetworkWatcher],
+) -> None:
+    watcher = make(FakeBus(start_error=OSError("SENTINEL")))
+    with pytest.raises(WatcherUnavailable) as raised:
+        watcher.start(lambda: None)
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__ is True
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_dispatch_filters() -> None:
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)
+    power: list[tuple[Any, ...]] = []
+    networkd: list[tuple[Any, ...]] = []
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), power.append)
+    bus.subscribe(SignalRule(PROPS, "PropertiesChanged", path="/p", arg0=NETWORKD), networkd.append)
+    bus.start()
+    from jeepney import DBusAddress, new_error, new_method_call, new_method_return
+
+    call = new_method_call(DBusAddress("/p", bus_name="a.b", interface=LOGIN1), "PrepareForSleep")
+    wrong_interface = signal("org.example.Other", "PrepareForSleep", "/x", "b", (False,))
+    wrong_arg0 = signal(PROPS, "PropertiesChanged", "/p", "s", ("org.example.Other",))
+    empty_body = signal(PROPS, "PropertiesChanged", "/p", "", ())
+    for message in (wrong_interface, wrong_arg0, empty_body):
+        conn.push(message)
+    conn.push(new_method_return(call))
+    conn.push(new_error(call, "org.freedesktop.DBus.Error.Failed"))
+    marker = signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,))
+    conn.push(marker)  # processed after all the above
+    assert wait_for(lambda: power == [(False,)])
+    bus.stop()
+    assert networkd == []
+    assert power == [(False,)]
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_sends_precise_match_rules() -> None:
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn)
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep", path="/org/freedesktop/login1"), print)
+    bus.subscribe(
+        SignalRule(
+            PROPS,
+            "PropertiesChanged",
+            path="/org/freedesktop/network1",
+            sender="org.freedesktop.network1",
+            arg0=NETWORKD,
+        ),
+        print,
+    )
+    bus.start()
+    bus.stop()
+    rules = [str(m.body[0]) for m in conn.sent]
+    assert len(rules) == 2
+    for rule in rules:
+        assert "type='signal'" in rule
+    assert "member='PrepareForSleep'" in rules[0]
+    assert "path='/org/freedesktop/login1'" in rules[0]
+    assert "sender" not in rules[0]
+    assert "arg0" not in rules[0]
+    assert "sender='org.freedesktop.network1'" in rules[1]
+    assert "path='/org/freedesktop/network1'" in rules[1]
+    assert "interface='org.freedesktop.DBus.Properties'" in rules[1]
+    assert "member='PropertiesChanged'" in rules[1]
+    assert "arg0='org.freedesktop.network1.Manager'" in rules[1]
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_lifecycle() -> None:
+    conns: list[FakeConnection] = []
+
+    def connect() -> FakeConnection:
+        conns.append(FakeConnection())
+        return conns[-1]
+
+    bus = JeepneyBus(connect=connect, poll_s=0.01)
+    bodies: list[tuple[Any, ...]] = []
+    rule = SignalRule(LOGIN1, "PrepareForSleep")
+    bus.subscribe(rule, bodies.append)
+    before = set(threading.enumerate())
+    bus.start()
+    bus.start()  # idempotent
+    assert len(conns) == 1
+    listener = new_listener(bus, before)
+    assert listener.daemon is True
+    bus.stop()
+    assert not listener.is_alive()
+    # stop forgot the subscription: a restart delivers nothing until it is subscribed again
+    bus.start()
+    conns[-1].push(signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,)))
+    threading.Event().wait(0.1)
+    assert bodies == []
+    bus.stop()
+    bus.subscribe(rule, bodies.append)
+    bus.start()
+    assert len(conns) == 3
+    conns[-1].push(signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,)))
+    assert wait_for(lambda: bodies == [(False,)])
+    bus.stop()
+    assert set(threading.enumerate()) <= before
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_callback_may_stop_the_bus() -> None:
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)
+    outcome: list[str] = []
+
+    def callback(body: tuple[Any, ...]) -> None:
+        try:
+            bus.stop()  # on the listener thread: must not join itself or deadlock
+            outcome.append("stopped")
+        except BaseException as exc:
+            outcome.append(type(exc).__name__)
+
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), callback)
+    before = set(threading.enumerate())
+    bus.start()
+    listener = new_listener(bus, before)
+    conn.push(signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,)))
+    assert wait_for(lambda: outcome == ["stopped"])
+    listener.join(5)
+    assert not listener.is_alive()
+    assert conn.closed.is_set()
+
+
+@pytest.mark.usefixtures("jeepney_installed")
+def test_jeepney_bus_survives_a_malformed_message(caplog: pytest.LogCaptureFixture) -> None:
+    from jeepney import DBusAddress, new_signal
+
+    conn = FakeConnection()
+    bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)
+    bodies: list[tuple[Any, ...]] = []
+    bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), bodies.append)
+    before = set(threading.enumerate())
+    with caplog.at_level(logging.DEBUG):
+        bus.start()
+        listener = new_listener(bus, before)
+        broken = new_signal(DBusAddress("/x", bus_name=":1.1", interface=LOGIN1), "PrepareForSleep")
+        broken.body = None  # type: ignore[assignment]
+        conn.push(broken)
+        conn.push(signal(LOGIN1, "PrepareForSleep", "/x", "b", (False,)))
+        assert wait_for(lambda: bodies == [(False,)])
+        assert listener.is_alive()
+        bus.stop()
+    assert "TypeError" in caplog.text
+
+
+# ---- end to end --------------------------------------------------------------------------
+
+
+def test_watcher_over_a_jeepney_bus_without_a_system_bus() -> None:
+    def connect() -> Any:
+        raise OSError("no socket")
+
+    before = set(threading.enumerate())
+    watcher = LinuxPowerWatcher(JeepneyBus(connect=connect))
+    with pytest.raises(WatcherUnavailable):
+        watcher.start(lambda: None)
+    assert set(threading.enumerate()) <= before
+    watcher.stop()
