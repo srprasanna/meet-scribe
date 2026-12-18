@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
-from scribe.core.calendar_types import Platform, RuleAction, RuleScope, SourceEvent
+from scribe.core.calendar_types import CalendarInfo, Platform, RuleAction, RuleScope, SourceEvent
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database
 from scribe.storage.models import RuleRow
@@ -25,7 +25,9 @@ def db(tmp_path: Path) -> Iterator[Database]:
 
 
 ACCOUNTS = ("acc1", "a1", "a2", "a3")
-"""The accounts the tests' events come from: a store writes no event of an unknown account."""
+CALENDARS = (CalendarInfo("cal", "Calendar", True), CalendarInfo("cal2", "Team", False))
+"""The accounts and calendars the tests' events come from, all watched: a store writes no event
+of an unknown account or of a calendar that is not watched."""
 
 
 @pytest.fixture
@@ -42,6 +44,8 @@ def store(db: Database) -> CalendarStore:
             registration_source="own",
             now=NOW,
         )
+        calendar.replace_calendars(account_id, CALENDARS)
+        calendar.set_watched(account_id, [c.id for c in CALENDARS])
     return calendar
 
 

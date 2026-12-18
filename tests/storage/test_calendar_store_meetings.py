@@ -9,7 +9,14 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import select, update
 
-from scribe.core.calendar_types import ChangeSummary, MarkedBy, Platform, RemindState, SourceEvent
+from scribe.core.calendar_types import (
+    CalendarInfo,
+    ChangeSummary,
+    MarkedBy,
+    Platform,
+    RemindState,
+    SourceEvent,
+)
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database
 from scribe.storage.models import MeetingRow, MeetingSourceRow
@@ -28,7 +35,9 @@ def db(tmp_path: Path) -> Iterator[Database]:
 
 
 ACCOUNTS = ("acc1", "a1", "a2", "a3")
-"""The accounts the tests' events come from: a store writes no event of an unknown account."""
+CALENDARS = (CalendarInfo("cal", "Calendar", True), CalendarInfo("cal2", "Team", False))
+"""The accounts and calendars the tests' events come from, all watched: a store writes no event
+of an unknown account or of a calendar that is not watched."""
 
 
 @pytest.fixture
@@ -45,6 +54,8 @@ def store(db: Database) -> CalendarStore:
             registration_source="own",
             now=NOW,
         )
+        calendar.replace_calendars(account_id, CALENDARS)
+        calendar.set_watched(account_id, [c.id for c in CALENDARS])
     return calendar
 
 
@@ -455,3 +466,36 @@ def test_events_of_a_deleted_account_are_not_written(store: CalendarStore) -> No
     store.delete_account("a1")
     assert _apply(store, [_event("e1", account="a1", key="k1")]) == ChangeSummary()
     assert _all(store) == []
+
+
+# --- A calendar that is not watched (a sync that ran while it was unwatched). ---
+
+
+def test_events_of_a_calendar_never_watched_are_not_written(store: CalendarStore) -> None:
+    summary = store.apply_events(
+        "a1", "unknown-cal", [_event(account="a1", calendar="unknown-cal")], [], replace_all=True
+    )
+    assert summary == ChangeSummary()
+    assert _all(store) == []
+
+
+def test_events_of_a_calendar_unwatched_during_a_sync_are_not_written(
+    store: CalendarStore,
+) -> None:
+    _apply(store, [_event("e1", account="a1", calendar="cal2", key="k1")])
+    store.set_position("a1", "cal2", "tok", "delta", NOW)
+    store.set_watched("a1", ["cal"])  # the sync read cal2 before this; it writes after
+    assert _all(store) == []
+    summary = store.apply_events(
+        "a1", "cal2", [_event("e1", account="a1", calendar="cal2", key="k1")], [], replace_all=True
+    )
+    store.set_position("a1", "cal2", "tok-2", "delta", NOW)
+    assert summary == ChangeSummary()
+    assert _all(store) == []
+    (cal2,) = [c for c in store.list_calendars("a1") if c.calendar_id == "cal2"]
+    assert (cal2.position, cal2.watched) == (None, False)
+
+
+def test_events_of_a_watched_calendar_are_written(store: CalendarStore) -> None:
+    summary = _apply(store, [_event("e1", account="a1", calendar="cal2", key="k1")])
+    assert summary.changed and [m.dedupe_key for m in _all(store)] == ["k1"]

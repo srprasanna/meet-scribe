@@ -141,6 +141,19 @@ def _writable(session: Session, account_id: str) -> bool:
     return removing is False
 
 
+def _watched(session: Session, account_id: str, calendar_id: str) -> bool:
+    """Whether the account is writable and watches this calendar: what a sync read from one the
+    user stopped watching meanwhile must not be written back (no later sync would remove it).
+    """
+    watched = session.scalar(
+        select(WatchedCalendarRow.watched).where(
+            WatchedCalendarRow.account_id == account_id,
+            WatchedCalendarRow.calendar_id == calendar_id,
+        )
+    )
+    return watched is True and _writable(session, account_id)
+
+
 def _drop_sources(session: Session, account_id: str, calendar_ids: Collection[str]) -> list[str]:
     """Deletes the account's sources in these calendars, then the meetings left with no source.
 
@@ -371,6 +384,9 @@ class CalendarStore:
     def set_watched(self, account_id: str, watched_ids: Collection[str]) -> list[str]:
         """Watches exactly these of the account's calendars. Returns the ids of the meetings whose
         sources went away with the unwatched calendars and which were deleted for having none left.
+
+        An unwatched calendar also forgets its position, so that watching it again reads it in
+        full (a delta from the old position would bring back only what changed since).
         """
         chosen = set(watched_ids)
         with self._db.session() as session:
@@ -382,6 +398,7 @@ class CalendarStore:
                 row.watched = row.calendar_id in chosen
                 if not row.watched:
                     unwatched.append(row.calendar_id)
+                    row.position, row.position_kind, row.synced_through = None, "", None
             session.flush()
             return _drop_sources(session, account_id, unwatched)
 
@@ -393,9 +410,14 @@ class CalendarStore:
         kind: str | None,
         through: datetime | None,
     ) -> None:
-        """Saves the vendor's opaque position. The kind is stored as empty when there is none."""
+        """Saves the vendor's opaque position. The kind is stored as empty when there is none.
+        Nothing is written for a calendar that is not watched or an account that is gone or being
+        removed.
+        """
         stamp = _optional_text(through)
         with self._db.session() as session:
+            if not _watched(session, account_id, calendar_id):
+                return
             session.execute(
                 update(WatchedCalendarRow)
                 .where(
@@ -423,8 +445,9 @@ class CalendarStore:
         event, and moves, keeps its id but loses the user's choices. With `replace_all` this
         calendar's sources not in `upserts` are removed first. Where several sources describe one
         meeting, the lowest (account, calendar, event) one sets the title and times, so two
-        differing calendars do not overwrite each other on every sync. Nothing is written for an
-        account that is gone or being removed (checked in the same transaction as the writes).
+        differing calendars do not overwrite each other on every sync. Nothing is written for a
+        calendar that is not watched, or an account that is gone or being removed (checked in the
+        same transaction as the writes).
         """
         stamp = _text(now or datetime.now(UTC))
         prepared = {
@@ -436,7 +459,7 @@ class CalendarStore:
             MeetingSourceRow.calendar_id == calendar_id,
         )
         with self._db.session() as session:
-            if not _writable(session, account_id):
+            if not _watched(session, account_id, calendar_id):
                 return ChangeSummary()
             lost: set[str] = set()  # meetings that lost a source
             gained: set[str] = set()  # meetings that gained or were rewritten

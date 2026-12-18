@@ -312,3 +312,48 @@ def test_calendars_of_an_unknown_or_removing_account_are_not_written(
     store.set_removing(account.id)
     assert store.replace_calendars(account.id, [PRIMARY, EXTRA]) == []
     assert [c.calendar_id for c in store.list_calendars(account.id)] == ["p"]
+
+
+def test_rewatching_a_calendar_forgets_its_position(store: CalendarStore) -> None:
+    account = _add(store)
+    store.replace_calendars(account.id, [PRIMARY, EXTRA])
+    store.set_watched(account.id, ["p", "x"])
+    store.set_position(account.id, "x", "tok", "delta", NOW)
+    store.set_watched(account.id, ["p"])
+    store.set_watched(account.id, ["p", "x"])
+    seen = {c.calendar_id: c for c in store.list_calendars(account.id)}
+    assert (seen["x"].position, seen["x"].position_kind, seen["x"].synced_through) == (
+        None,
+        None,
+        None,
+    )
+    assert seen["x"].watched
+
+
+def test_unwatching_keeps_the_position_of_calendars_still_watched(store: CalendarStore) -> None:
+    account = _add(store)
+    store.replace_calendars(account.id, [PRIMARY, EXTRA])
+    store.set_watched(account.id, ["p", "x"])
+    store.set_position(account.id, "p", "tok", "delta", NOW)
+    store.set_watched(account.id, ["p"])
+    seen = {c.calendar_id: c for c in store.list_calendars(account.id)}
+    assert (seen["p"].position, seen["p"].position_kind, seen["p"].synced_through) == (
+        "tok",
+        "delta",
+        NOW,
+    )
+
+
+def test_the_position_of_an_unwatched_calendar_is_not_written(store: CalendarStore) -> None:
+    account = _add(store)
+    store.replace_calendars(account.id, [PRIMARY, EXTRA])  # "x" is not watched
+    store.set_position(account.id, "x", "tok", "delta", NOW)
+    seen = {c.calendar_id: c for c in store.list_calendars(account.id)}
+    assert (seen["x"].position, seen["x"].position_kind, seen["x"].synced_through) == (
+        None,
+        None,
+        None,
+    )
+    store.set_removing(account.id)
+    store.set_position(account.id, "p", "tok", "delta", NOW)
+    assert store.list_calendars(account.id)[0].position is None

@@ -237,6 +237,12 @@ class CalendarAccountService:
         )
 
     @property
+    def locks(self) -> AccountLocks:
+        """The account locks this service takes: the providers `make_provider` builds must use
+        the same ones (the wiring checks it)."""
+        return self._locks
+
+    @property
     def _sessions(self) -> dict[str, PendingSignIn]:
         """The sign-ins kept in memory (for tests)."""
         return self._sign_ins.sessions
@@ -332,19 +338,23 @@ class CalendarAccountService:
         """Remove the account: mark it `removing`, delete its vault entries, then its rows and
         the meetings only it supplied (a meeting another account supplies stays).
 
-        Raises `UnknownAccount`, `DataBeingReplaced` (nothing changed), or what the credential
-        store or database raised: the account is then still listed, `removing`, and removing it
-        again finishes the job.
+        Raises `UnknownAccount` for an account not connected, `DataBeingReplaced` (nothing
+        changed), or what the credential store or database raised: the account is then still
+        listed, `removing`, and removing it again finishes the job. If another removal of the
+        same account finishes while this one waits for it, this one returns as done.
         """
+        if self._store.get_account(account_id) is None:
+            raise UnknownAccount
         try:
             with self._unpaused():
-                self._remove(account_id)
-        except UnknownAccount, DataBeingReplaced:
+                removed = self._remove(account_id)
+        except DataBeingReplaced:
             raise
         except Exception:
             self._tell("accounts")  # it is shown as being removed now
             raise
-        self._tell("accounts", "agenda")
+        if removed:
+            self._tell("accounts", "agenda")
 
     def finish_removals(self) -> None:
         """Finish every removal that did not (called at startup). Never raises."""
@@ -355,15 +365,13 @@ class CalendarAccountService:
                     if not account.removing:
                         continue
                     try:
-                        self._remove(account.id)
+                        finished = self._remove(account.id) or finished
                     except Exception as error:
                         _log.warning(
                             "Removing calendar account %s did not finish: %s.",
                             account.id,
                             type(error).__name__,
                         )
-                    else:
-                        finished = True
         except Exception as error:
             _log.warning("Calendar removals were not finished: %s.", type(error).__name__)
         if finished:
@@ -377,13 +385,9 @@ class CalendarAccountService:
         removed = False
         for account in self._store.list_accounts():
             try:
-                self._remove(account.id)
-            except UnknownAccount:
-                continue
+                removed = self._remove(account.id) or removed
             except Exception as error:
                 first = first or error
-            else:
-                removed = True
         if removed:
             self._tell("accounts", "agenda")
         if first is not None:
@@ -524,12 +528,12 @@ class CalendarAccountService:
                 raise DataBeingReplaced
             yield
 
-    def _remove(self, account_id: str) -> None:
-        """Under the gate (or inside `paused`). Raises `UnknownAccount`."""
+    def _remove(self, account_id: str) -> bool:
+        """Under the gate (or inside `paused`). False if the account was gone already."""
         with self._locks.lock_for(account_id):
             account = self._store.get_account(account_id)
             if account is None:
-                raise UnknownAccount
+                return False
             try:
                 if not account.removing:
                     self._store.set_removing(account_id)
@@ -545,6 +549,7 @@ class CalendarAccountService:
         with self._notes_lock:
             self._notes.pop(account_id, None)
         _log.info("Calendar account %s removed.", account_id)
+        return True
 
     def _rejected(self, account_id: str, problem: VendorProblem) -> None:
         """The vendor refused the account's access: show it in the account's state."""

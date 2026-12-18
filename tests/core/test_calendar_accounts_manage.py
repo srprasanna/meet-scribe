@@ -408,7 +408,6 @@ def test_a_sign_in_that_ends_while_paused_stores_nothing(h: Harness) -> None:
 def test_a_removal_asked_for_during_a_pause_is_refused(h: Harness) -> None:
     service = h.service()
     account_id = connect(h, service)
-    errors: list[BaseException] = []
     inside = threading.Event()
     leave = threading.Event()
 
@@ -417,19 +416,50 @@ def test_a_removal_asked_for_during_a_pause_is_refused(h: Harness) -> None:
             inside.set()
             leave.wait(5)
 
+    pauser = start(pause)
+    assert inside.wait(5)
+    try:
+        with pytest.raises(DataBeingReplaced):
+            service.remove(account_id)
+    finally:
+        leave.set()
+        pauser.join(5)
+    assert h.store.get_account(account_id) is not None
+
+
+class SignallingLock:
+    """A lock that says when a caller is about to wait for it."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.waiting = threading.Event()
+
+    def __enter__(self) -> None:
+        self.waiting.set()
+        self.lock.acquire()
+
+    def __exit__(self, *_: object) -> None:
+        self.lock.release()
+
+
+def test_a_removal_that_waited_while_a_pause_came_and_went_is_refused(h: Harness) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    gate = SignallingLock()
+    service._gate = gate  # type: ignore[assignment]  # pyright: ignore[reportPrivateUsage]
+    errors: list[BaseException] = []
+
     def remove() -> None:
         try:
             service.remove(account_id)
         except BaseException as error:
             errors.append(error)
 
-    pauser = threading.Thread(target=pause)
-    pauser.start()
-    assert inside.wait(5)
-    remover = threading.Thread(target=remove)
-    remover.start()
-    leave.set()
-    pauser.join(5)
+    gate.lock.acquire()  # a pause begins: the remover has read the count and waits
+    remover = start(remove)
+    assert gate.waiting.wait(5)
+    service._pauses += 2  # pyright: ignore[reportPrivateUsage]  # the pause ends
+    gate.lock.release()
     remover.join(5)
     assert len(errors) == 1 and isinstance(errors[0], DataBeingReplaced)
     assert h.store.get_account(account_id) is not None
@@ -466,6 +496,26 @@ def test_remove_deletes_the_account_its_secrets_and_meetings_only_it_supplied(
 def test_remove_of_an_unknown_account(h: Harness) -> None:
     with pytest.raises(UnknownAccount):
         h.service().remove("f" * 32)
+
+
+def test_a_removal_that_finds_the_account_already_removed_returns(h: Harness) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    real = h.store.get_account
+    calls = {"n": 0}
+
+    def get_account(wanted: str) -> Any:
+        found = real(wanted)
+        calls["n"] += 1
+        if calls["n"] == 1:  # another removal finishes while this one waits for the lock
+            h.store.delete_account(account_id)
+        return found
+
+    h.store.get_account = get_account  # type: ignore[method-assign]
+    h.notifier.areas.clear()
+    service.remove(account_id)
+    assert h.store.list_accounts() == []
+    assert h.notifier.areas == []
 
 
 @pytest.mark.parametrize("suffix", ["client_secret", "refresh_token", "access_token"])
@@ -709,6 +759,7 @@ def test_a_refresh_after_a_removal_began_saves_nothing(db: Database) -> None:
 def test_the_service_and_the_providers_share_one_lock_per_account(h: Harness) -> None:
     service = h.service()
     account_id = connect(h, service)
+    assert service.locks is ACCOUNT_LOCKS
     provider = h.make_provider(fake_calendar_declaration())
     assert isinstance(provider, CalendarProvider)
     h.now = NOW + timedelta(hours=2)
@@ -851,6 +902,27 @@ def test_calendars_of_a_removing_account_are_not_read_from_the_vendor(h: Harness
 
 
 # --- Watch. ---
+
+
+def test_a_rewatched_calendar_is_read_in_full_again(h: Harness) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    service.watch(account_id, ["cal-1", "cal-2"])
+    h.store.set_position(account_id, "cal-2", "https://fake.test/delta?pos=9", "delta", NOW)
+    service.watch(account_id, ["cal-1"])
+    h.synced.clear()
+    service.watch(account_id, ["cal-1", "cal-2"])
+    assert h.synced == [account_id]
+
+    (calendar,) = [c for c in h.store.list_calendars(account_id) if c.calendar_id == "cal-2"]
+    assert calendar.position is None
+    account = h.store.get_account(account_id)
+    assert account is not None
+    h.vendor.requests.clear()
+    provider = h.make_provider(fake_calendar_declaration())
+    result = provider.sync(account, calendar, calendar.position, WINDOW)
+    assert result.full
+    assert [r.url.path for r in h.vendor.requests] == ["/calendars/cal-2/events"]
 
 
 def test_watching_another_calendar_starts_a_sync(h: Harness) -> None:
