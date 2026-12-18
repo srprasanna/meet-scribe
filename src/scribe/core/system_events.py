@@ -72,7 +72,11 @@ class ClockGapDetector:
             self._thread = threading.Thread(
                 target=self._run, args=(self._stop,), name="scribe-clock-gap", daemon=True
             )
-            self._thread.start()
+            try:
+                self._thread.start()
+            except BaseException:
+                self._thread = None
+                raise
 
     def stop(self) -> None:
         with self._lifecycle:
@@ -143,7 +147,7 @@ class SystemEvents:
         self._wake = _Debounced("wake", window, clock)
         self._net = _Debounced("network", window, clock)
         self._lock = threading.Lock()
-        self._start_lock = threading.Lock()
+        self._start_lock = threading.RLock()
         self._running = False
         self._generation = 0
         self._active: list[tuple[str, PowerWatcher | NetworkWatcher]] = []
@@ -208,11 +212,18 @@ class SystemEvents:
             active, self._active = self._active, []
         # Joins and watcher stops happen outside the lock: they may wait for a thread that is
         # itself calling `stop`.
-        self._detector.stop()
-        if previous is not None:
-            self._detector.unbind(previous)
-        for kind, watcher in active:
-            self._stop_watcher(kind, watcher)
+        # Each step runs even if an earlier one raises; only the type name is logged.
+        try:
+            self._detector.stop()
+        except Exception as exc:
+            log.warning("Stopping the clock-gap detector failed: %s", type(exc).__name__)
+        finally:
+            try:
+                if previous is not None:
+                    self._detector.unbind(previous)
+            finally:
+                for kind, watcher in active:
+                    self._stop_watcher(kind, watcher)
 
     @staticmethod
     def _stop_watcher(kind: str, watcher: PowerWatcher | NetworkWatcher) -> None:

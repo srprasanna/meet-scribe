@@ -523,3 +523,97 @@ def test_detector_start_failure_rolls_back() -> None:
     assert len(_detector_threads()) == 1
     events.stop()
     assert _detector_threads() == []
+
+
+# --- fix round 3 ---
+
+
+def test_thread_start_failure_propagates_original_error_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    original = lambda: None  # noqa: E731
+    detector = ClockGapDetector(original, clock, tick_s=0.01)
+    power, network = FakePowerWatcher(), FakeNetworkWatcher()
+    events = SystemEvents(power, network, detector, clock=clock)
+    real_start = threading.Thread.start
+    failing = True
+
+    def start(self: threading.Thread) -> None:
+        if failing and self.name == "scribe-clock-gap":
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    with pytest.raises(RuntimeError, match="can't start"):
+        events.start()
+    assert detector.on_wake is original
+    assert (power.stops, network.stops) == (1, 1)
+    failing = False
+    other = SystemEvents(FakePowerWatcher(), FakeNetworkWatcher(), detector, clock=clock)
+    other.start()  # the detector is released and usable
+    assert len(_detector_threads()) == 1
+    other.stop()
+    assert _detector_threads() == []
+
+
+def test_detector_stop_raising_still_unbinds_and_stops_watchers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = Clock()
+
+    class BadStop(ClockGapDetector):
+        def stop(self) -> None:
+            super().stop()
+            raise RuntimeError("secret")
+
+    original = lambda: None  # noqa: E731
+    detector = BadStop(original, clock, tick_s=0.01)
+    power, network = FakePowerWatcher(), FakeNetworkWatcher()
+    events = SystemEvents(power, network, detector, clock=clock)
+    events.start()
+    with caplog.at_level(logging.INFO):
+        events.stop()
+    assert detector.on_wake is original
+    assert (power.stops, network.stops) == (1, 1)
+    assert "RuntimeError" in caplog.text and "secret" not in caplog.text
+
+
+def test_stop_during_detector_start_leaves_detector_stopped() -> None:
+    clock = Clock()
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowDetector(ClockGapDetector):
+        def start(self) -> None:
+            entered.set()
+            release.wait(2)
+            super().start()
+
+    original = lambda: None  # noqa: E731
+    detector = SlowDetector(original, clock, tick_s=0.01)
+    events = SystemEvents(FakePowerWatcher(), FakeNetworkWatcher(), detector, clock=clock)
+    starter = threading.Thread(target=events.start)
+    starter.start()
+    assert entered.wait(2)
+    events.stop()
+    release.set()
+    starter.join(2)
+    assert not starter.is_alive()
+    assert _detector_threads() == []
+    assert detector.on_wake is original
+
+
+def test_start_from_inside_watcher_start_returns_instead_of_deadlocking() -> None:
+    holder: list[SystemEvents] = []
+
+    class ReentrantPower(FakePowerWatcher):
+        def start(self, on_event):  # type: ignore[no-untyped-def]
+            holder[0].start()
+            super().start(on_event)
+
+    power = ReentrantPower()
+    events, _, _, _, _ = make(power=power)
+    holder.append(events)
+    assert _run_with_timeout(events.start)
+    events.stop()
+    assert _detector_threads() == []
