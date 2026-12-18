@@ -133,6 +133,8 @@ Storage functions take and return pydantic types (`Meeting`, `Account`, `Rule`).
 
 One job kind, `calendar.sync` (`jobs/kinds/calendar_sync.py`), `JobSettings(concurrency=1, max_attempts=3, timeout 120s)`, scheduled every 5 minutes with the existing recurring support (which already runs once, not once per missed slot). Its payload may name one account (after connect or reconnect or a calendar choice); otherwise it syncs all. The job loops over accounts and watched calendars, catching each failure into that account's state (D2), and raises `JobCannotSucceed` only if nothing could even start. A second request while one is queued or running is dropped by checking for an active job of the kind.
 
+Account-specific triggers (connect, reconnect, watched-calendar change) queue at most one follow-up behind a running sync, because the running sync may have read its accounts or watched calendars before the change; the follow-up starts only after it ends. Wake and network triggers while a sync runs are dropped: the running sync already read fresh data, and the 5-minute schedule catches up.
+
 Per calendar:
 1. Window `[now, now + 14 days]` (and events still in progress: the window starts at now minus the longest meeting we keep, read from `start`/`end` overlap, not from start alone).
 2. Ask the vendor hook for changes since `position`. Microsoft: `calendarView/delta` with `startDateTime`/`endDateTime`; Google: `events.list` with `syncToken`, `singleEvents=true`. A delta query needs a window fixed at the first read, so a Microsoft position also stores the window end; when the window has moved more than a day beyond that end, the next sync does a full read (this is the same code path as an invalid position, so it is tested once).
