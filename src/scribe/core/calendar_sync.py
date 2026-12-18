@@ -1,0 +1,428 @@
+"""Calendar sync: keeps the merged agenda of every watched calendar up to date (design D6).
+
+For each account, then each of its watched calendars: build the window, ask the vendor for what
+changed since the saved position (or for the whole window), and write what it found together
+with the new position in one transaction. A full read replaces the calendar's events; anything
+else is applied as changes.
+
+Window: `[now, now + 14 days]`, its start moved back to the earliest start of a stored meeting of
+that calendar that is still in progress, but never more than `IN_PROGRESS_LOOKBACK` before now.
+The vendors read by overlap (an event is in the window if any part of it is), so in-progress
+meetings are read anyway; the wider start only guards a vendor that would filter by start from
+dropping them in a full read. Meetings that ended more than `PRUNE_AFTER` ago are pruned after
+every run.
+
+Positions: a delta position is used only while the window it was made for still covers the
+current one to within a day (`synced_through`, the window end of the last full read, plus one
+day); otherwise the calendar is read in full (a Google sync token keeps the window of its first
+read; a Microsoft delta link is tied to it). Only a full read moves `synced_through`. A read
+capped by the provider's page limit (`full=False` with no position) is applied as changes and the
+old position kept. What is written is compared with the position the read started from: if the
+calendar was unwatched (which clears it) and watched again meanwhile, nothing is written.
+
+Failures are per account: a rejected sign-in shows as the account's state and the account is
+not tried again until the user reconnects; an unreachable vendor shows as `unreachable` and is
+tried again on every run (honouring a long `Retry-After`), back to `working` once it succeeds;
+any other vendor failure leaves the account `working` for the next run. One account's failure
+never stops the next. An account removed while it syncs gets nothing written back.
+
+Logs hold account ids, counts and state or problem names: never a title, an address, a calendar
+id (Google's are addresses), a link, a position or vendor text.
+"""
+
+import logging
+import threading
+from collections.abc import Callable, Collection, Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum, auto
+from typing import Protocol
+
+from scribe.core.calendar_states import state_for
+from scribe.core.calendar_types import (
+    AccountRecord,
+    AccountState,
+    ChangeSummary,
+    MeetingRecord,
+    NewPosition,
+    SourceEvent,
+    SyncResult,
+    VendorProblem,
+    WatchedCalendar,
+    Window,
+)
+from scribe.core.ports import (
+    ChangeArea,
+    ChangeNotifier,
+    CredentialsRejected,
+    VendorFailed,
+    VendorUnreachable,
+)
+from scribe.core.registry import ProviderKind, ProviderRegistry, VendorDeclaration
+
+__all__ = [
+    "IN_PROGRESS_LOOKBACK",
+    "POSITION_DRIFT",
+    "PRUNE_AFTER",
+    "WINDOW_DAYS",
+    "CalendarSyncService",
+    "SyncAccounts",
+    "SyncProvider",
+    "SyncReport",
+    "SyncStore",
+]
+
+_log = logging.getLogger(__name__)
+
+WINDOW_DAYS = 14
+"""The agenda covers meetings starting up to this many days ahead."""
+IN_PROGRESS_LOOKBACK = timedelta(days=7)
+"""How far before now the window may start to cover a meeting still in progress."""
+POSITION_DRIFT = timedelta(days=1)
+"""How far the window may move past the one a delta position was made for."""
+PRUNE_AFTER = timedelta(days=7)
+"""Meetings that ended longer ago than this are removed."""
+POSITION_KIND = "delta"
+"""Stored with a saved position (the vendor's delta link or sync token)."""
+
+_NEEDS_USER = frozenset(
+    {AccountState.NEEDS_RECONNECT, AccountState.ADMIN_APPROVAL_NEEDED, AccountState.BLOCKED}
+)
+
+
+class SyncProvider(Protocol):
+    """What the sync uses of a `CalendarProvider`."""
+
+    def sync(
+        self,
+        account: AccountRecord,
+        calendar: WatchedCalendar,
+        position: str | None,
+        window: Window,
+    ) -> SyncResult: ...
+
+
+class SyncStore(Protocol):
+    """What the sync uses of the calendar store."""
+
+    def get_account(self, account_id: str) -> AccountRecord | None: ...
+
+    def list_accounts(self) -> list[AccountRecord]: ...
+
+    def list_calendars(self, account_id: str) -> list[WatchedCalendar]: ...
+
+    def list_meetings(self, start: datetime, end: datetime) -> list[MeetingRecord]: ...
+
+    def apply_events(
+        self,
+        account_id: str,
+        calendar_id: str,
+        upserts: Sequence[SourceEvent],
+        removed_event_ids: Collection[str],
+        *,
+        replace_all: bool,
+        now: datetime | None = None,
+        expected_position: str | None = ...,
+        position: NewPosition | None = None,
+    ) -> ChangeSummary: ...
+
+    def set_last_sync(self, account_id: str, at: datetime) -> None: ...
+
+    def prune_ended(self, before: datetime) -> list[str]: ...
+
+
+class SyncAccounts(Protocol):
+    """What the sync uses of `CalendarAccountService`."""
+
+    def record_sync_state(self, account_id: str, state: AccountState, since: datetime) -> bool: ...
+
+
+@dataclass(frozen=True)
+class SyncReport:
+    """One run: accounts read without a failure, accounts that failed, and whether the agenda
+    changed. Accounts skipped (waiting for the user or a retry delay, being removed, already
+    syncing) or not finished (cancelled, removed meanwhile) count in neither."""
+
+    accounts_synced: int
+    accounts_failed: int
+    changed: bool
+
+
+class _Outcome(Enum):
+    SYNCED = auto()
+    FAILED = auto()
+    SKIPPED = auto()
+
+
+@dataclass(frozen=True)
+class _AccountRun:
+    outcome: _Outcome
+    changed: bool = False
+
+
+class _Stop(Exception):
+    """The account's other calendars are not tried in this run."""
+
+
+class CalendarSyncService:
+    """Syncs calendar accounts; one sync of an account at a time."""
+
+    def __init__(
+        self,
+        store: SyncStore,
+        accounts: SyncAccounts,
+        registry: ProviderRegistry,
+        make_provider: Callable[[VendorDeclaration], SyncProvider],
+        notifier: ChangeNotifier,
+        clock: Callable[[], datetime],
+    ) -> None:
+        """`accounts` records account states (with the account service's locks); providers
+        that `make_provider` builds take the shared account locks for their token refreshes.
+        """
+        self._store = store
+        self._accounts = accounts
+        self._registry = registry
+        self._make_provider = make_provider
+        self._notifier = notifier
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._running: set[str] = set()
+        self._not_before: dict[str, datetime] = {}
+
+    def sync_all(self, cancelled: threading.Event | None = None) -> SyncReport:
+        """Sync every account in turn; stops between calendars once `cancelled` is set."""
+        synced = failed = 0
+        changed = False
+        for account in self._store.list_accounts():
+            if _is_set(cancelled):
+                break
+            run = self._run(account.id, cancelled)
+            changed = changed or run.changed
+            if run.outcome is _Outcome.SYNCED:
+                synced += 1
+            elif run.outcome is _Outcome.FAILED:
+                failed += 1
+        changed = self._prune() or changed
+        _log.info(
+            "Calendar sync: %d accounts synced, %d failed, agenda changed: %s.",
+            synced,
+            failed,
+            changed,
+        )
+        return SyncReport(accounts_synced=synced, accounts_failed=failed, changed=changed)
+
+    def sync_account(self, account_id: str, cancelled: threading.Event | None = None) -> bool:
+        """Sync one account. True if the agenda changed. An account already syncing is left to
+        that sync (False, nothing done)."""
+        if _is_set(cancelled):
+            return False
+        run = self._run(account_id, cancelled)
+        if run.outcome is _Outcome.SKIPPED and not run.changed:
+            return False
+        return self._prune() or run.changed
+
+    # --- One account. ---
+
+    def _run(self, account_id: str, cancelled: threading.Event | None) -> _AccountRun:
+        """Sync the account unless it is syncing already; never raises."""
+        with self._claimed(account_id) as claimed:
+            if not claimed:
+                _log.debug("Calendar account %s is already syncing.", account_id)
+                return _AccountRun(_Outcome.SKIPPED)
+            try:
+                return self._sync(account_id, cancelled)
+            except Exception as error:
+                _log.warning(
+                    "Calendar sync of account %s failed: %s.", account_id, type(error).__name__
+                )
+                return _AccountRun(_Outcome.FAILED)
+
+    @contextmanager
+    def _claimed(self, account_id: str) -> Generator[bool]:
+        with self._lock:
+            if account_id in self._running:
+                claimed = False
+            else:
+                self._running.add(account_id)
+                claimed = True
+        try:
+            yield claimed
+        finally:
+            if claimed:
+                with self._lock:
+                    self._running.discard(account_id)
+
+    def _sync(self, account_id: str, cancelled: threading.Event | None) -> _AccountRun:
+        account = self._store.get_account(account_id)
+        if account is None or account.removing or account.state in _NEEDS_USER:
+            return _AccountRun(_Outcome.SKIPPED)
+        now = self._clock()
+        with self._lock:
+            wait = self._not_before.get(account_id)
+        if wait is not None and now < wait:
+            _log.debug("Calendar account %s waits for the vendor's retry delay.", account_id)
+            return _AccountRun(_Outcome.SKIPPED)
+        vendor = self._registry.get(account.vendor_id)
+        if vendor is None or vendor.kind is not ProviderKind.CALENDAR:
+            _log.info("Calendar account %s has a vendor this version does not know.", account_id)
+            return _AccountRun(_Outcome.FAILED)
+        provider = self._make_provider(vendor)
+        calendars = [c for c in self._store.list_calendars(account_id) if c.watched]
+        in_progress = self._store.list_meetings(now, now) if calendars else []
+
+        changed: set[str] = set()
+        failed = interrupted = False
+        try:
+            for calendar in calendars:
+                if _is_set(cancelled):
+                    interrupted = True
+                    break
+                try:
+                    summary = self._calendar(provider, account, calendar, now, in_progress)
+                except VendorFailed as error:
+                    _log.info(
+                        "A calendar of account %s could not be read: %s.",
+                        account_id,
+                        _code(error),
+                    )
+                    failed = True
+                    continue
+                changed |= summary.changed | summary.deleted
+        except _Stop:
+            failed = True
+        finally:
+            if changed:
+                self._tell("agenda")
+
+        current = self._store.get_account(account_id)
+        if current is None or current.removing:
+            _log.debug("Calendar account %s was removed while it synced.", account_id)
+            return _AccountRun(_Outcome.SKIPPED, bool(changed))
+        if failed:
+            return _AccountRun(_Outcome.FAILED, bool(changed))
+        if interrupted:
+            return _AccountRun(_Outcome.SKIPPED, bool(changed))
+        self._store.set_last_sync(account_id, self._clock())
+        with self._lock:
+            self._not_before.pop(account_id, None)
+        if current.state is AccountState.UNREACHABLE:
+            self._set_state(current, AccountState.WORKING)
+        _log.debug(
+            "Calendar account %s synced: %d calendars, %d meetings changed.",
+            account_id,
+            len(calendars),
+            len(changed),
+        )
+        return _AccountRun(_Outcome.SYNCED, bool(changed))
+
+    def _calendar(
+        self,
+        provider: SyncProvider,
+        account: AccountRecord,
+        calendar: WatchedCalendar,
+        now: datetime,
+        in_progress: Sequence[MeetingRecord],
+    ) -> ChangeSummary:
+        """Read one calendar and write what was read. Raises `VendorFailed` (try the account's
+        other calendars) or `_Stop` (an account-wide failure, recorded)."""
+        window = _window(now, account.id, calendar.calendar_id, in_progress)
+        started_from = calendar.position
+        position = started_from
+        if position is not None and (
+            calendar.synced_through is None or calendar.synced_through + POSITION_DRIFT < window.end
+        ):
+            position = None  # the window moved on: read it in full
+        try:
+            result = provider.sync(account, calendar, position, window)
+        except CredentialsRejected as error:
+            _log.info("Calendar account %s was refused: %s.", account.id, _code(error))
+            self._set_state(account, state_for(error.problem or VendorProblem.ACCESS_REVOKED))
+            raise _Stop from None
+        except VendorUnreachable as error:
+            _log.info("Calendar account %s could not be reached: %s.", account.id, _code(error))
+            if error.retry_after is not None:
+                with self._lock:
+                    self._not_before[account.id] = now + timedelta(seconds=error.retry_after)
+            self._set_state(account, AccountState.UNREACHABLE)
+            raise _Stop from None
+
+        if result.full:
+            new: NewPosition | None = NewPosition(
+                result.position, _kind(result.position), through=window.end
+            )
+        elif result.position is None:
+            new = None  # a read the page limit cut short: keep the old position
+        else:
+            new = NewPosition(result.position, _kind(result.position))
+        summary = self._store.apply_events(
+            account.id,
+            calendar.calendar_id,
+            result.events,
+            result.removed_event_ids,
+            replace_all=result.full,
+            now=now,
+            expected_position=started_from,
+            position=new,
+        )
+        _log.debug(
+            "Calendar of account %s: %d events, %d removed, full=%s, %d meetings changed.",
+            account.id,
+            len(result.events),
+            len(result.removed_event_ids),
+            result.full,
+            len(summary.changed) + len(summary.deleted),
+        )
+        return summary
+
+    # --- Helpers. ---
+
+    def _set_state(self, account: AccountRecord, state: AccountState) -> None:
+        if self._accounts.record_sync_state(account.id, state, account.state_changed_at):
+            _log.info("Calendar account %s is now %s.", account.id, state.value)
+            self._tell("accounts")
+
+    def _prune(self) -> bool:
+        try:
+            pruned = self._store.prune_ended(self._clock() - PRUNE_AFTER)
+        except Exception as error:
+            _log.warning("Ended meetings were not pruned: %s.", type(error).__name__)
+            return False
+        if pruned:
+            _log.debug("Pruned %d ended meetings.", len(pruned))
+            self._tell("agenda")
+        return bool(pruned)
+
+    def _tell(self, area: ChangeArea) -> None:
+        """Tell the UI what changed. Never raises: what changed stays changed."""
+        try:
+            self._notifier.notify(area)
+        except Exception as error:
+            _log.warning("A calendar change was not announced: %s.", type(error).__name__)
+
+
+def _window(
+    now: datetime, account_id: str, calendar_id: str, in_progress: Sequence[MeetingRecord]
+) -> Window:
+    """`[now, now + 14 days]`, starting earlier for this calendar's meetings in progress."""
+    start = now
+    for meeting in in_progress:
+        if meeting.start_utc < start and any(
+            s.account_id == account_id and s.calendar_id == calendar_id for s in meeting.sources
+        ):
+            start = meeting.start_utc
+    start = max(start, now - IN_PROGRESS_LOOKBACK)
+    return Window(start=start, end=now + timedelta(days=WINDOW_DAYS))
+
+
+def _kind(position: str | None) -> str | None:
+    return POSITION_KIND if position is not None else None
+
+
+def _is_set(cancelled: threading.Event | None) -> bool:
+    return cancelled is not None and cancelled.is_set()
+
+
+def _code(error: CredentialsRejected | VendorUnreachable | VendorFailed) -> str:
+    """A vendor failure as a code name for logs: never the vendor's text."""
+    return error.problem.value if error.problem is not None else type(error).__name__

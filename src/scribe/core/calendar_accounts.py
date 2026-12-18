@@ -410,6 +410,29 @@ class CalendarAccountService:
             finally:
                 self._pauses += 1
 
+    def record_sync_state(self, account_id: str, state: AccountState, since: datetime) -> bool:
+        """Show what a sync found in the account's state: `since` is the account's
+        `state_changed_at` when the sync read it. Nothing is changed if the state changed since
+        (a reconnect meanwhile wins over what the old sign-in saw), the account is gone or being
+        removed, already in `state`, or the stored data is being replaced. True if it changed.
+        Does not announce it: the caller does. Takes the account's lock, never across a vendor
+        call.
+        """
+        try:
+            with self._unpaused(), self._locks.lock_for(account_id):
+                account = self._store.get_account(account_id)
+                if (
+                    account is None
+                    or account.removing
+                    or account.state is state
+                    or account.state_changed_at != since
+                ):
+                    return False
+                self._store.set_state(account_id, state, self._clock())
+        except DataBeingReplaced:
+            return False
+        return True
+
     # --- Calendars. ---
 
     def calendars(self, account_id: str) -> list[WatchedCalendar]:

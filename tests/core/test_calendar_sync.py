@@ -1,0 +1,916 @@
+"""Calendar sync: windows, positions, merging and failures per account (design D6).
+
+Most tests drive the service with a scripted provider (`Script`) over a real store; the tests of
+an account removed mid-sync (Review Focus 3) and of a meeting across a daylight-saving change
+(Review Focus 4) use the fake vendor's real `CalendarProvider` over a mock transport. Time is a
+fake clock (`h.now`); concurrency uses `threading.Event`, never sleeps.
+"""
+
+import logging
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx2
+import pytest
+
+from scribe.core.calendar_accounts import CalendarAccountService
+from scribe.core.calendar_sync import (
+    IN_PROGRESS_LOOKBACK,
+    PRUNE_AFTER,
+    WINDOW_DAYS,
+    CalendarSyncService,
+    SyncReport,
+)
+from scribe.core.calendar_types import (
+    AccountRecord,
+    AccountState,
+    CalendarInfo,
+    MeetingRecord,
+    Platform,
+    SourceEvent,
+    SyncResult,
+    VendorProblem,
+    WatchedCalendar,
+    Window,
+)
+from scribe.core.ports import CredentialsRejected, VendorFailed, VendorUnreachable
+from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.storage.database import Database
+from tests.core.test_calendar_accounts_manage import (
+    CalVendor,
+    Gate,
+    connect,
+    harness,
+    vault_names,
+)
+from tests.core.test_calendar_accounts_signin import NOW, Harness
+from tests.fakes.calendar_vendor import fake_calendar_declaration
+from tests.storage.helpers import opened
+
+FAKE = "fake-calendar"
+SECRET_TITLE = "SECRET-TITLE"
+SECRET_URL = "https://teams.microsoft.com/l/meetup-join/SECRET-URL"
+SECRET_POSITION = "SECRET-POSITION"
+SECRET_CALENDAR = "secret-calendar@example.com"
+SOON = NOW + timedelta(hours=2)
+
+
+# --- A scripted provider. ---
+
+
+type Answer = SyncResult | Exception | Callable[[Call], SyncResult]
+
+
+@dataclass(frozen=True)
+class Call:
+    account_id: str
+    calendar_id: str
+    position: str | None
+    window: Window
+
+
+@dataclass
+class Script:
+    """Answers `sync` from a queue per (account, calendar); an empty queue is an empty delta."""
+
+    answers: dict[tuple[str, str], list[Answer]] = field(default_factory=lambda: {})
+    calls: list[Call] = field(default_factory=lambda: [])
+
+    def add(self, account_id: str, calendar_id: str, *answers: Answer) -> None:
+        self.answers.setdefault((account_id, calendar_id), []).extend(answers)
+
+    def sync(
+        self,
+        account: AccountRecord,
+        calendar: WatchedCalendar,
+        position: str | None,
+        window: Window,
+    ) -> SyncResult:
+        call = Call(account.id, calendar.calendar_id, position, window)
+        self.calls.append(call)
+        queue = self.answers.get((account.id, calendar.calendar_id), [])
+        if not queue:
+            return SyncResult([], [], position, full=position is None)
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, SyncResult):
+            return answer
+        return answer(call)
+
+
+def problem[E: (CredentialsRejected, VendorUnreachable, VendorFailed)](
+    kind: type[E], vendor_problem: VendorProblem, retry_after: float | None = None
+) -> E:
+    error = kind("The vendor did not answer.")
+    error.problem = vendor_problem
+    if retry_after is not None:
+        error.retry_after = retry_after
+    return error
+
+
+def ev(
+    account_id: str,
+    event_id: str,
+    *,
+    calendar_id: str = "cal-1",
+    key: str | None = None,
+    start: datetime = SOON,
+    minutes: int = 30,
+    title: str = SECRET_TITLE,
+    join_url: str | None = SECRET_URL,
+) -> SourceEvent:
+    key = key or f"uid-{event_id}"
+    return SourceEvent(
+        account_id=account_id,
+        calendar_id=calendar_id,
+        event_id=event_id,
+        etag=None,
+        ical_uid=key,
+        series_key=key,
+        dedupe_key=key,
+        title=title,
+        start=start,
+        end=start + timedelta(minutes=minutes),
+        organiser_name="Org",
+        organiser_address="org@example.com",
+        platform=Platform.TEAMS if join_url else Platform.NONE,
+        join_url=join_url,
+    )
+
+
+def full(*events: SourceEvent, position: str | None = "pos-1") -> SyncResult:
+    return SyncResult(list(events), [], position, full=True)
+
+
+def delta(
+    *events: SourceEvent, removed: tuple[str, ...] = (), position: str | None = "pos-2"
+) -> SyncResult:
+    return SyncResult(list(events), list(removed), position, full=False)
+
+
+# --- Harness. ---
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[Database]:
+    database = opened(tmp_path)
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def h(db: Database) -> Harness:
+    return harness(db)
+
+
+@pytest.fixture
+def script() -> Script:
+    return Script()
+
+
+@dataclass
+class World:
+    h: Harness
+    accounts: CalendarAccountService
+    sync: CalendarSyncService
+    script: Script
+
+
+def make_world(
+    h: Harness,
+    script: Script | None = None,
+    *,
+    make_provider: Callable[[VendorDeclaration], Any] | None = None,
+    vendors: tuple[VendorDeclaration, ...] = (fake_calendar_declaration(),),
+) -> World:
+    accounts = h.service()
+    script = script or Script()
+    service = CalendarSyncService(
+        h.store,
+        accounts,
+        ProviderRegistry(list(vendors)),
+        make_provider or (lambda _vendor: script),
+        h.notifier,
+        lambda: h.now,
+    )
+    return World(h, accounts, service, script)
+
+
+@pytest.fixture
+def w(h: Harness, script: Script) -> World:
+    return make_world(h, script)
+
+
+def add_account(
+    w: World,
+    address: str = "person@example.com",
+    calendars: tuple[str, ...] = ("cal-1",),
+    vendor_id: str = FAKE,
+) -> str:
+    """A stored account watching `calendars` (no sign-in: the scripted provider needs none)."""
+    store = w.h.store
+    account = store.add_account(
+        vendor_id=vendor_id,
+        address=address,
+        display_name="Person",
+        client_id="client",
+        authority=None,
+        registration_source="own",
+        now=NOW - timedelta(days=1),
+    )
+    store.replace_calendars(
+        account.id, [CalendarInfo(c, c, i == 0) for i, c in enumerate(calendars)]
+    )
+    store.set_watched(account.id, calendars)
+    return account.id
+
+
+def meetings(w: World) -> list[MeetingRecord]:
+    return w.h.store.list_meetings(w.h.now - timedelta(days=30), w.h.now + timedelta(days=30))
+
+
+def keys(w: World) -> set[str]:
+    return {m.dedupe_key for m in meetings(w)}
+
+
+def calendar_of(w: World, account_id: str, calendar_id: str = "cal-1") -> WatchedCalendar:
+    (calendar,) = [c for c in w.h.store.list_calendars(account_id) if c.calendar_id == calendar_id]
+    return calendar
+
+
+def state(w: World, account_id: str) -> AccountState:
+    account = w.h.store.get_account(account_id)
+    assert account is not None
+    return account.state
+
+
+def synced_once(w: World, account_id: str, *events: SourceEvent) -> None:
+    """A first full read of the account's cal-1 with `events`, position `pos-1`."""
+    w.script.add(account_id, "cal-1", full(*events))
+    assert w.sync.sync_account(account_id) is bool(events)
+    assert calendar_of(w, account_id).position == "pos-1"
+    w.h.notifier.areas.clear()
+    w.script.calls.clear()
+
+
+# --- First sync and the window. ---
+
+
+def test_a_first_sync_reads_the_whole_window_and_saves_the_position(w: World) -> None:
+    account_id = add_account(w)
+    w.script.add(account_id, "cal-1", full(ev(account_id, "e1"), ev(account_id, "e2")))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=1, accounts_failed=0, changed=True)
+    (call,) = w.script.calls
+    assert call.position is None
+    assert call.window == Window(start=NOW, end=NOW + timedelta(days=WINDOW_DAYS))
+    assert keys(w) == {"uid-e1", "uid-e2"}
+    calendar = calendar_of(w, account_id)
+    assert (calendar.position, calendar.synced_through) == ("pos-1", call.window.end)
+    account = w.h.store.get_account(account_id)
+    assert account is not None and account.last_sync_at == NOW
+    assert w.h.notifier.areas == ["agenda"]
+
+
+def test_the_window_starts_at_the_earliest_meeting_still_in_progress(w: World) -> None:
+    account_id = add_account(w)
+    started = NOW - timedelta(hours=3)
+    synced_once(w, account_id, ev(account_id, "long", start=started, minutes=4 * 60))
+    w.h.now = NOW + timedelta(minutes=5)
+
+    w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.window.start == started
+    assert call.window.end == w.h.now + timedelta(days=WINDOW_DAYS)
+
+
+def test_the_window_reaches_back_at_most_the_in_progress_lookback(w: World) -> None:
+    account_id = add_account(w)
+    started = NOW - IN_PROGRESS_LOOKBACK - timedelta(days=3)
+    synced_once(w, account_id, ev(account_id, "conf", start=started, minutes=12 * 24 * 60))
+
+    w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.window.start == NOW - IN_PROGRESS_LOOKBACK
+
+
+def test_a_meeting_in_progress_survives_a_full_read_that_reports_it(w: World) -> None:
+    account_id = add_account(w)
+    started = NOW - timedelta(minutes=20)
+    in_progress = ev(account_id, "now", start=started, minutes=60)
+    synced_once(w, account_id, in_progress)
+    w.script.add(account_id, "cal-1", full(in_progress))
+    w.h.store.set_position(account_id, "cal-1", None, None, None)
+
+    w.sync.sync_all()
+
+    assert keys(w) == {"uid-now"}
+
+
+# --- Incremental sync. ---
+
+
+def test_an_empty_delta_changes_nothing_and_tells_no_one(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    before = meetings(w)
+
+    report = w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.position == "pos-1"
+    assert report == SyncReport(accounts_synced=1, accounts_failed=0, changed=False)
+    assert meetings(w) == before
+    assert w.h.notifier.areas == []
+
+
+def test_one_changed_event_updates_only_that_meeting(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"), ev(account_id, "e2"))
+    before = {m.dedupe_key: m for m in meetings(w)}
+    w.h.now = NOW + timedelta(minutes=5)
+    w.script.add(account_id, "cal-1", delta(ev(account_id, "e2", title="Renamed")))
+
+    assert w.sync.sync_account(account_id) is True
+
+    after = {m.dedupe_key: m for m in meetings(w)}
+    assert after["uid-e1"] == before["uid-e1"]
+    assert after["uid-e2"].title == "Renamed" and after["uid-e2"].updated_at == w.h.now
+    assert calendar_of(w, account_id).position == "pos-2"
+    assert w.h.notifier.areas == ["agenda"]
+
+
+def test_a_delta_keeps_synced_through(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id)
+    through = calendar_of(w, account_id).synced_through
+    w.h.now = NOW + timedelta(hours=5)
+    w.script.add(account_id, "cal-1", delta(ev(account_id, "e1")))
+
+    w.sync.sync_all()
+
+    calendar = calendar_of(w, account_id)
+    assert (calendar.position, calendar.synced_through) == ("pos-2", through)
+
+
+def test_an_invalid_position_means_a_full_read_that_removes_what_is_gone(w: World) -> None:
+    """The provider drops a position the vendor refuses and reads the window (`full=True`)."""
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"), ev(account_id, "gone"))
+    w.script.add(account_id, "cal-1", full(ev(account_id, "e1"), position="pos-new"))
+
+    w.sync.sync_all()
+
+    assert w.script.calls[0].position == "pos-1"
+    assert keys(w) == {"uid-e1"}
+    assert calendar_of(w, account_id).position == "pos-new"
+    assert w.h.notifier.areas == ["agenda"]
+
+
+def test_an_interrupted_full_read_keeps_old_meetings_and_position(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    before = calendar_of(w, account_id)
+    w.script.add(account_id, "cal-1", problem(VendorFailed, VendorProblem.OTHER))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=0, accounts_failed=1, changed=False)
+    assert keys(w) == {"uid-e1"}
+    assert calendar_of(w, account_id) == before
+    assert state(w, account_id) is AccountState.WORKING
+
+
+def test_an_expired_page_token_in_a_full_read_is_retried_next_time(w: World) -> None:
+    """A 410 with no position given (a page token expired mid-read) is not about the account."""
+    account_id = add_account(w)
+    w.script.add(account_id, "cal-1", problem(VendorFailed, VendorProblem.POSITION_INVALID))
+
+    report = w.sync.sync_all()
+
+    assert report.accounts_failed == 1
+    assert state(w, account_id) is AccountState.WORKING
+    assert keys(w) == set() and calendar_of(w, account_id).position is None
+    account = w.h.store.get_account(account_id)
+    assert account is not None and account.last_sync_at is None
+
+    w.script.add(account_id, "cal-1", full(ev(account_id, "e1")))
+    assert w.sync.sync_all().accounts_synced == 1
+    assert keys(w) == {"uid-e1"}
+
+
+def test_a_page_capped_read_is_applied_without_deleting_or_moving_the_position(
+    w: World,
+) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    w.script.add(account_id, "cal-1", SyncResult([ev(account_id, "e2")], [], None, full=False))
+
+    w.sync.sync_all()
+
+    assert keys(w) == {"uid-e1", "uid-e2"}
+    assert calendar_of(w, account_id).position == "pos-1"
+
+
+# --- Window drift (R25). ---
+
+
+def test_no_delta_is_tried_after_the_window_moved_more_than_a_day(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1", start=NOW + timedelta(days=3)))
+    w.h.now = NOW + timedelta(days=1, minutes=1)
+    w.script.add(account_id, "cal-1", full(position="pos-3"))
+
+    w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.position is None
+    assert keys(w) == set()  # replaced by the full read
+    calendar = calendar_of(w, account_id)
+    assert (calendar.position, calendar.synced_through) == ("pos-3", call.window.end)
+
+
+def test_a_delta_is_used_while_the_window_moved_less_than_a_day(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id)
+    w.h.now = NOW + timedelta(hours=23)
+
+    w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.position == "pos-1"
+
+
+def test_a_position_without_synced_through_is_not_used(w: World) -> None:
+    account_id = add_account(w)
+    w.h.store.set_position(account_id, "cal-1", "pos-1", "delta", None)
+
+    w.sync.sync_all()
+
+    (call,) = w.script.calls
+    assert call.position is None
+
+
+# --- Compare-and-set of the position. ---
+
+
+def test_a_read_from_before_an_unwatch_and_rewatch_writes_nothing(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+
+    def unwatch_meanwhile(_call: Call) -> SyncResult:
+        w.h.store.set_watched(account_id, [])
+        w.h.store.set_watched(account_id, ["cal-1"])
+        return delta(ev(account_id, "e2"), position="pos-stale")
+
+    w.script.add(account_id, "cal-1", unwatch_meanwhile)
+
+    assert w.sync.sync_account(account_id) is False
+
+    assert keys(w) == set()
+    calendar = calendar_of(w, account_id)
+    assert (calendar.position, calendar.synced_through) == (None, None)
+    w.sync.sync_all()
+    assert w.script.calls[-1].position is None  # the re-watched calendar is read in full
+
+
+# --- Merging: declined, cancelled, moved. ---
+
+
+def test_a_cancelled_event_leaves_the_agenda_with_its_reminder_state(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    (meeting,) = meetings(w)
+    assert w.h.store.snooze(meeting.id, SOON - timedelta(minutes=1))
+    w.script.add(account_id, "cal-1", delta(removed=("e1",)))
+
+    assert w.sync.sync_account(account_id) is True
+
+    assert meetings(w) == [] and w.h.store.get_meeting(meeting.id) is None
+    assert w.h.notifier.areas == ["agenda"]
+
+
+def test_a_moved_event_takes_its_new_time_and_clears_the_skip(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    (meeting,) = meetings(w)
+    w.h.store.set_skipped(meeting.id, True)
+    later = SOON + timedelta(hours=3)
+    w.script.add(account_id, "cal-1", delta(ev(account_id, "e1", start=later)))
+
+    w.sync.sync_all()
+
+    (moved,) = meetings(w)
+    assert moved.start_utc == later and moved.skipped is False
+    assert moved.remind_state.value == "pending"
+
+
+def test_declined_in_one_account_and_accepted_in_another_stays(w: World) -> None:
+    work = add_account(w, "work@example.com")
+    home = add_account(w, "home@example.com")
+    shared = "uid-shared@example.com"
+    w.script.add(work, "cal-1", full(ev(work, "w1", key=shared)))
+    w.script.add(home, "cal-1", full(ev(home, "h1", key=shared)))
+    w.sync.sync_all()
+    (meeting,) = meetings(w)
+    assert {s.account_id for s in meeting.sources} == {work, home}
+
+    w.script.add(work, "cal-1", delta(removed=("w1",)))  # declined at work
+    w.sync.sync_all()
+
+    (still,) = meetings(w)
+    assert still.id == meeting.id and {s.account_id for s in still.sources} == {home}
+
+
+# --- Daylight saving (Review Focus 4). ---
+
+
+def test_a_meeting_across_a_dst_change_is_stored_as_one_instant(db: Database) -> None:
+    """Berlin moves its clocks forward at 02:00 on 28 March 2027: 01:30+01:00 to 04:30+02:00
+    lasts two hours, not three."""
+    berlin = ZoneInfo("Europe/Berlin")
+    start = datetime(2027, 3, 28, 1, 30, tzinfo=berlin)
+    end = datetime(2027, 3, 28, 4, 30, tzinfo=berlin)
+    h = harness(db)
+    events = EventsVendor(
+        [
+            {
+                "id": "dst-1",
+                "title": SECRET_TITLE,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "ical_uid": "dst@example.com",
+            }
+        ]
+    )
+    h.vendor = events
+    world = make_world(h, make_provider=h.make_provider)
+    account_id = connect(h, world.accounts)
+    h.now = datetime(2027, 3, 27, 9, 0, tzinfo=UTC)  # the token is refreshed first
+
+    assert world.sync.sync_account(account_id)
+
+    (meeting,) = h.store.list_meetings(h.now, h.now + timedelta(days=14))
+    assert meeting.start_utc == datetime(2027, 3, 28, 0, 30, tzinfo=UTC)
+    assert meeting.end_utc == datetime(2027, 3, 28, 2, 30, tzinfo=UTC)
+    assert meeting.end_utc - meeting.start_utc == timedelta(hours=2)
+    assert meeting.start_utc.astimezone(berlin).isoformat() == start.isoformat()
+
+
+class EventsVendor(CalVendor):
+    """`CalVendor` whose calendar cal-1 holds `items`, read in full with no position."""
+
+    def __init__(self, items: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.items = items
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path.startswith("/calendars/") and path.endswith("/events"):
+            self.requests.append(request)
+            if self.events_gate is not None:
+                self.events_gate.pass_through()
+            body = {"items": self.items, "removed": [], "next": None, "position": None}
+            return httpx2.Response(200, json=body)
+        return super().__call__(request)
+
+
+# --- Pruning. ---
+
+
+def test_meetings_ended_more_than_seven_days_ago_are_pruned(w: World) -> None:
+    account_id = add_account(w)
+    eight = ev(account_id, "eight", start=NOW - timedelta(days=8, hours=1))
+    six = ev(account_id, "six", start=NOW - timedelta(days=6, hours=1))
+    w.h.store.apply_events(account_id, "cal-1", [eight, six], [], replace_all=False, now=NOW)
+    w.script.add(account_id, "cal-1", delta())  # nothing from the vendor
+
+    report = w.sync.sync_all()
+
+    assert timedelta(days=7) == PRUNE_AFTER
+    assert keys(w) == {"uid-six"}
+    assert report.changed is True and w.h.notifier.areas == ["agenda"]
+
+
+# --- Failures, one account at a time. ---
+
+
+@pytest.mark.parametrize(
+    ("vendor_problem", "expected"),
+    [
+        (VendorProblem.ACCESS_REVOKED, AccountState.NEEDS_RECONNECT),
+        (VendorProblem.ADMIN_CONSENT_REQUIRED, AccountState.ADMIN_APPROVAL_NEEDED),
+        (VendorProblem.BLOCKED_BY_POLICY, AccountState.BLOCKED),
+    ],
+)
+def test_a_rejected_account_shows_its_state_and_the_next_still_syncs(
+    w: World, vendor_problem: VendorProblem, expected: AccountState
+) -> None:
+    revoked = add_account(w, "first@example.com")
+    other = add_account(w, "second@example.com")
+    w.script.add(revoked, "cal-1", problem(CredentialsRejected, vendor_problem))
+    w.script.add(other, "cal-1", full(ev(other, "o1")))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=1, accounts_failed=1, changed=True)
+    assert state(w, revoked) is expected
+    assert state(w, other) is AccountState.WORKING
+    assert keys(w) == {"uid-o1"}
+    assert sorted(w.h.notifier.areas) == ["accounts", "agenda"]
+
+
+@pytest.mark.parametrize(
+    "waiting",
+    [AccountState.NEEDS_RECONNECT, AccountState.ADMIN_APPROVAL_NEEDED, AccountState.BLOCKED],
+)
+def test_an_account_waiting_for_the_user_is_not_retried(w: World, waiting: AccountState) -> None:
+    account_id = add_account(w)
+    w.h.store.set_state(account_id, waiting, NOW)
+
+    report = w.sync.sync_all()
+
+    assert w.script.calls == []
+    assert report == SyncReport(accounts_synced=0, accounts_failed=0, changed=False)
+    assert w.sync.sync_account(account_id) is False and w.script.calls == []
+
+
+def test_a_reconnect_during_the_sync_wins_over_its_rejection(w: World) -> None:
+    account_id = add_account(w)
+
+    def reconnected_meanwhile(_call: Call) -> SyncResult:
+        w.h.store.set_signed_in(
+            account_id,
+            client_id="client",
+            authority=None,
+            registration_source="own",
+            now=NOW + timedelta(seconds=1),
+        )
+        raise problem(CredentialsRejected, VendorProblem.ACCESS_REVOKED)
+
+    w.script.add(account_id, "cal-1", reconnected_meanwhile)
+
+    w.sync.sync_all()
+
+    assert state(w, account_id) is AccountState.WORKING
+
+
+def test_an_outage_marks_the_account_unreachable_and_keeps_its_meetings(w: World) -> None:
+    account_id = add_account(w)
+    synced_once(w, account_id, ev(account_id, "e1"))
+    w.script.add(account_id, "cal-1", problem(VendorUnreachable, VendorProblem.UNREACHABLE))
+
+    report = w.sync.sync_all()
+
+    assert report.accounts_failed == 1
+    assert state(w, account_id) is AccountState.UNREACHABLE
+    assert keys(w) == {"uid-e1"}
+    assert calendar_of(w, account_id).position == "pos-1"
+    assert w.h.notifier.areas == ["accounts"]
+
+    w.h.notifier.areas.clear()
+    w.h.now = NOW + timedelta(minutes=5)
+    assert w.sync.sync_all().accounts_synced == 1  # retried, and back to working
+    assert state(w, account_id) is AccountState.WORKING
+    assert w.h.notifier.areas == ["accounts"]
+
+
+def test_a_vendor_failure_leaves_the_account_working_and_tries_its_other_calendars(
+    w: World,
+) -> None:
+    account_id = add_account(w, calendars=("cal-1", "cal-2"))
+    w.script.add(account_id, "cal-1", problem(VendorFailed, VendorProblem.OTHER))
+    w.script.add(account_id, "cal-2", full(ev(account_id, "c2", calendar_id="cal-2")))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=0, accounts_failed=1, changed=True)
+    assert [c.calendar_id for c in w.script.calls] == ["cal-1", "cal-2"]
+    assert state(w, account_id) is AccountState.WORKING
+    assert keys(w) == {"uid-c2"}
+
+
+def test_a_long_retry_delay_is_honoured(w: World) -> None:
+    account_id = add_account(w)
+    w.script.add(
+        account_id,
+        "cal-1",
+        problem(VendorUnreachable, VendorProblem.RATE_LIMITED, retry_after=600),
+    )
+    w.sync.sync_all()
+    assert len(w.script.calls) == 1
+
+    w.h.now = NOW + timedelta(minutes=5)
+    assert w.sync.sync_all() == SyncReport(0, 0, False)
+    assert len(w.script.calls) == 1
+
+    w.h.now = NOW + timedelta(minutes=10)
+    assert w.sync.sync_all().accounts_synced == 1
+    assert len(w.script.calls) == 2
+
+
+def test_an_unexpected_error_of_one_account_does_not_stop_the_next(w: World) -> None:
+    broken = add_account(w, "first@example.com")
+    other = add_account(w, "second@example.com")
+    w.script.add(broken, "cal-1", RuntimeError("boom"))
+    w.script.add(other, "cal-1", full(ev(other, "o1")))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=1, accounts_failed=1, changed=True)
+    assert state(w, broken) is AccountState.WORKING
+
+
+def test_an_account_of_an_unknown_vendor_fails_without_a_state(w: World) -> None:
+    account_id = add_account(w, vendor_id="gone-vendor")
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=0, accounts_failed=1, changed=False)
+    assert w.script.calls == [] and state(w, account_id) is AccountState.WORKING
+
+
+def test_an_account_watching_nothing_syncs_without_a_read(w: World) -> None:
+    account_id = add_account(w)
+    w.h.store.set_watched(account_id, [])
+
+    assert w.sync.sync_all() == SyncReport(1, 0, False)
+
+    assert w.script.calls == []
+    account = w.h.store.get_account(account_id)
+    assert account is not None and account.last_sync_at == NOW
+
+
+def test_an_account_being_removed_is_skipped(w: World) -> None:
+    account_id = add_account(w)
+    w.h.store.set_removing(account_id)
+
+    assert w.sync.sync_all() == SyncReport(0, 0, False)
+    assert w.sync.sync_account(account_id) is False
+    assert w.sync.sync_account("no-such-account") is False
+    assert w.script.calls == []
+
+
+def test_a_raising_notifier_does_not_fail_the_sync(w: World) -> None:
+    account_id = add_account(w)
+    w.h.notifier.error = RuntimeError("no listener")
+    w.script.add(account_id, "cal-1", full(ev(account_id, "e1")))
+
+    assert w.sync.sync_all() == SyncReport(1, 0, True)
+    assert keys(w) == {"uid-e1"}
+
+
+# --- Cancelling and running once at a time. ---
+
+
+def test_cancelling_stops_between_calendars(w: World) -> None:
+    account_id = add_account(w, calendars=("cal-1", "cal-2"))
+    cancelled = threading.Event()
+
+    def cancel_during(_call: Call) -> SyncResult:
+        cancelled.set()
+        return full(ev(account_id, "c1"))
+
+    w.script.add(account_id, "cal-1", cancel_during)
+
+    report = w.sync.sync_all(cancelled)
+
+    assert [c.calendar_id for c in w.script.calls] == ["cal-1"]
+    assert keys(w) == {"uid-c1"}  # the calendar under way was written whole
+    assert report.changed is True and report.accounts_synced == 0
+    account = w.h.store.get_account(account_id)
+    assert account is not None and account.last_sync_at is None
+
+
+def test_cancelling_before_the_run_reads_nothing(w: World) -> None:
+    account_id = add_account(w)
+    cancelled = threading.Event()
+    cancelled.set()
+
+    assert w.sync.sync_all(cancelled) == SyncReport(0, 0, False)
+    assert w.sync.sync_account(account_id, cancelled) is False
+    assert w.script.calls == []
+
+
+def test_cancelling_stops_between_accounts(w: World) -> None:
+    first = add_account(w, "first@example.com")
+    add_account(w, "second@example.com")
+    cancelled = threading.Event()
+
+    def cancel_during(_call: Call) -> SyncResult:
+        cancelled.set()
+        return delta()
+
+    w.script.add(first, "cal-1", cancel_during)
+
+    w.sync.sync_all(cancelled)
+
+    assert [c.account_id for c in w.script.calls] == [first]
+
+
+def test_a_second_sync_of_a_busy_account_does_nothing(w: World) -> None:
+    account_id = add_account(w)
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(_call: Call) -> SyncResult:
+        entered.set()
+        assert release.wait(5)
+        return full(ev(account_id, "e1"))
+
+    w.script.add(account_id, "cal-1", blocked)
+    results: list[bool] = []
+    runner = threading.Thread(target=lambda: results.append(w.sync.sync_account(account_id)))
+    runner.start()
+    assert entered.wait(5)
+
+    assert w.sync.sync_account(account_id) is False
+    assert w.sync.sync_all() == SyncReport(0, 0, False)
+    assert len(w.script.calls) == 1
+
+    release.set()
+    runner.join(5)
+    assert results == [True]
+    assert w.sync.sync_account(account_id) is False  # free again: an empty delta
+    assert len(w.script.calls) == 2
+
+
+# --- An account removed while its sync runs (Review Focus 3). ---
+
+
+def test_an_account_removed_mid_sync_gets_nothing_written_back(db: Database) -> None:
+    h = harness(db)
+    world = make_world(h, make_provider=h.make_provider)
+    account_id = connect(h, world.accounts)
+    vendor = h.vendor
+    assert isinstance(vendor, CalVendor)
+    vendor.events_gate = Gate()
+    h.notifier.areas.clear()
+    reports: list[SyncReport] = []
+    runner = threading.Thread(target=lambda: reports.append(world.sync.sync_all()))
+    runner.start()
+    assert vendor.events_gate.entered.wait(5)
+
+    world.accounts.remove(account_id)
+    vendor.events_gate.release.set()
+    runner.join(5)
+
+    assert reports == [SyncReport(0, 0, False)]
+    assert h.store.list_meetings(NOW - timedelta(days=1), NOW + timedelta(days=15)) == []
+    assert h.store.list_accounts() == [] and h.store.list_calendars(account_id) == []
+    assert vault_names(h, account_id) == [None, None, None]
+    assert h.notifier.areas == ["accounts", "agenda"]  # the removal's own announcement only
+
+
+# --- Logs (never titles, links, positions, calendar ids or vendor text). ---
+
+
+def test_logs_hold_counts_and_states_only(w: World, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    good = add_account(w, "first@example.com", calendars=(SECRET_CALENDAR,))
+    bad = add_account(w, "second@example.com", calendars=(SECRET_CALENDAR,))
+    w.script.add(
+        good,
+        SECRET_CALENDAR,
+        full(ev(good, "e1", calendar_id=SECRET_CALENDAR), position=SECRET_POSITION),
+        delta(ev(good, "e1", calendar_id=SECRET_CALENDAR, title="SECRET-TITLE-2")),
+    )
+    w.script.add(bad, SECRET_CALENDAR, problem(CredentialsRejected, VendorProblem.ACCESS_REVOKED))
+
+    w.sync.sync_all()
+    w.sync.sync_all()
+
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("scribe"))
+    assert text  # it does log
+    for secret in (
+        SECRET_TITLE,
+        "SECRET-URL",
+        SECRET_POSITION,
+        SECRET_CALENDAR,
+        "first@example.com",
+        "second@example.com",
+        "org@example.com",
+        "The vendor did not answer",
+    ):
+        assert secret not in text
+
+
+def test_no_state_is_written_while_the_stored_data_is_replaced(w: World) -> None:
+    account_id = add_account(w)
+    w.script.add(account_id, "cal-1", problem(CredentialsRejected, VendorProblem.ACCESS_REVOKED))
+
+    with w.accounts.paused():
+        report = w.sync.sync_all()
+
+    assert report.accounts_failed == 1
+    assert state(w, account_id) is AccountState.WORKING
+    assert w.h.notifier.areas == []
