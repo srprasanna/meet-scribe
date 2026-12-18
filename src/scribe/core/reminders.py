@@ -5,12 +5,17 @@ store (`claim_reminder`: one conditional write, so it is shown at most once per 
 across restarts and concurrent callers) and only then sends it through the notification service.
 A send that fails after the claim loses that one reminder rather than repeating it: the trade-off
 D7 chose. With the "reminders" category off nothing is claimed, so turning it back on while a
-reminder is still due shows it.
+reminder is still due shows it. The category is checked again just before each claim; it can
+still be turned off between that check and the send, and then that one reminder is claimed but
+not shown (the service suppresses it). That window is a few milliseconds and is accepted.
 
 A reminder's id is `reminder:<meeting_id>:<start_epoch>` (start in whole UTC seconds), so two
 meetings at one start, or one meeting moved to a new start, never share one. The id is passed to
-the notification service as the notice `key`, and to the optional `register_actions(id,
-meeting_id)` hook before sending (wired to `ReminderActions.register` at startup). The title is
+the notification service as the notice `key`. After the claim and before the send, the optional
+`action_handlers(id, meeting_id)` factory (`ReminderActions.handlers_for`, wired at startup) gives
+the reminder's own handlers by action id; they are passed to `notify(handlers=...)`, so each
+reminder's buttons act on its own meeting and live as long as its notification. Handlers for
+actions this reminder does not offer are dropped first. The title is
 the meeting title as bounded plain text, the body the local start time, and the actions are
 `record`, `join-record` (only when the meeting has a join URL), `snooze` and `skip`. An
 "in progress" reminder has no `snooze`: a snooze ends no later than the start, which has passed,
@@ -28,7 +33,7 @@ because the claim decides who shows a reminder.
 import logging
 import threading
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, tzinfo
 from typing import Protocol
 
@@ -101,6 +106,8 @@ class Notifications(Protocol):
         actions: Sequence[NotificationAction] = (),
         page: str | None = None,
         key: str | None = None,
+        *,
+        handlers: Mapping[str, Callable[[], None]] | None = None,
     ) -> str: ...
 
 
@@ -157,18 +164,19 @@ class ReminderScheduler:
         clock: Callable[[], datetime],
         wait: Callable[[float, threading.Event], bool] = default_wait,
         *,
-        register_actions: Callable[[str, str], None] | None = None,
+        action_handlers: Callable[[str, str], Mapping[str, Callable[[], None]]] | None = None,
         local_zone: tzinfo | None = None,
     ) -> None:
-        """`register_actions(notification_id, meeting_id)` runs before each send. `local_zone`
-        formats the start time; None means the system's zone at the time of sending."""
+        """`action_handlers(notification_id, meeting_id)` gives each reminder's own action
+        handlers, before it is sent. `local_zone` formats the start time; None means the
+        system's zone at the time of sending."""
         self._store = store
         self._rules = rules
         self._settings = settings
         self._notifications = notifications
         self._clock = clock
         self._wait = wait
-        self._register_actions = register_actions
+        self._action_handlers = action_handlers
         self._zone = local_zone
         self._lifecycle = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -221,21 +229,28 @@ class ReminderScheduler:
         return [(due, by_id[due.meeting_id]) for due in dues]
 
     def _show(self, due: Due, meeting: MeetingRecord, now: datetime) -> bool:
+        if not self._notifications.is_enabled(CATEGORY):
+            return False  # turned off since the plan: claim nothing
         if not self._store.claim_reminder(due.meeting_id, due.start, now):
             return False  # shown already, skipped or moved since the plan
         nid = notification_id(due.meeting_id, due.start)
-        if self._register_actions is not None:
+        actions = reminder_actions(bool(meeting.join_url), due.in_progress)
+        offered = {action.id for action in actions}
+        handlers: dict[str, Callable[[], None]] = {}
+        if self._action_handlers is not None:
             try:
-                self._register_actions(nid, due.meeting_id)
+                made = self._action_handlers(nid, due.meeting_id)
+                handlers = {a: h for a, h in made.items() if a in offered}
             except Exception as error:
                 # The reminder still matters more than its buttons.
-                _log.warning("Reminder actions were not registered: %s.", type(error).__name__)
+                _log.warning("Reminder actions were not prepared: %s.", type(error).__name__)
         outcome = self._notifications.notify(
             CATEGORY,
             plain_title(meeting.title),
             self._body(due),
-            reminder_actions(bool(meeting.join_url), due.in_progress),
+            actions,
             key=nid,
+            handlers=handlers,
         )
         _log.debug("Reminder for meeting %s: %s.", due.meeting_id, outcome)
         return outcome != "suppressed"

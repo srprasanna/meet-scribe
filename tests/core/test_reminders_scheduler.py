@@ -56,6 +56,7 @@ class Harness:
         self.rules = RuleService(world.store, world.meetings, world.notifier, world.clock)
         self.lead = ReminderSettings(self.settings, world.notifier)
         self.registered: list[tuple[str, str]] = []
+        self.runs: list[tuple[str, str]] = []
         self.wait = wait
         self.scheduler = self.build()
 
@@ -67,10 +68,19 @@ class Harness:
             self.lead,
             self.notifications,
             self.world.clock,
-            register_actions=lambda nid, mid: self.registered.append((nid, mid)),
+            action_handlers=self.handlers_for,
             local_zone=UTC_ZONE,
             **extra,
         )
+
+    def handlers_for(self, nid: str, mid: str) -> dict[str, Callable[[], None]]:
+        """Like `ReminderActions`: a handler for every action a reminder can have."""
+        self.registered.append((nid, mid))
+
+        def handler(action: str) -> Callable[[], None]:
+            return lambda: self.runs.append((nid, action))
+
+        return {a: handler(a) for a in ("record", "join-record", "snooze", "skip")}
 
     def at(self, moment: datetime) -> None:
         self.world.clock.now = moment
@@ -193,11 +203,14 @@ def test_failing_send_does_not_stop_the_other_reminders(h: Harness) -> None:
     assert h.world.get(first.id).remind_state is RemindState.SHOWN
 
 
-def test_register_actions_failure_still_shows_the_reminder(h: Harness) -> None:
+def test_failing_handler_factory_still_shows_the_reminder(
+    mw: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = Harness(mw, FakeNotifier(available=False))
     h.world.put()
 
-    def broken(_nid: str, _mid: str) -> None:
-        raise RuntimeError("no")
+    def broken(_nid: str, _mid: str) -> dict[str, Callable[[], None]]:
+        raise RuntimeError("SECRET-detail")
 
     scheduler = ReminderScheduler(
         h.world.store,
@@ -205,22 +218,29 @@ def test_register_actions_failure_still_shows_the_reminder(h: Harness) -> None:
         h.lead,
         h.notifications,
         h.world.clock,
-        register_actions=broken,
+        action_handlers=broken,
         local_zone=UTC_ZONE,
     )
     h.at(START - 2 * MIN)
-    assert scheduler.run_once() == 1
-    assert len(h.sender.sent) == 1
+    with caplog.at_level(logging.DEBUG):
+        assert scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert dict(notice.handlers) == {}
+    assert "RuntimeError" in caplog.text and "SECRET-detail" not in caplog.text
 
 
-def test_register_actions_runs_before_notify(h: Harness) -> None:
-    h.world.put()
+def test_handlers_are_made_after_the_claim_and_before_the_send(h: Harness) -> None:
+    meeting = h.world.put()
     order: list[str] = []
 
     class Recording(FakeNotifier):
         def send(self, notification: Notification) -> SendResult:
             order.append("send")
             return super().send(notification)
+
+    def factory(_nid: str, _mid: str) -> dict[str, Callable[[], None]]:
+        order.append(f"handlers:{h.world.get(meeting.id).remind_state.value}")
+        return {}
 
     h.sender = Recording()
     h.notifications = NotificationService(
@@ -232,15 +252,71 @@ def test_register_actions_runs_before_notify(h: Harness) -> None:
         h.lead,
         h.notifications,
         h.world.clock,
-        register_actions=lambda _nid, _mid: order.append("register"),
+        action_handlers=factory,
         local_zone=UTC_ZONE,
     )
     h.at(START - 2 * MIN)
     assert scheduler.run_once() == 1
-    assert order == ["register", "send"]
+    assert order == [f"handlers:{RemindState.SHOWN.value}", "send"]
 
 
-def test_without_register_actions_reminders_still_show(h: Harness) -> None:
+def test_each_reminder_runs_its_own_handlers(h: Harness) -> None:
+    """Two reminders share the action id `record`; each click acts on its own meeting."""
+    one = h.world.put("uid-1")
+    two = h.world.put("uid-2")
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 2
+    by_title = {n.id: n for n in h.sender.sent}
+    ids = list(by_title)
+    h.sender.activate(ids[1], "record")
+    h.sender.activate(ids[0], "skip")
+    expected = {f"reminder:{one.id}:{epoch(START)}", f"reminder:{two.id}:{epoch(START)}"}
+    assert {nid for nid, _ in h.runs} == expected
+    assert [action for _, action in h.runs] == ["record", "skip"]
+    assert h.runs[0][0] != h.runs[1][0]
+
+
+def test_in_app_reminder_runs_its_own_handler(mw: World) -> None:
+    h = Harness(mw, FakeNotifier(result="refused"))
+    meeting = h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    h.notifications.run_action(notice.id, "skip")
+    assert h.runs == [(f"reminder:{meeting.id}:{epoch(START)}", "skip")]
+
+
+def test_handlers_are_limited_to_the_actions_offered(mw: World) -> None:
+    """The factory may offer more than a reminder has (no join URL; no snooze once started)."""
+    h = Harness(mw, FakeNotifier(available=False))
+    h.world.put()
+    h.at(START + 4 * MIN)
+    assert h.scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert set(notice.handlers) == {"record", "skip"}
+
+
+def test_category_turned_off_just_before_the_claim_claims_nothing(h: Harness) -> None:
+    meeting = h.world.put()
+    real = h.notifications
+    answers = [True]
+
+    class TurnsOff:
+        def is_enabled(self, category: str) -> bool:
+            return answers.pop(0) if answers else False
+
+        def notify(self, *args: Any, **kwargs: Any) -> str:
+            return real.notify(*args, **kwargs)
+
+    scheduler = ReminderScheduler(
+        h.world.store, h.rules, h.lead, TurnsOff(), h.world.clock, local_zone=UTC_ZONE
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 0
+    assert h.world.get(meeting.id).remind_state is RemindState.PENDING
+
+
+def test_without_action_handlers_reminders_still_show(h: Harness) -> None:
     h.world.put()
     scheduler = ReminderScheduler(
         h.world.store, h.rules, h.lead, h.notifications, h.world.clock, local_zone=UTC_ZONE

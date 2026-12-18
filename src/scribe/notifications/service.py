@@ -2,14 +2,19 @@
 
 Notices are kept in memory only. Titles and bodies pass through a redactor first, so no secret or
 meeting path reaches the OS or the UI.
+
+An action runs the notification's own handler for it, if `notify` was given one, else the handler
+registered for that action id with `register_action`. Own handlers live as long as their
+notification: they go when the notice is dismissed, replaced by key or dropped, and when a native
+click has been handled; they are never logged or shown.
 """
 
 import logging
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Literal
 
 from scribe.core.ports import (
@@ -60,12 +65,16 @@ class Notice:
     actions: tuple[NotificationAction, ...]
     page: str | None
     key: str | None = None
+    handlers: Mapping[str, Callable[[], None]] = field(
+        default_factory=lambda: {}, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
 class _Live:
     page: str | None
     actions: frozenset[str]
+    handlers: Mapping[str, Callable[[], None]]
 
 
 def _no_redaction(text: str) -> str:
@@ -143,17 +152,24 @@ class NotificationService:
         actions: Sequence[NotificationAction] = (),
         page: str | None = None,
         key: str | None = None,
+        *,
+        handlers: Mapping[str, Callable[[], None]] | None = None,
     ) -> Outcome:
+        """`handlers` are this notification's own, by action id (each must be one of
+        `actions`, else `ValueError`); they take precedence over `register_action`'s."""
+        wanted = tuple(actions)
+        own = dict(handlers or {})
+        if not own.keys() <= {a.id for a in wanted}:
+            raise ValueError("A handler is given for an action the notification does not have")
         if not self.is_enabled(category):
             return "suppressed"
         title, body = self._redact(title), self._redact(body)
-        wanted = tuple(actions)
         notification = Notification(uuid.uuid4().hex, title, body, wanted)
         capabilities = self._sender.capabilities()
         if capabilities.available and (capabilities.actions or not wanted):
             # Remembered before sending: a click can arrive before `send` returns.
             with self._lock:
-                self._live[notification.id] = _Live(page, frozenset(a.id for a in wanted))
+                self._live[notification.id] = _Live(page, frozenset(a.id for a in wanted), own)
                 while len(self._live) > _MAX_LIVE:
                     self._live.popitem(last=False)
             result = self._sender.send(notification)
@@ -167,7 +183,7 @@ class NotificationService:
                 "Notification shown in the app: %s",
                 capabilities.reason or "the system cannot show it with its actions",
             )
-        notice = Notice(uuid.uuid4().hex, category, title, body, wanted, page, key)
+        notice = Notice(uuid.uuid4().hex, category, title, body, wanted, page, key, own)
         with self._lock:
             if key is not None:
                 self._notices = [n for n in self._notices if n.key != key]
@@ -193,7 +209,7 @@ class NotificationService:
             notice = next((n for n in self._notices if n.id == notice_id), None)
             if notice is None:
                 raise UnknownNotice(notice_id)
-            handler = self._handlers.get(action_id)
+            handler = notice.handlers.get(action_id) or self._handlers.get(action_id)
             if handler is None or action_id not in {a.id for a in notice.actions}:
                 raise UnknownAction(action_id)
         handler()
@@ -203,9 +219,14 @@ class NotificationService:
         """Called by the sender, from its own thread, when the user clicks a notification."""
         with self._lock:
             live = self._live.pop(notification_id, None)  # once: a second click finds nothing
-            handler = None if action_id is None else self._handlers.get(action_id)
         if live is None:
             return
+        handler = None
+        if action_id is not None:
+            handler = live.handlers.get(action_id)
+            if handler is None:
+                with self._lock:
+                    handler = self._handlers.get(action_id)
         if action_id is None:
             self._show_window(live.page)
             return
@@ -214,6 +235,6 @@ class NotificationService:
             return
         try:
             handler()
-        except Exception:
-            log.warning("A notification action failed")
-            log.debug("Why a notification action failed", exc_info=True)
+        except Exception as error:
+            # By type only: an exception's text may hold what the handler worked on.
+            log.warning("A notification action failed: %s", type(error).__name__)
