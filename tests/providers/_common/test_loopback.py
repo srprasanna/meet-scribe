@@ -379,3 +379,77 @@ def test_an_empty_expected_state_is_refused() -> None:
     with pytest.raises(ValueError):
         listener.expect_state("")
     listener.close()
+
+
+# --- What a redirect's error carries: its code and a leading detail code, never the text. ---
+
+
+def _denied_with(query: str) -> tuple[LoopbackResult, bytes]:
+    listener = LoopbackListener(STATE)
+    base = listener.start()
+    t, out = _waiter(listener)
+    status, body = _get(base, f"{query}&state={STATE}")
+    t.join(5)
+    assert status == 200
+    return out[0], body
+
+
+@pytest.mark.parametrize(
+    ("description", "subcode"),
+    [
+        ("AADSTS65001%3A+The+user+or+administrator+has+not+consented", "AADSTS65001"),
+        ("AADSTS90094%3A+Admin+approval+required", "AADSTS90094"),
+        ("+AADSTS53003%3A+Blocked+by+Conditional+Access", "AADSTS53003"),
+        ("AADSTS53003", "AADSTS53003"),
+        ("See+AADSTS65001+for+details", None),
+        ("aadsts65001%3A+lower+case", None),
+        ("AADSTS%3A+no+digits", None),
+        ("AADSTS" + "9" * 11, None),
+        ("AADSTS65001" + "x" * 5000, "AADSTS65001"),
+        ("%00AADSTS65001", None),
+        ("%0AAADSTS65001", None),
+        ("AADSTS65001%0D%0ASet-Cookie%3A+a%3Db", "AADSTS65001"),
+        ("%3Cscript%3EAADSTS65001%3C%2Fscript%3E", None),
+        ("", None),
+    ],
+)
+def test_only_a_leading_aadsts_code_is_kept_from_the_description(
+    description: str, subcode: str | None
+) -> None:
+    result, body = _denied_with(f"error=access_denied&error_description={description}")
+    assert result == LoopbackResult(None, "access_denied", "denied", subcode)
+    assert b"AADSTS" not in body and b"script" not in body and b"Cookie" not in body
+
+
+def test_a_redirect_without_a_description_has_no_subcode() -> None:
+    result, _ = _denied_with("error=consent_required")
+    assert result == LoopbackResult(None, "consent_required", "denied", None)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "%3Cb%3Ebold%3C%2Fb%3E",
+        "access_denied%0D%0AX%3A+y",
+        "a+b",
+        "x" * 65,
+        "caf%C3%A9",
+        "",
+    ],
+)
+def test_an_error_that_is_not_a_plain_code_is_dropped_but_still_ends_the_wait(error: str) -> None:
+    result, body = _denied_with(f"error={error}&error_description=AADSTS65001")
+    assert result == LoopbackResult(None, None, "denied", "AADSTS65001")
+    assert b"bold" not in body and b"access_denied" not in body
+
+
+def test_the_error_and_its_subcode_are_kept_out_of_repr() -> None:
+    result = LoopbackResult(None, "consent_required", "denied", "AADSTS65001")
+    assert "consent_required" not in repr(result) and "AADSTS" not in repr(result)
+
+
+def test_the_page_after_a_redirect_error_does_not_claim_the_user_cancelled() -> None:
+    # The error may mean an administrator must approve the app: the app says which.
+    _, body = _denied_with("error=access_denied&error_description=AADSTS65001")
+    assert b"cancelled" not in body.lower()
+    assert b"return to the app" in body

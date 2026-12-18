@@ -45,6 +45,7 @@ class CalendarProvider(abc.ABC):
     def list_calendars(self, account) -> list[CalendarInfo]
     def sync(self, account, calendar, position, window) -> SyncResult           # incremental or full
     def check_capability(self, name) -> None                                    # raises NotSupported
+    def redirect_problem(self, error, subcode) -> VendorProblem | None          # None: user cancelled
 
     # abstract hooks: the whole of a vendor
     @abc.abstractmethod
@@ -61,11 +62,13 @@ class CalendarProvider(abc.ABC):
     def _to_event(self, raw: object) -> CalendarEvent | None                   # None: not an event we keep
     @abc.abstractmethod
     def _classify_error(self, response_or_error) -> VendorProblem               # vendor code -> neutral problem
+    # hook with a default: access_denied -> None (cancelled), anything else -> OTHER
+    def _classify_redirect_error(self, error, subcode) -> VendorProblem | None
 ```
 
 The base owns, for every vendor: building the PKCE challenge and state; token refresh, with the refreshed token written to the vault before it is used and refreshes of one account serialised; timeouts; retries with backoff and `Retry-After`; mapping `VendorProblem` to the core's states (below) and to `CredentialsRejected` / `VendorUnreachable` / `VendorFailed`; redaction of anything that may hold a token or title; the 14-day window; dropping declined and all-day events; extracting platform and join URL from an event's fields (D6); turning `CalendarEvent` into the core's own `Meeting`; and the capability check.
 
-`VendorProblem` is an enum the vendor hooks return: `ADMIN_CONSENT_REQUIRED`, `BLOCKED_BY_POLICY`, `ACCESS_REVOKED`, `POSITION_INVALID`, `RATE_LIMITED(retry_after)`, `UNREACHABLE`, `OTHER`. A vendor maps its own codes to these (Microsoft: AADSTS65001 and AADSTS90094 to `ADMIN_CONSENT_REQUIRED`, AADSTS53003 to `BLOCKED_BY_POLICY`, `invalid_grant` and AADSTS70008/50173 to `ACCESS_REVOKED`, 410 `syncStateNotFound` to `POSITION_INVALID`; Google: `invalid_grant` to `ACCESS_REVOKED`, 410 to `POSITION_INVALID`). The core turns each problem into an account state (`working`, `needsReconnect`, `adminApprovalNeeded`, `blocked`, `unreachable`) and fixed user-facing text; the vendor's own message text is never kept or shown.
+`VendorProblem` is an enum the vendor hooks return: `ADMIN_CONSENT_REQUIRED`, `BLOCKED_BY_POLICY`, `ACCESS_REVOKED`, `POSITION_INVALID`, `RATE_LIMITED(retry_after)`, `UNREACHABLE`, `OTHER`. A vendor maps its own codes to these (Microsoft: AADSTS65001 and AADSTS90094 to `ADMIN_CONSENT_REQUIRED`, AADSTS53003 to `BLOCKED_BY_POLICY`, `invalid_grant` and AADSTS70008/50173 to `ACCESS_REVOKED`, 410 `syncStateNotFound` to `POSITION_INVALID`; Google: `invalid_grant` to `ACCESS_REVOKED`, 410 to `POSITION_INVALID`). An error can also arrive on the sign-in redirect instead of the token endpoint: the loopback listener keeps only the redirect's `error` code (when it is a plain code) and a leading `AADSTS<digits>` token of `error_description` (never the text), and the base's `redirect_problem` hands both to `_classify_redirect_error`, which Microsoft overrides for the same AADSTS codes; `access_denied` with nothing more stays a cancel and anything else is a plain sign-in failure. The core turns each problem into an account state (`working`, `needsReconnect`, `adminApprovalNeeded`, `blocked`, `unreachable`) and fixed user-facing text; the vendor's own message text is never kept or shown.
 
 Capabilities a vendor may declare: `delta-sync` (incremental positions; a vendor without it is read fully each time), `multiple-calendars`, `join-link-data` (structured online-meeting data; others fall back to location and description), `response-status` (to leave out declined events). A vendor without `response-status` keeps events whose status is unknown. The base raises `NotSupported` for anything undeclared.
 

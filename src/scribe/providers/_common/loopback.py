@@ -13,12 +13,16 @@ Responses are fixed static HTML (also for malformed requests); nothing from the 
 echoed and no server banner is sent. This module logs
 nothing: ``code`` and ``state`` are secrets.
 
-``LoopbackResult.error`` holds the vendor's ``error`` text (truncated). It is vendor text:
-callers must not log or display it; branch on ``outcome`` only.
+``LoopbackResult.error`` holds the redirect's ``error`` code only when it is a plain code (ASCII
+letters, digits, ``_``, ``.``, ``-``; at most 64), else None. ``error_subcode`` holds only a
+leading ``AADSTS<digits>`` token of ``error_description`` (the code Microsoft's sign-in puts first,
+for example ``AADSTS65001``), else None; the rest of the description is never kept. Both are for
+the vendor's classification hook: callers must not log or display them.
 """
 
 import contextlib
 import hmac
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -29,15 +33,17 @@ from urllib.parse import parse_qs, urlsplit
 Outcome = Literal["code", "denied", "timeout", "cancelled"]
 
 _HOST = "127.0.0.1"
-_MAX_ERROR_LEN = 200
+_ERROR_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_SUBCODE_RE = re.compile(r"[ \t]*(AADSTS[0-9]{1,10})(?![0-9])")
 
 _OK_PAGE = (
     b"<!doctype html><html><head><meta charset='utf-8'><title>Signed in</title></head>"
     b"<body><p>Sign-in finished. You can close this tab and return to the app.</p></body></html>"
 )
 _DENIED_PAGE = (
-    b"<!doctype html><html><head><meta charset='utf-8'><title>Sign-in cancelled</title></head>"
-    b"<body><p>Sign-in was cancelled. You can close this tab and return to the app.</p>"
+    b"<!doctype html><html><head><meta charset='utf-8'><title>Sign-in not finished</title>"
+    b"</head><body><p>Sign-in did not finish. You can close this tab and return to the app, "
+    b"which says why.</p>"
     b"</body></html>"
 )
 _REFUSED_PAGE = (
@@ -51,6 +57,7 @@ class LoopbackResult:
     code: str | None = field(repr=False)
     error: str | None = field(repr=False)
     outcome: Outcome
+    error_subcode: str | None = field(default=None, repr=False)
 
 
 class LoopbackListener:
@@ -167,7 +174,13 @@ class LoopbackListener:
                 codes = query.get("code", [])
                 errors = query.get("error", [])
                 if errors:
-                    result = LoopbackResult(None, errors[0][:_MAX_ERROR_LEN], "denied")
+                    descriptions = query.get("error_description", [])
+                    result = LoopbackResult(
+                        None,
+                        _plain_error(errors[0]),
+                        "denied",
+                        _subcode(descriptions[0] if descriptions else ""),
+                    )
                     page = _DENIED_PAGE
                 elif len(codes) == 1 and codes[0]:
                     result = LoopbackResult(codes[0], None, "code")
@@ -252,3 +265,14 @@ class LoopbackListener:
                 server.shutdown()
                 thread.join(timeout=5)
             server.server_close()
+
+
+def _plain_error(error: str) -> str | None:
+    """The redirect's ``error`` if it is a plain code, else None."""
+    return error if _ERROR_RE.fullmatch(error) else None
+
+
+def _subcode(description: str) -> str | None:
+    """The leading ``AADSTS<digits>`` token of ``error_description``, else None."""
+    match = _SUBCODE_RE.match(description)
+    return match.group(1) if match else None

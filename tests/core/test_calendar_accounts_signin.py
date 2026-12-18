@@ -88,12 +88,21 @@ class FakeListener:
     def expect_state(self, state: str) -> None:
         self.expected = state
 
-    def callback(self, state: str, code: str | None = None, error: str | None = None) -> bool:
-        """What a browser request would deliver; False if it was refused."""
+    def callback(
+        self,
+        state: str,
+        code: str | None = None,
+        error: str | None = None,
+        subcode: str | None = None,
+        *,
+        denied: bool = False,
+    ) -> bool:
+        """What a browser request would deliver; False if it was refused. `denied` ends the
+        wait as a redirect whose error was not a plain code (the listener drops it)."""
         if self.result is not None or state != self.expected:
             return False
-        if error is not None:
-            self.result = LoopbackResult(None, error, "denied")
+        if error is not None or denied:
+            self.result = LoopbackResult(None, error, "denied", subcode)
         elif code:
             self.result = LoopbackResult(code, None, "code")
         else:
@@ -602,12 +611,72 @@ def test_a_wrong_state_is_ignored_and_the_sign_in_keeps_waiting(h: Harness) -> N
 def test_user_denies_means_cancelled_and_no_account(h: Harness) -> None:
     service = h.service()
     session = service.begin_sign_in(FAKE, VALUES)
-    assert h.listeners[-1].callback(state_of(session.url), error=FAKE_VENDOR_TEXT)
+    assert h.listeners[-1].callback(state_of(session.url), error="access_denied")
     h.run()
     status = service.sign_in_status(session.id)
     assert status.state == "cancelled" and status.code == "sign_in_cancelled"
     assert status.account is None and h.store.list_accounts() == []
     assert h.vendor.requests == [] and h.notifier.areas == [] and h.synced == []
+
+
+MS_VALUES = {"client_id": "ms-client", "authority": "contoso.onmicrosoft.com"}
+
+
+@pytest.mark.parametrize(
+    ("vendor_id", "error", "subcode", "state", "code", "failure"),
+    [
+        (
+            "microsoft",
+            "consent_required",
+            "AADSTS65001",
+            "failed",
+            "admin_approval_needed",
+            AccountState.ADMIN_APPROVAL_NEEDED,
+        ),
+        (
+            "microsoft",
+            "access_denied",
+            "AADSTS90094",
+            "failed",
+            "admin_approval_needed",
+            AccountState.ADMIN_APPROVAL_NEEDED,
+        ),
+        (
+            "microsoft",
+            "access_denied",
+            "AADSTS53003",
+            "failed",
+            "blocked_by_policy",
+            AccountState.BLOCKED,
+        ),
+        ("microsoft", "access_denied", None, "cancelled", "sign_in_cancelled", None),
+        ("microsoft", "server_error", None, "failed", "sign_in_failed", None),
+        ("microsoft", None, None, "failed", "sign_in_failed", None),
+        ("microsoft", "invalid_request", "AADSTS50011", "failed", "sign_in_failed", None),
+        # The core reads no vendor code: only Microsoft's hook knows what AADSTS means.
+        (FAKE, "access_denied", "AADSTS65001", "cancelled", "sign_in_cancelled", None),
+        (FAKE, "consent_required", "AADSTS65001", "failed", "sign_in_failed", None),
+    ],
+)
+def test_a_redirect_error_ends_the_sign_in_as_its_vendor_classifies_it(
+    h: Harness,
+    vendor_id: str,
+    error: str | None,
+    subcode: str | None,
+    state: str,
+    code: str,
+    failure: AccountState | None,
+) -> None:
+    service = h.service()
+    session = service.begin_sign_in(vendor_id, MS_VALUES if vendor_id == "microsoft" else VALUES)
+    listener = h.listeners[-1]
+    assert listener.callback(state_of(session.url), error=error, subcode=subcode, denied=True)
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert (status.state, status.code, status.failure) == (state, code, failure)
+    assert status.account is None and h.store.list_accounts() == []
+    assert h.vendor.requests == [] and h.notifier.areas == [] and h.synced == []
+    assert listener.closed
 
 
 def test_timeout_means_failed_with_sign_in_timeout(h: Harness) -> None:

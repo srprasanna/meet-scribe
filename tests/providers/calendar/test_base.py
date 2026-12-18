@@ -1043,3 +1043,38 @@ def test_lone_surrogates_in_the_signed_in_identity_are_replaced() -> None:
         REGISTRATION, "the-code", "the-verifier", REDIRECT
     )
     assert (identity.address, identity.display_name) == ("me\ufffd@example.test", "M\ufffd")
+
+
+# --- Errors on the sign-in redirect ---
+
+
+class _RedirectHookRaises(FakeCalendarProvider):
+    def _classify_redirect_error(self, error: str | None, subcode: str | None) -> VendorProblem:
+        raise RuntimeError("vendor bug")
+
+
+class _RedirectHookAnswersNonsense(FakeCalendarProvider):
+    def _classify_redirect_error(self, error: str | None, subcode: str | None) -> Any:
+        return "admin"
+
+
+@pytest.mark.parametrize("cls", [_RedirectHookRaises, _RedirectHookAnswersNonsense])
+def test_a_redirect_hook_that_fails_is_a_plain_problem(cls: type[FakeCalendarProvider]) -> None:
+    provider = _provider(Server(), FakeAccountSecrets(), cls=cls)
+    assert provider.redirect_problem("access_denied", "AADSTS65001") is VendorProblem.OTHER
+
+
+def test_the_default_redirect_hook_reads_no_vendor_code() -> None:
+    provider = _provider(Server(), FakeAccountSecrets())
+    assert provider.redirect_problem("access_denied", "AADSTS65001") is None
+    assert provider.redirect_problem("consent_required", "AADSTS65001") is VendorProblem.OTHER
+
+
+def test_redirect_problem_cannot_be_overridden() -> None:
+    with pytest.raises(TypeError, match="redirect_problem"):
+
+        class _Overrides(FakeCalendarProvider):  # pyright: ignore[reportUnusedClass]
+            def redirect_problem(  # pyright: ignore
+                self, error: str | None, subcode: str | None
+            ) -> VendorProblem | None:
+                return None

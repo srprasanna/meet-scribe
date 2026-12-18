@@ -189,13 +189,25 @@ type RedirectOutcome = Literal["code", "denied", "timeout", "cancelled"]
 
 
 class RedirectResult(Protocol):
-    """How a sign-in redirect ended. `code` is a secret; there is no vendor text here."""
+    """How a sign-in redirect ended. `code` is a secret; there is no vendor text here.
+
+    For `denied`: `error` is the redirect's OAuth error code when it is a plain code, and
+    `error_subcode` a leading vendor detail code of its description (such as `AADSTS65001`);
+    either may be None. Both are only handed to the vendor's classification hook: never logged
+    or shown.
+    """
 
     @property
     def outcome(self) -> RedirectOutcome: ...
 
     @property
     def code(self) -> str | None: ...
+
+    @property
+    def error(self) -> str | None: ...
+
+    @property
+    def error_subcode(self) -> str | None: ...
 
 
 class RedirectListener(Protocol):

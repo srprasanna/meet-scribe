@@ -426,3 +426,32 @@ def provider_secrets() -> FakeAccountSecrets:
         expires_at=NOW + timedelta(1),
     )
     return secrets
+
+
+# --- Errors on the sign-in redirect ---
+
+
+def test_a_redirect_the_user_denied_is_a_cancel(case: ContractCase) -> None:
+    provider, recorder, *_ = _build(case, "sign_in")
+    assert provider.redirect_problem("access_denied", None) is None
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    ("error", "subcode"),
+    [
+        ("server_error", None),
+        ("temporarily_unavailable", None),
+        ("invalid_request", "AADSTS1"),
+        (None, None),
+        (None, "AADSTS99999"),
+        ("x" * 10_000, "y" * 10_000),
+    ],
+)
+def test_any_other_redirect_error_is_a_problem_and_never_raises(
+    case: ContractCase, error: str | None, subcode: str | None
+) -> None:
+    provider, recorder, *_ = _build(case, "sign_in")
+    problem = provider.redirect_problem(error, subcode)
+    assert isinstance(problem, VendorProblem)
+    assert recorder.requests == []

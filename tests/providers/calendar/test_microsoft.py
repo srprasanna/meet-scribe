@@ -530,3 +530,28 @@ def test_only_the_token_endpoint_is_ever_posted_to() -> None:
     provider.sync(account, calendar, None, WINDOW)
     posts = [r for r in calls.requests if r.method != "GET"]
     assert [(r.method, r.url.host) for r in posts] == [("POST", "login.microsoftonline.com")]
+
+
+# --- Errors on the sign-in redirect ---
+
+
+@pytest.mark.parametrize(
+    ("error", "subcode", "problem"),
+    [
+        ("consent_required", "AADSTS65001", VendorProblem.ADMIN_CONSENT_REQUIRED),
+        ("access_denied", "AADSTS65001", VendorProblem.ADMIN_CONSENT_REQUIRED),
+        ("access_denied", "AADSTS90094", VendorProblem.ADMIN_CONSENT_REQUIRED),
+        (None, "AADSTS90094", VendorProblem.ADMIN_CONSENT_REQUIRED),
+        ("access_denied", "AADSTS53003", VendorProblem.BLOCKED_BY_POLICY),
+        ("interaction_required", "AADSTS53003", VendorProblem.BLOCKED_BY_POLICY),
+        ("access_denied", None, None),
+        ("access_denied", "AADSTS65004", None),
+        ("server_error", None, VendorProblem.OTHER),
+        ("invalid_request", "AADSTS50011", VendorProblem.OTHER),
+    ],
+)
+def test_redirect_errors_map_from_their_aadsts_code(
+    error: str | None, subcode: str | None, problem: VendorProblem | None
+) -> None:
+    provider, *_ = _provider(_graph("sign_in"))
+    assert provider.redirect_problem(error, subcode) is problem

@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Generator, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from typing import ClassVar, final
+from typing import ClassVar, cast, final
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -95,6 +95,7 @@ _PUBLIC = (
     "list_calendars",
     "sync",
     "check_capability",
+    "redirect_problem",
     "account_locks",
 )
 
@@ -291,6 +292,29 @@ class CalendarProvider(abc.ABC):
         if name not in self.capabilities:
             raise NotSupported
 
+    @final
+    def redirect_problem(self, error: str | None, subcode: str | None) -> VendorProblem | None:
+        """What an error on the sign-in redirect means: None when the user cancelled, else the
+        problem (`OTHER` when nothing more is known). `error` is the redirect's OAuth error code
+        and `subcode` a vendor detail code from its description; either may be None. Never
+        raises, sends nothing, and logs the problem name only.
+        """
+        try:
+            # A vendor's hook is not trusted to answer with a problem (or to answer at all).
+            found = cast(object, self._classify_redirect_error(error, subcode))
+        except Exception:
+            found = VendorProblem.OTHER
+        problem: VendorProblem | None
+        if found is None or isinstance(found, VendorProblem):
+            problem = found
+        else:
+            problem = VendorProblem.OTHER
+        _log.debug(
+            "A calendar sign-in redirect carried an error: %s.",
+            problem.value if problem is not None else "cancelled",
+        )
+        return problem
+
     # --- Abstract hooks: the whole of a vendor. ---
 
     @abc.abstractmethod
@@ -339,6 +363,17 @@ class CalendarProvider(abc.ABC):
         """The problem an answer that is not a success means. Connection failures and timeouts
         are `UNREACHABLE` without asking; `Retry-After` is read by the base.
         """
+
+    # --- Hooks with a default: a vendor overrides them only to know more. ---
+
+    def _classify_redirect_error(
+        self, error: str | None, subcode: str | None
+    ) -> VendorProblem | None:
+        """An error on the sign-in redirect: `access_denied` (the user said no) is a cancel
+        (None); anything else is `OTHER`. A vendor whose redirect carries codes that say more
+        (an administrator must approve, a policy blocks) maps them first and defers to this.
+        """
+        return None if error == "access_denied" else VendorProblem.OTHER
 
     # --- Protected helpers for vendors. ---
 

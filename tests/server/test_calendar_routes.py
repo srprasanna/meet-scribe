@@ -6,6 +6,7 @@ client secret, the vendor's error text, the authorization code), and every log r
 or above for those and the user's address and the sign-in URL.
 """
 
+import json
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -604,6 +605,33 @@ def test_consent_refused_in_the_browser_is_cancelled(w: World) -> None:
     w.run()
     status = w.client.get(f"/calendar/sign-ins/{started['id']}").json()
     assert (status["state"], status["code"]) == ("cancelled", "sign_in_cancelled")
+
+
+@pytest.mark.parametrize(
+    ("subcode", "code", "state"),
+    [
+        ("AADSTS65001", "admin_approval_needed", AccountState.ADMIN_APPROVAL_NEEDED),
+        ("AADSTS90094", "admin_approval_needed", AccountState.ADMIN_APPROVAL_NEEDED),
+        ("AADSTS53003", "blocked_by_policy", AccountState.BLOCKED),
+    ],
+)
+def test_a_coded_microsoft_redirect_error_reaches_the_status_as_its_state(
+    w: World, subcode: str, code: str, state: AccountState
+) -> None:
+    started = w.start(
+        {"client_id": "ms-client", "authority": "contoso.onmicrosoft.com"}, vendor_id="microsoft"
+    )
+    query = parse_qs(urlsplit(started["url"]).query)
+    assert w.listeners[-1].callback(query["state"][0], error="access_denied", subcode=subcode)
+    w.run()
+    status = w.client.get(f"/calendar/sign-ins/{started['id']}").json()
+    assert status == {
+        "state": "failed",
+        "code": code,
+        "detail": STATE_TEXT[state],
+        "account_id": None,
+    }
+    assert subcode not in json.dumps(status)
 
 
 @pytest.mark.parametrize(

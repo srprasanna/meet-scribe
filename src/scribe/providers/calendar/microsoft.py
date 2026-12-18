@@ -232,6 +232,18 @@ class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
             description=_obj(item.get("body")).get("content"),
         )
 
+    def _classify_redirect_error(
+        self, error: str | None, subcode: str | None
+    ) -> VendorProblem | None:
+        """The sign-in redirect carries the AADSTS code first in its description (for example
+        `access_denied` with AADSTS65001 when an administrator must approve the app)."""
+        number = subcode.removeprefix("AADSTS") if subcode else None
+        if number in _ADMIN_CONSENT:
+            return VendorProblem.ADMIN_CONSENT_REQUIRED
+        if number in _BLOCKED:
+            return VendorProblem.BLOCKED_BY_POLICY
+        return super()._classify_redirect_error(error, subcode)
+
     def _classify_error(self, response: httpx2.Response) -> VendorProblem:
         status = response.status_code
         if status in (429, 503):
