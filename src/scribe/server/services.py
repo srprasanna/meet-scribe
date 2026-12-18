@@ -399,7 +399,8 @@ class Services:
             try:
                 self.jobs.start()
             except Exception as error:
-                log.warning("The job runner could not start: %s", type(error).__name__)
+                # The type only: the message could carry data. No sync, prune or update check runs.
+                log.error("The job runner could not start: %s", type(error).__name__)
 
     def stop_startup(self) -> None:
         """At shutdown, before the job runner stops: the runner is not started any more, and a

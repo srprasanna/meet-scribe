@@ -896,3 +896,24 @@ def test_delete_all_tells_the_calendar_areas_even_when_removing_data_fails(
 
     assert told == ["told"]  # the accounts are gone already: the UI must read them again
     assert world.store.list_accounts() == []
+
+
+def test_a_job_runner_that_cannot_start_is_an_error_by_type_only(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    services = world.services
+
+    def broken() -> None:
+        raise RuntimeError("SECRET-detail of why")
+
+    monkeypatch.setattr(services.jobs, "start", broken)
+    caplog.set_level(logging.DEBUG)
+    # The app's startup thread already ran (the client started the app): run its work again.
+    services._finish_removals_then_start_jobs()  # pyright: ignore[reportPrivateUsage]
+
+    mine = [r for r in caplog.records if "job runner" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in mine] == [
+        (logging.ERROR, "The job runner could not start: RuntimeError")
+    ]
+    assert "SECRET-detail" not in caplog.text
+    assert all(r.exc_info is None for r in mine)
