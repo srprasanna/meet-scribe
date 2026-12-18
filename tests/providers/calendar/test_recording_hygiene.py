@@ -215,7 +215,7 @@ def test_sanitiser_replaces_addresses_names_and_titles() -> None:
     assert event["subject"].startswith("Synthetic")
     assert event["organizer"]["emailAddress"]["name"].startswith("Example")
     assert event["body"]["content"] == "Synthetic description"
-    assert event["tenant"].startswith("synthetic-")  # not a structural key
+    assert "3f2504e0" not in json.dumps(clean)  # an unlisted key: replaced
 
 
 def test_sanitiser_replaces_tokens_and_position_links() -> None:
@@ -239,7 +239,7 @@ def test_sanitiser_keeps_the_platform_of_a_join_link_and_drops_its_secrets() -> 
     assert "xyz-wxyz-xyz" not in json.dumps(google)
     assert google["conferenceData"]["entryPoints"][1]["uri"] == "tel:+10000000000"
     assert google["conferenceData"]["entryPoints"][1]["pin"].startswith("synthetic-")
-    assert google["htmlLink"].startswith("synthetic-")  # not a structural key
+    assert "eid=" not in json.dumps(google)  # an unlisted key: replaced
     teams = Sanitiser().sanitise(DIRTY_MS)["value"][0]["onlineMeeting"]["joinUrl"]
     assert teams.startswith("https://teams.microsoft.com/")
     assert FAKE_TOKEN not in teams
@@ -247,10 +247,12 @@ def test_sanitiser_keeps_the_platform_of_a_join_link_and_drops_its_secrets() -> 
 
 def test_sanitiser_is_stable_and_distinguishes_values() -> None:
     sanitiser = Sanitiser()
-    first = sanitiser.sanitise({"a": FAKE_ADDRESS, "b": "other@corp-fake.test", "c": FAKE_ADDRESS})
-    assert first["a"] == first["c"]
-    assert first["a"] != first["b"]
-    assert Sanitiser().sanitise({"a": FAKE_ADDRESS}) == {"a": first["a"]}
+    first = sanitiser.sanitise(
+        {"mail": FAKE_ADDRESS, "email": "other@corp-fake.test", "address": FAKE_ADDRESS}
+    )
+    assert first["mail"] == first["address"]
+    assert first["mail"] != first["email"]
+    assert Sanitiser().sanitise({"mail": FAKE_ADDRESS}) == {"mail": first["mail"]}
 
 
 def test_sanitiser_leaves_already_synthetic_recordings_alone() -> None:
@@ -333,7 +335,7 @@ LEAKY: dict[str, Any] = {
     "categories": ["Red category", "Project Falcon"],
     "x_custom_note": "call the lawyer",
     "attendees": 3,
-    "isOnline": True,
+    "isOnlineMeeting": True,
 }
 PLANTED = (
     "xyz-wxyz",
@@ -366,7 +368,7 @@ def test_sanitiser_keeps_structure_enums_numbers_and_booleans() -> None:
     assert len(clean["categories"]) == 2
     assert len(set(clean["categories"])) == 2
     assert clean["attendees"] == 3
-    assert clean["isOnline"] is True
+    assert clean["isOnlineMeeting"] is True
     assert set(clean["location"]["address"]) == set(LEAKY["location"]["address"])
     assert clean["conferenceData"]["entryPoints"][0]["uri"].startswith("https://meet.google.com/")
 
@@ -402,3 +404,98 @@ def test_sanitised_leaky_payload_passes_the_scan() -> None:
 )
 def test_a_real_value_cannot_borrow_a_placeholder_marker(run: str) -> None:
     assert "token" in _kinds(f'"{run}"')
+
+
+# --- Strict allow-list: probes (each planted value must be replaced) and positive controls ---
+
+VALUE_PROBES = [
+    ("importance", "Falcon"),
+    ("type", "Salary"),
+    ("code", "Hunter2"),
+    ("reason", "Divorce"),
+    ("error", "Project-X"),
+    ("sensitivity", "Secret-Deal"),
+    ("showAs", "Merger"),
+    ("status", "Layoffs"),
+    ("responseStatus", "Fired"),
+    ("entryPointType", "Therapy"),
+    ("visibility", "Affair"),
+    ("kind", "calendar#Salary"),
+    ("@odata.type", "#Acme.Layoffs"),
+    ("timeZone", "Europe/REALSECRET"),
+    ("timeZone", "Acme-HQ-Room-4"),
+    ("scope", "call the lawyer about divorce"),
+    ("scope", "Calendars.Read Divorce"),
+    ("date", "0151 496 0000"),
+    ("dateTime", "2026-12-17T09:00:00 +1 555 0100"),
+    ("dateTime", "2026-13-45"),
+    ("timestamp", "9999 call 555 0100"),
+    ("id", "synthetic-REALSECRETID"),
+    ("recurringEventId", "synthetic-but-Salary"),
+    ("address", "call me @ 5pm about the Salary"),
+    ("email", "meet @ Acme HQ"),
+    ("@odata.context", "https://graph.microsoft.com/v1.0/$metadata#Salary"),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), VALUE_PROBES)
+def test_strict_allow_list_replaces_a_structural_key_with_a_free_value(
+    key: str, value: str
+) -> None:
+    clean = Sanitiser().sanitise({key: value})
+    assert clean[key] != value
+    assert value not in json.dumps(clean)
+    assert scan_text(json.dumps(clean)) == []
+
+
+KEY_PROBES = [
+    {"extendedProperties": {"shared": {"REALSECRETKEY": "x"}, "private": {"Salary-Q3-plan": "y"}}},
+    {"extensions": [{"id": "x", "Salary-Q3-plan": "z"}]},
+    {"singleValueExtendedProperties": [{"id": "String {guid} Name RealSecretName", "value": "v"}]},
+    {"Salary-Q3-plan": 1},
+    {"a key with spaces": True},
+]
+
+
+@pytest.mark.parametrize("payload", KEY_PROBES)
+def test_strict_allow_list_replaces_user_defined_keys(payload: dict[str, Any]) -> None:
+    text = json.dumps(Sanitiser().sanitise(payload))
+    for word in ("REALSECRETKEY", "Salary", "RealSecretName", "spaces", "extendedProperties"):
+        assert word not in text
+
+
+def _string_leaves(value: Any, key: str = "") -> list[tuple[str, str]]:
+    if isinstance(value, dict):
+        return [leaf for k, v in value.items() for leaf in _string_leaves(v, k)]
+    if isinstance(value, list):
+        return [leaf for v in value for leaf in _string_leaves(v, key)]
+    return [(key, value)] if isinstance(value, str) else []
+
+
+STRUCTURAL = {
+    "status", "kind", "accessRole", "contentType", "entryPointType", "responseStatus", "response",
+    "type", "token_type", "reason", "domain", "code", "error", "timeZone", "scope", "dateTime",
+    "date", "time", "timestamp",
+}  # fmt: skip
+
+
+def test_structural_values_of_the_existing_recordings_survive() -> None:
+    """The positive side: what the vendors really send under structural keys is kept as is."""
+    kept = 0
+    for path in sorted(RECORDINGS_ROOT.glob("*/*.json")):
+        body = json.loads(path.read_text())["body"]
+        clean = Sanitiser().sanitise(body)
+        for (key, before), (_, after) in zip(
+            _string_leaves(body), _string_leaves(clean), strict=True
+        ):
+            if key in STRUCTURAL:
+                assert after == before, f"{path.name}: {key}"
+                kept += 1
+    assert kept > 100
+
+
+def test_sanitising_its_own_output_is_stable() -> None:
+    first = Sanitiser().sanitise(DIRTY_MS)
+    assert Sanitiser().sanitise(first) == first
+    google = Sanitiser().sanitise(DIRTY_GOOGLE)
+    assert Sanitiser().sanitise(google) == google

@@ -20,7 +20,9 @@ Rules, deliberately tight (everything allowed is something the hand-built record
 import base64
 import binascii
 import json
+import datetime
 import re
+import zoneinfo
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -145,26 +147,110 @@ def scan_recordings(root: Path = RECORDINGS_ROOT) -> list[str]:
 
 # --- Sanitising ---
 #
+# For real captured data only: the recorder never re-feeds recordings. (Sanitising its own output
+# is stable apart from the numbering of placeholders; the hand-built recordings are synthetic
+# already and would have their ids, titles and names renumbered.)
+#
 # An allow-list: a string leaf survives only under a structural key *and* when its value has the
 # shape that key's values have (an enum word, a timestamp). Everything else becomes a synthetic
 # placeholder, so a key nobody listed cannot leak. Lists keep their length; numbers, booleans and
 # null are kept. The scanner stays as the second line of defence.
 
-_ENUM = re.compile(r"[A-Za-z#@][A-Za-z0-9_.#@:-]{0,30}")  # short: a token never fits
-_TIMESTAMP = re.compile(r"[0-9][0-9T:.+ Z-]{5,40}")
-_TIMEZONE = re.compile(r"[A-Za-z0-9_/+-]{1,40}")
-_SCOPE = re.compile(r"[A-Za-z0-9_.:/ -]{1,300}")
-_ODATA_CONTEXT = re.compile(r"https://graph\.microsoft\.com/v1\.0/\$metadata#[A-Za-z$/()]{1,60}")
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+)
+_ODATA_CONTEXT = re.compile(r"https://graph\.microsoft\.com/v1\.0/\$metadata#(.{1,60})")
 _ODATA_FALLBACK = "https://graph.microsoft.com/v1.0/$metadata#Collection(event)"
-_KEY = re.compile(r"[A-Za-z@$#][A-Za-z0-9_.@$#:-]{0,40}")
-
-_ENUM_KEYS = frozenset(
+_ODATA_FRAGMENTS = frozenset(
+    {"Collection(event)", "Collection(calendar)", "users/$entity", "users", "me/calendars"}
+)
+_SYNTHETIC_ID = re.compile(r"synthetic-id-\d{1,6}")
+_KNOWN_SCOPES = frozenset(
     {
-        "status", "kind", "accessrole", "contenttype", "entrypointtype", "responsestatus",
-        "response", "type", "token_type", "reason", "domain", "code", "error", "showas",
-        "sensitivity", "importance", "transparency", "visibility", "eventtype", "@odata.type",
+        "Calendars.Read", "User.Read", "offline_access", "openid", "email", "profile",
+        "https://graph.microsoft.com/.default",
+        "https://www.googleapis.com/auth/calendar.readonly",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
     }
 )  # fmt: skip
+
+# Field names the vendors use. A dict key not here (a user-defined map key, an extension, a
+# custom property) is replaced like a value is.
+_STRUCTURAL_KEYS = frozenset(
+    {
+        "@odata.context", "@odata.deltaLink", "@odata.etag", "@odata.id", "@odata.nextLink",
+        "@odata.type", "@removed", "accessRole", "access_token", "address", "attachments",
+        "attendees", "body", "bodyPreview", "canEdit", "categories", "city", "client_secret",
+        "code", "conferenceData", "conferenceId", "content", "contentType", "countryOrRegion",
+        "created", "creator", "date", "dateTime", "description", "displayName", "domain", "email",
+        "emailAddress", "end", "entryPointType", "entryPoints", "error", "error_codes",
+        "error_description", "errors", "etag", "eventType", "expires_in", "ext_expires_in",
+        "fileUrl", "given_name", "family_name", "grant_type", "hangoutLink", "iCalUID", "iCalUId",
+        "id", "id_token", "importance", "isAllDay", "isCancelled", "isDefaultCalendar",
+        "isOnlineMeeting", "isOrganizer", "items", "joinUrl", "kind", "label", "location",
+        "mail", "meetingCode", "message", "mimeType", "name", "nextPageToken", "nextSyncToken",
+        "onlineMeeting", "organizer", "originalStartTime", "page", "pageToken", "passcode",
+        "password", "pin", "postalCode", "primary", "quickDial", "reason", "recurrence",
+        "recurringEventId", "refresh_token", "response", "responseStatus", "scope", "self",
+        "sensitivity", "seriesMasterId", "showAs", "start", "state", "status", "street",
+        "subject", "summary", "summaryOverride", "syncToken", "time", "timeZone", "timestamp",
+        "title", "token_type", "transparency", "type", "updated", "uri", "userPrincipalName",
+        "value", "visibility",
+    }
+)  # fmt: skip
+
+_RESPONSES = frozenset(
+    {"accepted", "declined", "tentative", "needsAction", "tentativelyAccepted", "organizer",
+     "none", "notResponded"}
+)  # fmt: skip
+# Closed value sets per key: a value outside its key's set is replaced.
+_CLOSED: dict[str, frozenset[str]] = {
+    "status": frozenset({"confirmed", "tentative", "cancelled"}),
+    "kind": frozenset(
+        {"calendar#event", "calendar#events", "calendar#calendarList", "calendar#calendarListEntry"}
+    ),
+    "accessrole": frozenset({"owner", "writer", "reader", "freeBusyReader"}),
+    "contenttype": frozenset({"html", "text"}),
+    "entrypointtype": frozenset({"video", "phone", "sip", "more"}),
+    "responsestatus": _RESPONSES,
+    "response": _RESPONSES,
+    "type": frozenset(
+        {"singleInstance", "occurrence", "exception", "seriesMaster", "hangoutsMeet",
+         "eventHangout", "eventNamedHangout", "addOn"}
+    ),
+    "token_type": frozenset({"Bearer"}),
+    "reason": frozenset(
+        {"deleted", "fullSyncRequired", "rateLimitExceeded", "userRateLimitExceeded",
+         "dailyLimitExceeded", "quotaExceeded", "sharingRateLimitExceeded", "forbidden",
+         "notFound", "invalid", "required", "authError", "backendError", "internalError",
+         "unauthorized", "badRequest", "conflict", "gone"}
+    ),
+    "domain": frozenset({"global", "usageLimits", "calendar"}),
+    "code": frozenset(
+        {"ErrorInvalidRequest", "ServiceNotAvailable", "TooManyRequests", "syncStateNotFound",
+         "SyncStateNotFound", "ErrorSyncStateNotFound", "resyncRequired", "ErrorItemNotFound",
+         "ErrorAccessDenied", "InvalidAuthenticationToken", "itemNotFound", "accessDenied",
+         "generalException", "ErrorInternalServerError", "ApplicationThrottled",
+         "MailboxNotEnabledForRESTAPI", "UnknownError", "BadRequest", "Forbidden", "NotFound",
+         "Gone"}
+    ),
+    "error": frozenset(
+        {"invalid_grant", "interaction_required", "invalid_client", "invalid_request",
+         "unauthorized_client", "access_denied", "consent_required", "login_required",
+         "invalid_scope", "temporarily_unavailable", "server_error", "unsupported_grant_type",
+         "authorization_pending", "slow_down", "expired_token"}
+    ),
+    "showas": frozenset({"free", "tentative", "busy", "oof", "workingElsewhere", "unknown"}),
+    "sensitivity": frozenset({"normal", "personal", "private", "confidential"}),
+    "importance": frozenset({"low", "normal", "high"}),
+    "transparency": frozenset({"opaque", "transparent"}),
+    "visibility": frozenset({"default", "public", "private", "confidential"}),
+    "eventtype": frozenset(
+        {"default", "outOfOffice", "focusTime", "workingLocation", "birthday", "fromGmail"}
+    ),
+    "@odata.type": frozenset({"#microsoft.graph.event", "#microsoft.graph.calendar"}),
+}  # fmt: skip
 _TIMESTAMP_KEYS = frozenset({"datetime", "date", "time", "timestamp"})
 _TOKEN_KEYS = {
     "access_token": "access",
@@ -201,6 +287,17 @@ _API_HOSTS = frozenset(
     }
 )
 _QUERY_KEYS = frozenset({"startdatetime", "enddatetime", "maxresults", "$top", "singleevents"})
+_TIMEZONES = frozenset(zoneinfo.available_timezones()) | {"UTC"}
+
+
+def _timestamp_ok(value: str) -> bool:
+    if not _TIMESTAMP.fullmatch(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value[:10])
+    except ValueError:
+        return False
+    return True
 
 
 def _letters(n: int, width: int) -> str:
@@ -253,7 +350,7 @@ class Sanitiser:
         return value
 
     def _key(self, key: str) -> str:
-        return key if _KEY.fullmatch(key) else f"synthetic-key-{self._n('key', key)}"
+        return key if key in _STRUCTURAL_KEYS else f"synthetic-key-{self._n('key', key)}"
 
     def _placeholder(self, value: str) -> str:
         return f"synthetic-text-{self._n('text', value)}"
@@ -283,22 +380,26 @@ class Sanitiser:
         if k in _LINK_KEYS:
             return self._url(value) if re.match(r"https?://", value) else self._placeholder(value)
         if k == "@odata.context":
-            return value if _ODATA_CONTEXT.fullmatch(value) else _ODATA_FALLBACK
+            found = _ODATA_CONTEXT.fullmatch(value)
+            return value if found and found.group(1) in _ODATA_FRAGMENTS else _ODATA_FALLBACK
         if k in _ADDRESS_KEYS or (k in _ID_KEYS and "@" in value):
-            return self._text(value) if "@" in value else self._placeholder(value)
+            return self._text(value) if _ADDRESS.fullmatch(value) else self._placeholder(value)
         if k in _ID_KEYS:
-            return value if "synthetic" in value else f"synthetic-id-{self._n('id', value)}"
+            if _SYNTHETIC_ID.fullmatch(value):
+                return value
+            return f"synthetic-id-{self._n('id', value)}"
         if k in ("error_description", "message"):
             code = re.match(r"AADSTS\d{1,8}", value)
             return f"{code.group()}: synthetic-vendor-text" if code else "synthetic-vendor-text"
         if k in _TIMESTAMP_KEYS:
-            return value if _TIMESTAMP.fullmatch(value) else "1970-01-01T00:00:00Z"
+            return value if _timestamp_ok(value) else "1970-01-01T00:00:00Z"
         if k == "timezone":
-            return value if _TIMEZONE.fullmatch(value) else "UTC"
+            return value if value in _TIMEZONES else "UTC"
         if k == "scope":
-            return value if _SCOPE.fullmatch(value) else self._placeholder(value)
-        if k in _ENUM_KEYS:
-            return value if _ENUM.fullmatch(value) else self._placeholder(value)
+            tokens = value.split(" ")
+            return value if all(t in _KNOWN_SCOPES for t in tokens) else self._placeholder(value)
+        if k in _CLOSED:
+            return value if value in _CLOSED[k] else self._placeholder(value)
         return self._placeholder(value)
 
     def _join(self, url: str) -> str:
@@ -368,11 +469,11 @@ class Sanitiser:
         kind = _TOKEN_KEYS.get(key.lower())
         if kind:
             new = f"synthetic-{kind}-{self._n(key.lower(), value)}"
-        elif key.lower() in _QUERY_KEYS and (_TIMESTAMP.fullmatch(value) or value.isdigit()):
+        elif key.lower() in _QUERY_KEYS and (_timestamp_ok(value) or value.isdigit()):
             new = value
         else:
             new = f"synthetic-value-{self._n('query', value)}"
-        key = key if _KEY.fullmatch(key) else "synthetic-key"
+        key = key if key.lower() in _QUERY_KEYS or kind else "synthetic-key"
         return f"{key}={quote(new, safe='$-_.~:+,=')}"
 
 
