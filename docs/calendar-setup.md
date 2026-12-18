@@ -1,4 +1,4 @@
-# How to set up an app registration for your calendars
+# How to set up an app registration
 
 Meet Scribe reads your Microsoft 365 and Google calendars so it can show your agenda and remind you before a meeting. It signs in with an app registration that you create in your own Microsoft or Google account (there is no shared key). This guide shows how, and what to do when a sign-in fails.
 
@@ -109,7 +109,7 @@ In Meet Scribe, paste the client ID into **Client ID** and the secret into **Cli
 
 A new Google consent screen has the publishing status **Testing**. In Testing:
 
-- Google ends the sign-in (it revokes the refresh token) after 7 days, so every week Meet Scribe shows **Reconnect needed**. In the app's error this is `invalid_grant`.
+- Google ends the sign-in (it revokes the refresh token) after 7 days, so every week Meet Scribe shows **Reconnect needed**. Google reports this as `invalid_grant`; Meet Scribe shows Reconnect needed.
 - Only the test users you list can sign in.
 
 To avoid the weekly reconnect, set the publishing status to **In production**. In the console look for **Publishing status** on the consent screen (or **Audience** in newer consoles) and choose **Publish app**, then confirm.
