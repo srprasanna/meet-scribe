@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from scribe.core.onboarding import FOUNDATION_STEPS, Onboarding, OnboardingStep
+from scribe.core.onboarding import FOUNDATION_STEPS, SETUP_STEPS, Onboarding, OnboardingStep
 from scribe.core.ports import DataBeingReplaced, DataUnavailable
 from tests.fakes.settings import FakeSettings
 
@@ -17,7 +17,7 @@ def statuses(onboarding: Onboarding) -> dict[str, str]:
 def test_first_run() -> None:
     v = Onboarding(FakeSettings()).view()
     assert v.open and v.current == "credential-store" and v.new_steps == []
-    assert [x.status for x in v.steps] == ["pending"] * 3
+    assert [x.status for x in v.steps] == ["pending"] * len(SETUP_STEPS)
 
 
 def test_steps_are_in_their_defined_order() -> None:
@@ -38,16 +38,16 @@ def test_quit_during_setup_resumes_at_first_untouched() -> None:
 
 def test_setup_closes_when_no_step_is_pending() -> None:
     s = FakeSettings()
-    o = Onboarding(s)
+    o = Onboarding(s, FOUNDATION_STEPS)
     o.record("credential-store", "done")
     o.record("start-at-login", "skipped")
     o.record("update-checks", "done")
-    v = Onboarding(s).view()
+    v = Onboarding(s, FOUNDATION_STEPS).view()
     assert not v.open and v.current == "start-at-login" and v.new_steps == []
 
 
 def test_a_completed_setup_has_no_current_step() -> None:
-    o = Onboarding(FakeSettings())
+    o = Onboarding(FakeSettings(), FOUNDATION_STEPS)
     for step in FOUNDATION_STEPS:
         o.record(step.id, "done")
     assert o.view().current is None
@@ -74,7 +74,7 @@ def test_added_step_is_announced_not_forced() -> None:
 def test_an_added_step_keeps_earlier_progress_and_is_new_until_seen() -> None:
     s = FakeSettings()
     for step in FOUNDATION_STEPS:
-        Onboarding(s).record(step.id, "done")
+        Onboarding(s, FOUNDATION_STEPS).record(step.id, "done")
     more = Onboarding(s, (*FOUNDATION_STEPS, OnboardingStep("devices", 15)))
     assert statuses(more)["credential-store"] == "done"
     assert more.view().current == "devices" and not more.view().open
@@ -151,7 +151,7 @@ class SlowSettings(FakeSettings):
 
 
 def test_records_made_at_once_both_count() -> None:
-    o = Onboarding(SlowSettings())
+    o = Onboarding(SlowSettings(), FOUNDATION_STEPS)
     threads = [
         threading.Thread(target=o.record, args=(step, "done"))
         for step in ("credential-store", "start-at-login")

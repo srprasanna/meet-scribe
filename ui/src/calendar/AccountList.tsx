@@ -24,10 +24,13 @@ const lastSync = (iso: string | null) => {
 export default function AccountList({
   onReconnect,
   reconnecting,
+  choices = true,
 }: {
   /** Starts a sign-in for the account (and shows it); rejects with the core's error. */
   onReconnect: (accountId: string) => Promise<unknown>
   reconnecting: boolean
+  /** Whether a working account also offers its choice of calendars (the setup has a step of its own). */
+  choices?: boolean
 }) {
   const accounts = useAccounts()
   const vendors = useVendors()
@@ -105,7 +108,7 @@ export default function AccountList({
                     : `${account.missing_calendars.length} chosen calendars are no longer there.`}
                 </Text>
               )}
-              {account.state === 'working' && !account.removing && <CalendarChoice accountId={account.id} />}
+              {choices && account.state === 'working' && !account.removing && <CalendarChoice accountId={account.id} />}
             </Card.Body>
             <Card.Footer>
               {account.removing ? (

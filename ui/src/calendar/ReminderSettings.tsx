@@ -1,5 +1,5 @@
 import { Button, Heading, HStack, Input, Stack, Text } from '@chakra-ui/react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Field } from '@/components/ui/field'
 import { Banner } from '../components/Banner'
 import { LEAD_MESSAGE, leadTimeSchema } from './leadTime'
@@ -7,13 +7,17 @@ import { useReminderSettings, useSaveReminderSettings } from './queries'
 import { messageOf } from './text'
 
 /** How long before a meeting its reminder is shown. Anything but 0 to 60 whole minutes starts no request. */
-export default function ReminderSettings() {
+export default function ReminderSettings({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const settings = useReminderSettings()
   const save = useSaveReminderSettings()
   // `null` shows what the core has saved; typing starts a draft.
   const [draft, setDraft] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
+
+  // Whether a typed time is not saved yet (for a caller that must not go on until it is).
+  const dirty = draft !== null
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
 
   if (!settings.data) {
     return settings.error ? (

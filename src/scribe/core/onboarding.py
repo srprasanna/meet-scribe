@@ -30,6 +30,18 @@ FOUNDATION_STEPS = (
     OnboardingStep("update-checks", 30),
 )
 
+CALENDAR_STEPS = (
+    OnboardingStep("calendar-accounts", 40),
+    OnboardingStep("calendar-choose", 50),
+    OnboardingStep("reminder-lead-time", 60),
+)
+"""Skippable, and complete only when the user says so: nothing here is inferred from calendar data.
+The choice of calendars is not applicable without a connected account; the UI says so, and the
+step stays pending or skipped, never done.
+"""
+
+SETUP_STEPS = (*FOUNDATION_STEPS, *CALENDAR_STEPS)
+
 
 @dataclass(frozen=True)
 class StepView:
@@ -94,7 +106,7 @@ class Onboarding:
     """The app must build exactly one: the lock that keeps changes apart belongs to the instance."""
 
     def __init__(
-        self, settings: SettingsStore, steps: Sequence[OnboardingStep] = FOUNDATION_STEPS
+        self, settings: SettingsStore, steps: Sequence[OnboardingStep] = SETUP_STEPS
     ) -> None:
         self._settings = settings
         self._ids = [step.id for step in sorted(steps, key=lambda step: step.order)]
