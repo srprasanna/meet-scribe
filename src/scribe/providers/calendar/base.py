@@ -55,7 +55,7 @@ from scribe.core.ports import (
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import Registration
+from scribe.core.registry import Registration, UnknownVendor, VendorDeclaration
 from scribe.providers._common.join_links import extract_join
 from scribe.providers._common.merge_keys import dedupe_key
 from scribe.providers._common.oauth import new_pkce, new_state
@@ -87,7 +87,17 @@ _REJECTED = frozenset(
     }
 )
 _RETRIED = frozenset({VendorProblem.RATE_LIMITED, VendorProblem.UNREACHABLE})
-_PUBLIC = ("sign_in_request", "complete_sign_in", "list_calendars", "sync", "check_capability")
+_PUBLIC = (
+    "sign_in_request",
+    "complete_sign_in",
+    "list_calendars",
+    "sync",
+    "check_capability",
+    "account_locks",
+)
+
+_BY_VENDOR: dict[str, type[CalendarProvider]] = {}
+"""Each vendor's provider class, by the id of its declaration (`vendor=` in its class line)."""
 
 # The provider whose own `_token_request` call is running in this thread (context), if any:
 # `_post_token` is refused anywhere else. A context variable, so other threads never see it.
@@ -155,11 +165,17 @@ class CalendarProvider(abc.ABC):
     capabilities: ClassVar[frozenset[str]]
     scopes: ClassVar[tuple[str, ...]]
 
-    def __init_subclass__(cls, **kwargs: object) -> None:
+    def __init_subclass__(cls, vendor: str | None = None, **kwargs: object) -> None:
+        """`vendor`: the id of the declaration this class serves, so that `provider_for` can
+        build it from the declaration alone (only the vendor's own class names it)."""
         super().__init_subclass__(**kwargs)
         overridden = [name for name in _PUBLIC if name in vars(cls)]
         if overridden:
             raise TypeError(f"{cls.__name__} overrides public methods: {', '.join(overridden)}")
+        if vendor is not None:
+            if vendor in _BY_VENDOR:
+                raise TypeError(f"Vendor {vendor!r} already has a provider class")
+            _BY_VENDOR[vendor] = cls
 
     def __init__(
         self,
@@ -181,6 +197,12 @@ class CalendarProvider(abc.ABC):
         self.__http = ReadOnlyHttp(http, self.__exchange)
 
     # --- Public: callers use only these. Never overridden. ---
+
+    @property
+    def account_locks(self) -> AccountLocks:
+        """The account locks this provider's token refreshes take (the wiring checks that they
+        are the account service's)."""
+        return self.__locks
 
     @final
     def sign_in_request(self, registration: Registration, redirect_uri: str) -> SignInRequest:
@@ -593,3 +615,20 @@ def _core_error(problem: ProviderProblem) -> Exception:
         error = VendorFailed("The vendor answered with an error.")
     error.problem = problem.problem
     return error
+
+
+def provider_for(
+    vendor: VendorDeclaration,
+    http: httpx2.Client,
+    secrets: AccountSecrets,
+    clock: Callable[[], datetime],
+    *,
+    account_locks: AccountLocks = ACCOUNT_LOCKS,
+) -> CalendarProvider:
+    """The provider of `vendor`, built from its declaration: the app's way to build one without
+    importing a vendor module. Raises `UnknownVendor` if no class serves the declaration's id.
+    """
+    cls = _BY_VENDOR.get(vendor.id)
+    if cls is None:
+        raise UnknownVendor
+    return cls(http, secrets, clock, account_locks=account_locks)

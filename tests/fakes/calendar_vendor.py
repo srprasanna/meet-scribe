@@ -67,7 +67,7 @@ FAKE_BASE = "https://fake.test"
 FAKE_SCOPES = ("read",)
 
 
-class FakeCalendarProvider(CalendarProvider):
+class FakeCalendarProvider(CalendarProvider, vendor="fake-calendar"):
     capabilities: ClassVar[frozenset[str]] = FAKE_CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = FAKE_SCOPES
 

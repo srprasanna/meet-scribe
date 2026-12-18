@@ -104,7 +104,7 @@ def authority_of(registration: Registration) -> str:
     return value
 
 
-class MicrosoftCalendar(CalendarProvider):
+class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
     capabilities: ClassVar[frozenset[str]] = CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = SCOPES
 

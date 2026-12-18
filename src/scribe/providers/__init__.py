@@ -9,7 +9,9 @@ To add a vendor:
 4. Import the vendor's SDK only in that module.
 
    A vendor whose users sign in (OAuth) declares `sign_in` and `multi_account=True` instead of
-   fields and a tester: one app registration, several connected accounts.
+   fields and a tester: one app registration, several connected accounts. Its provider class
+   names the declaration's id in its class line (`class X(CalendarProvider, vendor="x")`), so
+   the app builds it with `provider_for(declaration, ...)` and never imports the module.
 
 Nothing else changes: the app stores, shows and tests the credentials from the declaration. A
 declaration that is not valid is logged and left out.

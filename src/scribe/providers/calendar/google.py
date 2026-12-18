@@ -78,7 +78,7 @@ _RESPONSES = {
 }
 
 
-class GoogleCalendar(CalendarProvider):
+class GoogleCalendar(CalendarProvider, vendor="google"):
     capabilities: ClassVar[frozenset[str]] = CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = SCOPES
 
