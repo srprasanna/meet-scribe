@@ -766,7 +766,7 @@ def test_cancelling_before_the_run_reads_nothing(w: World) -> None:
     cancelled = threading.Event()
     cancelled.set()
 
-    assert w.sync.sync_all(cancelled) == SyncReport(0, 0, False)
+    assert w.sync.sync_all(cancelled) == SyncReport(0, 0, False, not_tried=1)
     assert w.sync.sync_account(account_id, cancelled) is False
     assert w.script.calls == []
 
@@ -984,3 +984,47 @@ def test_a_lone_surrogate_in_a_title_is_stored_replaced_and_the_sync_carries_on(
         account = h.store.get_account(account_id)
         assert account is not None and account.last_sync_at is not None
         assert account.state is AccountState.WORKING
+
+
+# --- Accounts that hang do not starve the others. ---
+
+
+def test_accounts_not_reached_before_a_timeout_go_first_in_the_next_run(
+    w: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    first = add_account(w, "first@example.com")
+    second = add_account(w, "second@example.com")
+    third = add_account(w, "third@example.com")
+    timed_out = threading.Event()
+
+    def hang_until_the_job_times_out(_call: Call) -> SyncResult:
+        timed_out.set()  # the job's timer fires while this account's vendor hangs
+        raise problem(VendorUnreachable, VendorProblem.UNREACHABLE)
+
+    w.script.add(first, "cal-1", problem(VendorUnreachable, VendorProblem.UNREACHABLE))
+    w.script.add(second, "cal-1", hang_until_the_job_times_out)
+    caplog.set_level(logging.INFO)
+
+    report = w.sync.sync_all(timed_out)
+
+    assert [c.account_id for c in w.script.calls] == [first, second]
+    assert report.not_tried == 1
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in warnings] == [
+        "Calendar sync stopped early: 1 of 3 accounts not tried."
+    ]
+
+    w.script.calls.clear()
+    w.sync.sync_all()
+
+    assert [c.account_id for c in w.script.calls] == [third, first, second]
+
+
+def test_accounts_are_tried_least_recently_tried_first(w: World) -> None:
+    first = add_account(w, "first@example.com")
+    second = add_account(w, "second@example.com")
+    w.sync.sync_account(first)
+
+    w.sync.sync_all()
+
+    assert [c.account_id for c in w.script.calls] == [first, second, first]

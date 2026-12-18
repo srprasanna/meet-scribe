@@ -29,6 +29,7 @@ Logs hold account ids, counts and state or problem names: never a title, an addr
 id (Google's are addresses), a link, a position or vendor text.
 """
 
+import itertools
 import logging
 import threading
 from collections.abc import Callable, Collection, Generator, Sequence
@@ -153,6 +154,8 @@ class SyncReport:
     accounts_failed: int
     changed: bool
     blocked_on_user: int = 0
+    not_tried: int = 0
+    """Accounts the run stopped before (cancelled, or the job's time ran out)."""
 
 
 class _Outcome(Enum):
@@ -200,13 +203,31 @@ class CalendarSyncService:
         self._lock = threading.Lock()
         self._running: set[str] = set()
         self._not_before: dict[str, datetime] = {}
+        self._tries = itertools.count()
+        self._last_tried: dict[str, int] = {}
+        """When each account's sync last began, as a running count: in memory only, so after a
+        restart the first run takes the stored order."""
 
     def sync_all(self, cancelled: threading.Event | None = None) -> SyncReport:
-        """Sync every account in turn; stops between calendars once `cancelled` is set."""
-        synced = failed = blocked = 0
+        """Sync every account in turn, the least recently tried first; stops between calendars
+        once `cancelled` is set.
+
+        One vendor call can take a minute when the vendor does not answer (three tries of
+        20 seconds), so a run can be stopped by its job's timeout before it reaches every
+        account. The order makes the next run start with those not reached, so a hanging
+        account never keeps the others from syncing for more than one run.
+        """
+        synced = failed = blocked = not_tried = 0
         changed = False
-        for account in self._store.list_accounts():
+        accounts = self._least_recently_tried(self._store.list_accounts())
+        for index, account in enumerate(accounts):
             if _is_set(cancelled):
+                not_tried = len(accounts) - index
+                _log.warning(
+                    "Calendar sync stopped early: %d of %d accounts not tried.",
+                    not_tried,
+                    len(accounts),
+                )
                 break
             run = self._run(account.id, cancelled)
             changed = changed or run.changed
@@ -228,6 +249,7 @@ class CalendarSyncService:
             accounts_failed=failed,
             changed=changed,
             blocked_on_user=blocked,
+            not_tried=not_tried,
         )
 
     def sync_account(self, account_id: str, cancelled: threading.Event | None = None) -> bool:
@@ -240,6 +262,15 @@ class CalendarSyncService:
             return False
         return self._prune() or run.changed
 
+    def _least_recently_tried(self, accounts: list[AccountRecord]) -> list[AccountRecord]:
+        """`accounts`, never tried first, then by when their sync last began (stable)."""
+        with self._lock:
+            known = {account.id for account in accounts}
+            for gone in self._last_tried.keys() - known:
+                del self._last_tried[gone]
+            tried = dict(self._last_tried)
+        return sorted(accounts, key=lambda account: tried.get(account.id, -1))
+
     # --- One account. ---
 
     def _run(self, account_id: str, cancelled: threading.Event | None) -> _AccountRun:
@@ -248,6 +279,8 @@ class CalendarSyncService:
             if not claimed:
                 _log.debug("Calendar account %s is already syncing.", account_id)
                 return _AccountRun(_Outcome.SKIPPED)
+            with self._lock:
+                self._last_tried[account_id] = next(self._tries)
             try:
                 return self._sync(account_id, cancelled)
             except Exception as error:

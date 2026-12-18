@@ -3,6 +3,7 @@
 import logging
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -264,3 +265,15 @@ def test_paused_stops_a_running_sync_and_nothing_is_written_after_the_cancel(
     finally:
         runner.stop()
     assert sync.written == ["first"]
+
+
+def test_a_sync_the_timeout_stopped_is_not_a_success() -> None:
+    class Quick(CalendarSyncJob):
+        settings = replace(CalendarSyncJob.settings, timeout_s=0.05)
+
+    class Hangs(FakeSync):
+        def sync_all(self, cancelled: threading.Event | None = None) -> SyncReport:
+            assert cancelled is not None and cancelled.wait(WAIT_S)
+            return SyncReport(0, 0, False)
+
+    assert Quick(Hangs()).execute(context()) == Outcome("retry", "The job took too long.")
