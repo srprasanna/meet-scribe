@@ -142,8 +142,11 @@ class SystemEvents:
         self._detector = detector
         self._wake = _Debounced("wake", window, clock)
         self._net = _Debounced("network", window, clock)
-        self._lock = threading.RLock()
+        self._lock = threading.Lock()
+        self._start_lock = threading.Lock()
         self._running = False
+        self._generation = 0
+        self._active: list[tuple[str, PowerWatcher | NetworkWatcher]] = []
         self._previous: Callable[[], None] | None = None
 
     def on_wake(self, callback: Callable[[], None]) -> None:
@@ -155,39 +158,79 @@ class SystemEvents:
     def start(self) -> None:
         """Start the watchers and the detector. A detector serves one `SystemEvents` at a time
         (a second `start` on a shared detector raises `RuntimeError`)."""
-        # One lock serialises start and stop, so a watcher that starts late is stopped after.
-        with self._lock:
-            if self._running:
-                return
-            self._previous = self._detector.bind(self._on_wake_event)
-            self._running = True
-            self._start_watcher("power", self._power, self._on_wake_event)
-            self._start_watcher("network", self._network, self._on_network_event)
-            self._detector.start()
+        # `_start_lock` serialises starts only; callbacks and `stop` never take it. `_lock`
+        # guards state and is never held while calling out or joining a thread.
+        with self._start_lock:
+            with self._lock:
+                if self._running:
+                    return
+                previous = self._detector.bind(self._on_wake_event)
+                self._previous = previous
+                self._running = True
+                self._generation += 1
+                generation = self._generation
+            try:
+                for kind, watcher, handler in (
+                    ("power", self._power, self._on_wake_event),
+                    ("network", self._network, self._on_network_event),
+                ):
+                    if self._start_watcher(kind, watcher, handler):
+                        with self._lock:
+                            current = self._generation == generation
+                            if current:
+                                self._active.append((kind, watcher))
+                        if not current:  # stop began while this watcher was starting
+                            self._stop_watcher(kind, watcher)
+                with self._lock:
+                    current = self._generation == generation
+                if current:
+                    self._detector.start()
+                    with self._lock:
+                        current = self._generation == generation
+                    if not current:
+                        self._detector.stop()
+            except BaseException:
+                self._teardown(generation)
+                raise
 
     def stop(self) -> None:
+        self._teardown(None)
+
+    def _teardown(self, only_generation: int | None) -> None:
         with self._lock:
-            if not self._running:
+            if not self._running or (
+                only_generation is not None and self._generation != only_generation
+            ):
                 return
             self._running = False
-            self._detector.stop()
-            if self._previous is not None:
-                self._detector.unbind(self._previous)
-                self._previous = None
-            for kind, watcher in (("power", self._power), ("network", self._network)):
-                try:
-                    watcher.stop()
-                except Exception as exc:
-                    log.warning("Stopping the %s watcher failed: %s", kind, type(exc).__name__)
+            self._generation += 1
+            previous, self._previous = self._previous, None
+            active, self._active = self._active, []
+        # Joins and watcher stops happen outside the lock: they may wait for a thread that is
+        # itself calling `stop`.
+        self._detector.stop()
+        if previous is not None:
+            self._detector.unbind(previous)
+        for kind, watcher in active:
+            self._stop_watcher(kind, watcher)
+
+    @staticmethod
+    def _stop_watcher(kind: str, watcher: PowerWatcher | NetworkWatcher) -> None:
+        try:
+            watcher.stop()
+        except Exception as exc:
+            log.warning("Stopping the %s watcher failed: %s", kind, type(exc).__name__)
 
     @staticmethod
     def _start_watcher(
         kind: str, watcher: PowerWatcher | NetworkWatcher, handler: Callable[[], None]
-    ) -> None:
+    ) -> bool:
         try:
             watcher.start(handler)
         except Exception as exc:
             log.warning("The %s watcher could not start: %s", kind, type(exc).__name__)
+            return False
+        return True
 
     def _on_wake_event(self) -> None:
         if self._running:

@@ -440,3 +440,86 @@ def test_watcher_starting_late_is_stopped_when_stop_races() -> None:
     stopper.join(2)
     assert power.stops == 1
     assert _detector_threads() == []
+
+
+# --- fix round 2 ---
+
+
+def test_stop_from_detector_thread_callback_while_main_is_stopping() -> None:
+    clock = Clock()
+    detector = ClockGapDetector(lambda: None, clock, tick_s=0.001, gap_s=0.0)
+    events = SystemEvents(FakePowerWatcher(), FakeNetworkWatcher(), detector, clock=clock)
+    in_callback = threading.Event()
+    nested_returned = threading.Event()
+
+    def callback() -> None:
+        in_callback.set()
+        deadline = threading.Event()
+        for _ in range(2000):  # until the main thread's stop() has begun
+            if not events._running:
+                break
+            deadline.wait(0.001)
+        events.stop()
+        nested_returned.set()
+
+    events.on_wake(callback)
+    events.start()
+    clock.advance(10)
+    assert in_callback.wait(2)
+    assert _run_with_timeout(events.stop)
+    assert nested_returned.wait(2)
+    assert _detector_threads() == []
+
+
+def test_stop_from_watcher_thread_while_main_stop_joins_it() -> None:
+    go = threading.Event()
+    holder: list[SystemEvents] = []
+
+    class JoiningPower(FakePowerWatcher):
+        def start(self, on_event):  # type: ignore[no-untyped-def]
+            super().start(on_event)
+            self.thread = threading.Thread(target=self._body, daemon=True)
+            self.thread.start()
+
+        def _body(self) -> None:
+            go.wait(2)
+            holder[0].stop()
+
+        def stop(self) -> None:
+            go.set()
+            self.thread.join(5)
+            super().stop()
+
+    power = JoiningPower()
+    events, _, _, _, _ = make(power=power)
+    holder.append(events)
+    events.start()
+    assert _run_with_timeout(events.stop)
+    assert not power.thread.is_alive()
+    assert _detector_threads() == []
+
+
+def test_detector_start_failure_rolls_back() -> None:
+    clock = Clock()
+
+    class FailingDetector(ClockGapDetector):
+        fail = True
+
+        def start(self) -> None:
+            if self.fail:
+                raise OSError("no threads")
+            super().start()
+
+    original = lambda: None  # noqa: E731
+    detector = FailingDetector(original, clock, tick_s=0.01)
+    power, network = FakePowerWatcher(), FakeNetworkWatcher()
+    events = SystemEvents(power, network, detector, clock=clock)
+    with pytest.raises(OSError):
+        events.start()
+    assert detector.on_wake is original
+    assert (power.stops, network.stops) == (1, 1)
+    detector.fail = False
+    events.start()  # reusable
+    assert len(_detector_threads()) == 1
+    events.stop()
+    assert _detector_threads() == []
