@@ -57,7 +57,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 - [ ] 7.5 Mark and clear for recording from the agenda API. Satisfies: A meeting can be marked for recording without recording. Verify: API tests; cancelled meeting removes mark.
 - [ ] 7.6 `RuleService` (series beats organiser; auto-record marks only, created only by the explicit API call; removal clears only rule marks) and routes. Satisfies: The user can set rules per series and per organiser; Auto-record only marks, and only on the user's own rule. Verify: tests for precedence, across accounts, no implicit creation, removal.
 - [ ] 7.7 Lead time setting (integer 0 to 60, default 2) and routes. Verify: tests for limits and for reminders moving when changed.
-- [ ] 7.8 Notification body click opens the agenda (page named by the notification). Satisfies: A notification can name the page it opens. Verify: test with the shell-link fake.
+- [x] 7.8 Notification body click opens the agenda (page named by the notification). Satisfies: A notification can name the page it opens. Verify: test with the shell-link fake.
 - [ ] 7.9 (hardware) Manual test of four-button reminders on Windows, GNOME and KDE, added to `docs/notifications-manual-test.md`. Verify: skipped by default; steps run as written.
 
 ## 8. UI
