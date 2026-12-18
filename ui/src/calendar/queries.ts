@@ -39,6 +39,8 @@ export function useAccountCalendars(accountId: string) {
   const core = useCore()
   return useQuery({
     queryKey: [...ACCOUNTS, accountId, 'calendars'],
+    // Each fetch asks the vendor, so a window gaining focus must not.
+    refetchOnWindowFocus: false,
     queryFn: async () =>
       orThrow(
         await core.GET('/calendar/accounts/{account_id}/calendars', {
@@ -89,7 +91,10 @@ export function useSignInStatus(sessionId: string | null) {
           params: { path: { sign_in_id: sessionId ?? '' } },
         }),
       ),
-    refetchInterval: (q) => (q.state.data?.state === 'waiting' ? 1000 : false),
+    // Poll while waiting (or before the first answer); stop at any other state and at an error,
+    // which the dialog shows. (The client retries a failed request once before it is an error.)
+    refetchInterval: (q) =>
+      q.state.status === 'error' ? false : q.state.data === undefined || q.state.data.state === 'waiting' ? 1000 : false,
   })
   const done = query.data?.state === 'done'
   const announced = useRef<string | null>(null)

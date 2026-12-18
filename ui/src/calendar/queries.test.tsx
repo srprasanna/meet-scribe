@@ -231,6 +231,14 @@ describe('sign-in polling', () => {
     ])
   })
 
+  test('stops polling when the status cannot be read, and says so', async () => {
+    core.GET.mockResolvedValue(fail('data_unavailable', 'Not now.', 503))
+    const { result } = setup(() => q.useSignInStatus('s1'))
+    await waitFor(() => expect(result.current.error).toBeInstanceOf(CoreApiError))
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(core.GET).toHaveBeenCalledTimes(1)
+  })
+
   test.each(['failed', 'cancelled'])('stops after %s without invalidating', async (state) => {
     core.GET.mockResolvedValue(status(state, { code: 'x', detail: 'y' }))
     const { result, invalidated } = setup(() => q.useSignInStatus('s1'))
@@ -239,6 +247,14 @@ describe('sign-in polling', () => {
     expect(core.GET).toHaveBeenCalledTimes(1)
     expect(invalidated()).toEqual([])
   })
+})
+
+test('the calendar list of an account is not refetched on window focus (each fetch asks the vendor)', async () => {
+  core.GET.mockResolvedValue(ok({ calendars: [] }))
+  const { client } = setup(() => q.useAccountCalendars('a1'))
+  await waitFor(() => expect(core.GET).toHaveBeenCalled())
+  const query = client.getQueryCache().find({ queryKey: ['calendar', 'accounts', 'a1', 'calendars'] })
+  expect(query?.observers[0]?.options.refetchOnWindowFocus).toBe(false)
 })
 
 test('the sign-in store holds only the session id', () => {

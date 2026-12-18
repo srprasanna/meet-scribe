@@ -23,6 +23,12 @@ it('asks the core to open the guide and navigates nowhere', async () => {
   expect(screen.queryByText(SETUP_GUIDE_URL)).not.toBeInTheDocument()
 })
 
+it('is disabled while the request runs', () => {
+  vi.mocked(q.useOpenSetupGuide).mockReturnValue({ ...mutation(), isPending: true } as never)
+  renderWithProviders(<SetupGuideButton />)
+  expect(screen.getByRole('button', { name: 'How to set up an app registration' })).toBeDisabled()
+})
+
 it('shows the address as selectable text when the core cannot open it', async () => {
   const open = mutation()
   open.mutateAsync.mockRejectedValue(new CoreApiError('open_failed', 'The guide did not open.'))

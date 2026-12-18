@@ -75,8 +75,10 @@ export default function SignInDialog({ launch, onClose }: { launch: Launch | nul
   const cancelRef = useRef<HTMLButtonElement>(null)
   if (sessionId === null) return null
 
+  const unreadable = status.error !== null && status.error !== undefined
   const state = status.data?.state ?? 'waiting'
-  const waiting = state === 'waiting'
+  // A status that cannot be read is not "waiting": it is told, and the session can be ended.
+  const waiting = state === 'waiting' && !unreadable
   const stopWaiting = () => {
     void cancel.mutateAsync(sessionId).then(onClose, onClose)
   }
@@ -89,7 +91,7 @@ export default function SignInDialog({ launch, onClose }: { launch: Launch | nul
       closeOnInteractOutside={false}
       initialFocusEl={() => cancelRef.current}
       onOpenChange={(event) => {
-        if (!event.open) (waiting ? stopWaiting : onClose)()
+        if (!event.open) (waiting || unreadable ? stopWaiting : onClose)()
       }}
     >
       <DialogContent>
@@ -116,6 +118,12 @@ export default function SignInDialog({ launch, onClose }: { launch: Launch | nul
                 )}
               </>
             )}
+            {unreadable && state === 'waiting' && (
+              <Banner role="alert" status="error">
+                Could not check the sign-in. If you finished signing in, look for the account in the list; if not,
+                close this window and try again.
+              </Banner>
+            )}
             {state === 'done' && (
               <Banner role="status" status="success">
                 Account connected. Its meetings are being fetched.
@@ -137,6 +145,10 @@ export default function SignInDialog({ launch, onClose }: { launch: Launch | nul
           {waiting ? (
             <Button type="button" autoFocus ref={cancelRef} onClick={stopWaiting}>
               Cancel
+            </Button>
+          ) : unreadable && state === 'waiting' ? (
+            <Button type="button" autoFocus ref={cancelRef} onClick={stopWaiting}>
+              Close
             </Button>
           ) : (
             <Button type="button" autoFocus ref={cancelRef} onClick={onClose}>

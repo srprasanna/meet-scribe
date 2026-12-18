@@ -20,7 +20,7 @@ export default function SetupGuideButton() {
   }
   return (
     <Stack gap="1" alignItems="flex-start">
-      <Button type="button" size="sm" variant="outline" onClick={ask}>
+      <Button type="button" size="sm" variant="outline" disabled={open.isPending} onClick={ask}>
         How to set up an app registration
       </Button>
       {problem?.code === 'open_failed' && (

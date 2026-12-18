@@ -1,26 +1,30 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ComponentProps } from 'react'
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { CoreApiError } from '../api/query-client'
 import { renderWithProviders } from '../test-utils'
 import AccountList from './AccountList'
 import * as q from './queries'
-import { account, mutation, queryResult } from './test-helpers'
+import { account, google, microsoft, mutation, queryResult } from './test-helpers'
 
 vi.mock('./queries')
 vi.mock('./CalendarChoice', () => ({ default: ({ accountId }: { accountId: string }) => <p>Calendars of {accountId}</p> }))
 
-let reconnect: ReturnType<typeof mutation>
+let onReconnect: Mock<(id: string) => Promise<unknown>>
 let remove: ReturnType<typeof mutation>
 let guide: ReturnType<typeof mutation>
 beforeEach(() => {
   vi.resetAllMocks()
-  reconnect = mutation({ id: 's9', url: 'https://x.example.test/', opened: false })
+  onReconnect = vi.fn<(id: string) => Promise<unknown>>().mockResolvedValue({ id: 's9', url: 'https://x.example.test/', opened: false })
+  vi.mocked(q.useVendors).mockReturnValue(queryResult({ vendors: [microsoft, google] }) as never)
   remove = mutation()
   guide = mutation()
-  vi.mocked(q.useReconnect).mockReturnValue(reconnect as never)
   vi.mocked(q.useRemoveAccount).mockReturnValue(remove as never)
   vi.mocked(q.useOpenSetupGuide).mockReturnValue(guide as never)
 })
+
+const renderList = (props: Partial<ComponentProps<typeof AccountList>> = {}) =>
+  renderWithProviders(<AccountList onReconnect={onReconnect} reconnecting={false} {...props} />)
 
 const list = (...accounts: ReturnType<typeof account>[]) =>
   vi.mocked(q.useAccounts).mockReturnValue(queryResult({ accounts }) as never)
@@ -28,7 +32,7 @@ const list = (...accounts: ReturnType<typeof account>[]) =>
 describe('listing', () => {
   it('says there are no accounts', () => {
     list()
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByText('No calendar accounts are connected yet.')).toBeInTheDocument()
   })
 
@@ -45,11 +49,13 @@ describe('listing', () => {
         last_sync_at: null,
       }),
     )
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     const items = screen.getAllByRole('listitem')
     expect(items).toHaveLength(2)
     expect(items[0]).toHaveTextContent('ana@example.com')
     expect(items[0]).toHaveTextContent('Connected.')
+    expect(items[0]).toHaveTextContent('Microsoft 365')
+    expect(items[1]).toHaveTextContent('Google Calendar')
     expect(items[0]).toHaveTextContent(/Last synced: .*2026/)
     expect(items[1]).toHaveTextContent('bo@example.org')
     expect(items[1]).toHaveTextContent('Blocked by Conditional Access.')
@@ -60,7 +66,7 @@ describe('listing', () => {
 
   it('shows the registration with the client secret as the core masked it, never as a field', () => {
     list(account({ vendor_id: 'google', registration: { client_id: 'cid', authority: null, client_secret: '••••wxyz' } }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByText('Client secret: ••••wxyz')).toBeInTheDocument()
     expect(screen.queryByLabelText(/secret/i)).not.toBeInTheDocument()
   })
@@ -68,21 +74,28 @@ describe('listing', () => {
   it('renders markup in a name as text and bounds it', () => {
     const name = `<img src=x onerror=alert(1)>${'n'.repeat(500)}`
     list(account({ display_name: name }))
-    const { container } = renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    const { container } = renderList()
     expect(container.querySelector('img')).toBeNull()
     expect(screen.getByText(/<img src=x/).textContent!.length).toBeLessThanOrEqual(201)
   })
 
+  it('falls back to the vendor id when the vendors are not known', () => {
+    vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
+    list(account({ vendor_id: 'newvendor' }))
+    renderList()
+    expect(screen.getByText('newvendor')).toBeInTheDocument()
+  })
+
   it('shows calendars that could not be read', () => {
     list(account({ calendars_unreachable: true, missing_calendars: ['x'] }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByText(/Some calendars could not be reached/)).toBeInTheDocument()
     expect(screen.getByText(/1 chosen calendar is no longer there/)).toBeInTheDocument()
   })
 
   it('offers the calendar choice for a working account only', () => {
     list(account(), account({ id: 'a2', state: 'needsReconnect' }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByText('Calendars of a1')).toBeInTheDocument()
     expect(screen.queryByText('Calendars of a2')).not.toBeInTheDocument()
   })
@@ -93,7 +106,7 @@ describe('listing', () => {
       isPending: false,
       error: new CoreApiError('data_unavailable', 'Your data cannot be used at the moment.'),
     } as never)
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByRole('alert')).toHaveTextContent('Your data cannot be used at the moment.')
   })
 })
@@ -101,7 +114,7 @@ describe('listing', () => {
 describe('setup guide button on the alerts', () => {
   it.each(['adminApprovalNeeded', 'needsReconnect'] as const)('is on the %s alert', async (state) => {
     list(account({ state, state_text: 'Something to fix.' }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     const alert = screen.getByRole('alert')
     fireEvent.click(within(alert).getByRole('button', { name: 'How to set up an app registration' }))
     await waitFor(() => expect(guide.mutateAsync).toHaveBeenCalled())
@@ -109,7 +122,7 @@ describe('setup guide button on the alerts', () => {
 
   it.each(['working', 'blocked', 'unreachable'] as const)('is not on the %s alert', (state) => {
     list(account({ state }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.queryByRole('button', { name: 'How to set up an app registration' })).not.toBeInTheDocument()
   })
 })
@@ -117,19 +130,21 @@ describe('setup guide button on the alerts', () => {
 describe('reconnect', () => {
   it('starts a sign-in for the account and hands over what came back', async () => {
     list(account({ state: 'needsReconnect' }))
-    const onSignIn = vi.fn()
-    renderWithProviders(<AccountList onSignIn={onSignIn} />)
+    renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
-    await waitFor(() => expect(reconnect.mutateAsync).toHaveBeenCalledWith('a1'))
-    await waitFor(() =>
-      expect(onSignIn).toHaveBeenCalledWith({ id: 's9', url: 'https://x.example.test/', opened: false }),
-    )
+    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith('a1'))
+  })
+
+  it('is disabled while a reconnect starts', () => {
+    list(account())
+    renderList({ reconnecting: true })
+    expect(screen.getByRole('button', { name: 'Reconnect ana@example.com' })).toBeDisabled()
   })
 
   it('shows why a reconnect did not start', async () => {
     list(account())
-    reconnect.mutateAsync.mockRejectedValue(new CoreApiError('sign_in_unavailable', 'Sign-in cannot start now.'))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    onReconnect.mockRejectedValue(new CoreApiError('sign_in_unavailable', 'Sign-in cannot start now.'))
+    renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
     expect(await screen.findByText('Sign-in cannot start now.')).toBeInTheDocument()
   })
@@ -138,7 +153,7 @@ describe('reconnect', () => {
 describe('remove', () => {
   it('asks first, then removes', async () => {
     list(account(), account({ id: 'a2', address: 'bo@example.org' }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Remove bo@example.org' }))
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog).toHaveTextContent('bo@example.org')
@@ -150,7 +165,7 @@ describe('remove', () => {
 
   it('removes nothing when cancelled', async () => {
     list(account())
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Remove ana@example.com' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
     expect(remove.mutateAsync).not.toHaveBeenCalled()
@@ -160,7 +175,7 @@ describe('remove', () => {
   it('shows why a removal failed', async () => {
     list(account())
     remove.mutateAsync.mockRejectedValue(new CoreApiError('remove_failed', 'The account could not be removed.'))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Remove ana@example.com' }))
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove account' }))
     expect(await screen.findByText('The account could not be removed.')).toBeInTheDocument()
@@ -168,7 +183,7 @@ describe('remove', () => {
 
   it('shows an account being removed and offers nothing more', () => {
     list(account({ removing: true }))
-    renderWithProviders(<AccountList onSignIn={vi.fn()} />)
+    renderList()
     expect(screen.getByText('Removing…')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remove ana@example.com' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reconnect ana@example.com' })).not.toBeInTheDocument()

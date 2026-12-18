@@ -19,16 +19,26 @@ const cal = (id: string, name: string, primary = false, watched = false) => ({ i
 const calendars = (...c: ReturnType<typeof cal>[]) =>
   vi.mocked(q.useAccountCalendars).mockReturnValue(queryResult({ calendars: c }) as never)
 
-it('defaults to the primary calendar when none was chosen yet, and saves', async () => {
-  calendars(cal('c1', 'Work', true), cal('c2', 'Holidays'))
+it('shows the watched flags as the core returned them, and saves a change', async () => {
+  calendars(cal('c1', 'Work', true, true), cal('c2', 'Holidays'))
   renderWithProviders(<CalendarChoice accountId="a1" />)
   expect(q.useAccountCalendars).toHaveBeenCalledWith('a1')
   expect(screen.getByRole('checkbox', { name: 'Work' })).toBeChecked()
   expect(screen.getByRole('checkbox', { name: 'Holidays' })).not.toBeChecked()
+  expect(screen.getByRole('button', { name: 'Save calendars' })).toBeDisabled()
   await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Holidays' })))
   fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
   await waitFor(() => expect(watch.mutateAsync).toHaveBeenCalledWith({ accountId: 'a1', watched: ['c1', 'c2'] }))
   expect(await screen.findByText('Saved.')).toBeInTheDocument()
+})
+
+it('ticks nothing when the core says nothing is watched, and offers no save until something changes', async () => {
+  calendars(cal('c1', 'Work', true), cal('c2', 'Holidays'))
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  expect(screen.queryAllByRole('checkbox', { checked: true })).toHaveLength(0)
+  expect(screen.getByRole('button', { name: 'Save calendars' })).toBeDisabled()
+  expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  expect(watch.mutateAsync).not.toHaveBeenCalled()
 })
 
 it('shows what was chosen before', () => {
@@ -39,23 +49,25 @@ it('shows what was chosen before', () => {
 })
 
 it('can save an empty choice, which watches nothing', async () => {
-  calendars(cal('c1', 'Work', true))
+  calendars(cal('c1', 'Work', true, true))
   renderWithProviders(<CalendarChoice accountId="a1" />)
   await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Work' })))
   fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
   await waitFor(() => expect(watch.mutateAsync).toHaveBeenCalledWith({ accountId: 'a1', watched: [] }))
 })
 
-it('shows why saving failed', async () => {
+it('shows why saving failed, and not Saved.', async () => {
   calendars(cal('c1', 'Work', true))
   watch.mutateAsync.mockRejectedValue(new CoreApiError('calendar_not_found', 'A chosen calendar is gone.'))
   renderWithProviders(<CalendarChoice accountId="a1" />)
+  await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Work' })))
   fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
   expect(await screen.findByText('A chosen calendar is gone.')).toBeInTheDocument()
+  expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
 })
 
 it('renders a calendar name as bounded text', () => {
-  calendars(cal('c1', `<b>x</b>${'y'.repeat(400)}`, true))
+  calendars(cal('c1', `<b>x</b>${'y'.repeat(400)}`, true, true))
   const { container } = renderWithProviders(<CalendarChoice accountId="a1" />)
   expect(container.querySelector('b')).toBeNull()
   expect(screen.getByRole('checkbox', { name: /^<b>x<\/b>y+…$/ })).toBeInTheDocument()

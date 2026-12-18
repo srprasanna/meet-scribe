@@ -1,5 +1,5 @@
-import { Box, Button, Code, Input, Stack, Text } from '@chakra-ui/react'
-import { useState, type FormEvent } from 'react'
+import { Button, Code, HStack, Input, Stack, Text } from '@chakra-ui/react'
+import { useRef, useState, type FormEvent } from 'react'
 import { Field } from '@/components/ui/field'
 import { Banner } from '../components/Banner'
 import type { components } from '../api/schema'
@@ -23,6 +23,7 @@ type Props = {
 export default function RegistrationForm({ vendor, busy, error, onSubmit }: Props) {
   const [draft, setDraft] = useState<Record<string, string>>({})
   const [problems, setProblems] = useState<Record<string, string>>({})
+  const inputs = useRef<Record<string, HTMLInputElement | null>>({})
 
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -35,10 +36,15 @@ export default function RegistrationForm({ vendor, busy, error, onSubmit }: Prop
         found[key] ??= issue.message
       }
       setProblems(found)
+      // To the first field with a problem, in the order the vendor declares them.
+      const first = vendor.registration.find((f) => found[f.id] !== undefined)
+      if (first) inputs.current[first.id]?.focus()
       return
     }
     setProblems({})
     onSubmit(Object.fromEntries(Object.entries(result.data).filter(([, value]) => value !== '')))
+    // A secret is typed once: it does not stay in the form after it has been sent.
+    setDraft(Object.fromEntries(Object.entries(draft).filter(([id]) => !vendor.registration.some((f) => f.id === id && f.secret))))
   }
 
   return (
@@ -65,6 +71,9 @@ export default function RegistrationForm({ vendor, busy, error, onSubmit }: Prop
               }
             >
               <Input
+                ref={(element) => {
+                  inputs.current[field.id] = element
+                }}
                 type={field.secret ? 'password' : 'text'}
                 autoComplete="off"
                 spellCheck={false}
@@ -80,12 +89,12 @@ export default function RegistrationForm({ vendor, busy, error, onSubmit }: Prop
             {error}
           </Banner>
         )}
-        <Box display="flex" gap="3" alignItems="flex-start" flexWrap="wrap">
+        <HStack gap="3" alignItems="flex-start" flexWrap="wrap">
           <Button type="submit" colorPalette="blue" disabled={busy}>
             Sign in with {vendor.name}
           </Button>
           <SetupGuideButton />
-        </Box>
+        </HStack>
       </form>
     </Stack>
   )

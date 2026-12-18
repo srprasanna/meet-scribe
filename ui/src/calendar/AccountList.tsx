@@ -4,13 +4,12 @@ import type { components } from '../api/schema'
 import { Banner } from '../components/Banner'
 import Confirmation from '../Confirmation'
 import CalendarChoice from './CalendarChoice'
-import { useAccounts, useReconnect, useRemoveAccount } from './queries'
+import { useAccounts, useRemoveAccount, useVendors } from './queries'
 import SetupGuideButton from './SetupGuideButton'
 import StateAlert from './StateAlert'
 import { boundedText, messageOf } from './text'
 
 type Account = components['schemas']['AccountInfo']
-export type SignInStarted = components['schemas']['SignInStarted']
 
 const lastSync = (iso: string | null) => {
   if (iso === null) return 'Not synced yet'
@@ -22,9 +21,16 @@ const lastSync = (iso: string | null) => {
  * The connected accounts with their state, address and last sync, each with Reconnect and Remove
  * (which asks first) and, once working, the choice of calendars to watch.
  */
-export default function AccountList({ onSignIn }: { onSignIn: (started: SignInStarted) => void }) {
+export default function AccountList({
+  onReconnect,
+  reconnecting,
+}: {
+  /** Starts a sign-in for the account (and shows it); rejects with the core's error. */
+  onReconnect: (accountId: string) => Promise<unknown>
+  reconnecting: boolean
+}) {
   const accounts = useAccounts()
-  const reconnect = useReconnect()
+  const vendors = useVendors()
   const remove = useRemoveAccount()
   const [removing, setRemoving] = useState<Account | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -36,12 +42,13 @@ export default function AccountList({ onSignIn }: { onSignIn: (started: SignInSt
       </Banner>
     )
   }
+  const vendorNames = new Map((vendors.data?.vendors ?? []).map((v) => [v.id, boundedText(v.name, 60)]))
   if (!accounts.data) return <Text>Loading accounts…</Text>
   if (accounts.data.accounts.length === 0) return <Text>No calendar accounts are connected yet.</Text>
 
   const reconnectAccount = (account: Account) => {
     setProblem(null)
-    reconnect.mutateAsync(account.id).then(onSignIn, (error: unknown) => setProblem(messageOf(error)))
+    onReconnect(account.id).catch((error: unknown) => setProblem(messageOf(error)))
   }
   const removeAccount = (account: Account) => {
     setProblem(null)
@@ -67,7 +74,7 @@ export default function AccountList({ onSignIn }: { onSignIn: (started: SignInSt
                   </Heading>
                   <Text color="fg.muted">{boundedText(account.address)}</Text>
                 </Stack>
-                <Badge>{account.vendor_id}</Badge>
+                <Badge>{vendorNames.get(account.vendor_id) ?? account.vendor_id}</Badge>
               </HStack>
               <StateAlert
                 state={account.state}
@@ -87,7 +94,7 @@ export default function AccountList({ onSignIn }: { onSignIn: (started: SignInSt
                 <Text>Client ID: {boundedText(account.registration.client_id)}</Text>
                 {account.registration.authority && <Text>Authority: {boundedText(account.registration.authority)}</Text>}
                 {account.registration.client_secret && (
-                  <Text>Client secret: {account.registration.client_secret}</Text>
+                  <Text>Client secret: {boundedText(account.registration.client_secret, 40)}</Text>
                 )}
               </Stack>
               {account.calendars_unreachable && <Text>Some calendars could not be reached.</Text>}
@@ -109,7 +116,7 @@ export default function AccountList({ onSignIn }: { onSignIn: (started: SignInSt
                     type="button"
                     size="sm"
                     aria-label={`Reconnect ${account.address}`}
-                    disabled={reconnect.isPending}
+                    disabled={reconnecting}
                     onClick={() => reconnectAccount(account)}
                   >
                     Reconnect

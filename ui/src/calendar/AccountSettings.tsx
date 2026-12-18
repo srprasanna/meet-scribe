@@ -1,10 +1,11 @@
 import { Card, Heading, Stack, Text } from '@chakra-ui/react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Field } from '@/components/ui/field'
 import { NativeSelectField, NativeSelectRoot } from '@/components/ui/native-select'
 import { Banner } from '../components/Banner'
-import AccountList, { type SignInStarted } from './AccountList'
-import { useStartSignIn, useVendors } from './queries'
+import type { components } from '../api/schema'
+import AccountList from './AccountList'
+import { useCancelSignIn, useReconnect, useStartSignIn, useVendors } from './queries'
 import RegistrationForm from './RegistrationForm'
 import SetupGuideButton from './SetupGuideButton'
 import SignInDialog, { type Launch } from './SignInDialog'
@@ -15,6 +16,8 @@ import { messageOf } from './text'
 export default function AccountSettings() {
   const vendors = useVendors()
   const start = useStartSignIn()
+  const reconnect = useReconnect()
+  const cancel = useCancelSignIn()
   const openSignIn = useSignInStore((s) => s.open)
   const closeSignIn = useSignInStore((s) => s.close)
   const [vendorId, setVendorId] = useState<string | null>(null)
@@ -22,14 +25,39 @@ export default function AccountSettings() {
   // The sign-in address lives here while its dialog is open, and nowhere else.
   const [launch, setLaunch] = useState<Launch | null>(null)
 
-  const began = (started: SignInStarted) => {
+  // Bumped when a sign-in ends, so the form starts empty (a typed secret does not outlive its sign-in).
+  const [formKey, setFormKey] = useState(0)
+  // The session this section started, to end it if the section goes away first.
+  const mine = useRef<string | null>(null)
+  const cancelMine = useRef<(id: string) => Promise<unknown>>(() => Promise.resolve())
+  useEffect(() => {
+    cancelMine.current = cancel.mutateAsync
+  })
+
+  const began = (started: components['schemas']['SignInStarted']) => {
+    mine.current = started.id
     setLaunch({ url: started.url, opened: started.opened })
     openSignIn(started.id)
   }
   const finished = () => {
+    mine.current = null
     setLaunch(null)
     closeSignIn()
+    setFormKey((key) => key + 1)
+    // The results hold the sign-in address: do not keep them in the mutation cache.
+    start.reset()
+    reconnect.reset()
   }
+  useEffect(
+    () => () => {
+      const id = mine.current
+      if (id === null) return
+      mine.current = null
+      void cancelMine.current(id).catch(() => undefined)
+      useSignInStore.getState().close()
+    },
+    [],
+  )
 
   const list = vendors.data?.vendors ?? []
   const vendor = list.find((v) => v.id === vendorId) ?? list[0]
@@ -44,7 +72,7 @@ export default function AccountSettings() {
         account uses your own app registration.
       </Text>
       <SetupGuideButton />
-      <AccountList onSignIn={began} />
+      <AccountList onReconnect={(id) => reconnect.mutateAsync(id).then(began)} reconnecting={reconnect.isPending} />
       <Card.Root variant="outline">
         <Card.Body gap="3">
           <Heading as="h5" size="sm">
@@ -71,7 +99,7 @@ export default function AccountSettings() {
                 </NativeSelectRoot>
               </Field>
               <RegistrationForm
-                key={vendor.id}
+                key={`${vendor.id}-${formKey}`}
                 vendor={vendor}
                 busy={start.isPending}
                 error={problem}

@@ -47,6 +47,42 @@ describe('registrationSchema', () => {
     },
   )
 
+  it.each([
+    'javascript:alert(1)',
+    'a b.com',
+    'https://x.com',
+    'мicrosoft.com',
+    'a'.repeat(250) + '.com',
+    'contoso.\ncom',
+  ])('rejects the authority %j', (authority) => {
+    expect(ok(microsoft, { client_id: GUID, authority }).success).toBe(false)
+  })
+
+  it('drops a trailing newline, as the server does', () => {
+    const result = ok(microsoft, { client_id: GUID, authority: 'contoso.com\n' })
+    expect(result.success && result.data.authority).toBe('contoso.com')
+  })
+
+  it.each([`x${GUID}`, `${GUID}x`, `{${GUID}}`, `${GUID}-0`])('rejects the client ID %s', (client_id) => {
+    expect(ok(microsoft, { client_id }).success).toBe(false)
+  })
+
+  it('accepts an upper-case GUID for the client ID and for the authority', () => {
+    const upper = GUID.toUpperCase()
+    expect(ok(microsoft, { client_id: upper, authority: upper }).success).toBe(true)
+  })
+
+  it('accepts a domain of 253 characters and rejects one of 254', () => {
+    const label = 'a'.repeat(63)
+    const domain = (n: number) => `${label}.${label}.${label}.${'b'.repeat(n - 192)}`
+    expect(ok(microsoft, { client_id: GUID, authority: domain(253) }).success).toBe(true)
+    expect(ok(microsoft, { client_id: GUID, authority: domain(254) }).success).toBe(false)
+  })
+
+  it.each(['a\uE000b', 'a\uD800b', 'a\u0378b'])('rejects private-use, lone-surrogate and unassigned characters (%j)', (value) => {
+    expect(ok(google, { client_id: value, client_secret: 's' }).success).toBe(false)
+  })
+
   it('does not apply the GUID rule to Google', () => {
     expect(ok(google, { client_id: 'abc.apps.googleusercontent.com', client_secret: 's' }).success).toBe(true)
   })

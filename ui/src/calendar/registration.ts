@@ -6,8 +6,8 @@ type Vendor = components['schemas']['CalendarVendorInfo']
 /** The server's limits on a registration value (`checked_registration_values`). */
 const MAX_VALUE = 2048
 const MAX_VALUES = 16
-/** Control, format (bidi, zero-width) and separator characters: refused, as the core refuses them. */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+/** Control, format (bidi, zero-width), private-use, unassigned, surrogate and separator characters: refused, as the core refuses them. */
+const HIDDEN = /[\p{C}\p{Zl}\p{Zp}]/u
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
 const DOMAIN = new RegExp(`^(?=.{1,253}$)${LABEL}(?:\\.${LABEL})+$`)

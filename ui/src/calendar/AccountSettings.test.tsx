@@ -12,6 +12,8 @@ vi.mock('./queries')
 vi.mock('./CalendarChoice', () => ({ default: () => null }))
 
 let start: ReturnType<typeof mutation>
+let reconnect: ReturnType<typeof mutation>
+let cancel: ReturnType<typeof mutation>
 beforeEach(() => {
   vi.resetAllMocks()
   useSignInStore.setState({ sessionId: null })
@@ -19,16 +21,20 @@ beforeEach(() => {
   vi.mocked(q.useVendors).mockReturnValue(queryResult({ vendors: [microsoft, google] }) as never)
   vi.mocked(q.useAccounts).mockReturnValue(queryResult({ accounts: [account()] }) as never)
   vi.mocked(q.useStartSignIn).mockReturnValue(start as never)
-  vi.mocked(q.useReconnect).mockReturnValue(mutation({ id: 's2', url: 'https://re.example.test/', opened: false }) as never)
+  reconnect = mutation({ id: 's2', url: 'https://re.example.test/', opened: false })
+  cancel = mutation()
+  vi.mocked(q.useReconnect).mockReturnValue(reconnect as never)
   vi.mocked(q.useRemoveAccount).mockReturnValue(mutation() as never)
-  vi.mocked(q.useCancelSignIn).mockReturnValue(mutation() as never)
+  vi.mocked(q.useCancelSignIn).mockReturnValue(cancel as never)
   vi.mocked(q.useOpenSetupGuide).mockReturnValue(mutation() as never)
   vi.mocked(q.useSignInStatus).mockReturnValue(
     queryResult({ state: 'waiting', code: null, detail: null, account_id: null }) as never,
   )
 })
 
-describe.each(['light', 'dark'])('account settings (%s)', (mode) => {
+// A smoke test: it renders under each mode's class and checks behaviour, not colours (tokens are
+// covered by the recipe tests).
+describe.each(['light', 'dark'])('account settings, smoke test under the %s class', (mode) => {
   const renderIt = () =>
     renderWithProviders(
       <Box className={mode}>
@@ -92,6 +98,39 @@ describe.each(['light', 'dark'])('account settings (%s)', (mode) => {
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
     expect(await screen.findByText('https://re.example.test/')).toBeInTheDocument()
     expect(useSignInStore.getState().sessionId).toBe('s2')
+  })
+
+  it('clears the typed secret and resets the finished mutations when a sign-in ends', async () => {
+    renderIt()
+    fireEvent.change(screen.getByLabelText('Calendar service'), { target: { value: 'google' } })
+    fireEvent.change(screen.getByLabelText(/^Client ID$/), { target: { value: 'cid' } })
+    fireEvent.change(screen.getByLabelText(/Client secret/), { target: { value: 'hunter2' } })
+    vi.mocked(q.useSignInStatus).mockReturnValue(
+      queryResult({ state: 'failed', code: 'sign_in_failed', detail: null, account_id: null }) as never,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText(/Client secret/)).toHaveValue('')
+    expect(start.reset).toHaveBeenCalled()
+    expect(reconnect.reset).toHaveBeenCalled()
+  })
+
+  it('cancels the session and closes the store when the section goes away mid sign-in', async () => {
+    const view = renderIt()
+    fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+    await screen.findByRole('dialog')
+    view.unmount()
+    expect(cancel.mutateAsync).toHaveBeenCalledWith('s1')
+    expect(useSignInStore.getState().sessionId).toBeNull()
+  })
+
+  it('does not cancel a session it did not start when it goes away', () => {
+    useSignInStore.setState({ sessionId: 'other' })
+    renderIt().unmount()
+    expect(cancel.mutateAsync).not.toHaveBeenCalled()
+    expect(useSignInStore.getState().sessionId).toBe('other')
   })
 
   it('closes the dialog and forgets the address', async () => {

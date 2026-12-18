@@ -67,6 +67,69 @@ describe('waiting', () => {
   })
 })
 
+describe('closing', () => {
+  it('Escape while waiting cancels the session, then closes', async () => {
+    status('waiting')
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(cancel.mutateAsync).toHaveBeenCalledWith('s1'))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+
+  it('a click outside the dialog does not close it', async () => {
+    status('waiting')
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    await screen.findByRole('dialog')
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(document.body)
+    expect(cancel.mutateAsync).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('focuses Cancel while waiting', async () => {
+    status('waiting')
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
+    await screen.findByRole('dialog')
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+  })
+
+  it('focuses Close at an end state', async () => {
+    status('failed', 'sign_in_failed')
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
+    await screen.findByRole('dialog')
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+  })
+
+  it('closes even when cancelling the session fails', async () => {
+    status('waiting')
+    cancel.mutateAsync.mockRejectedValue(new Error('gone'))
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+  })
+})
+
+describe('a status that cannot be read', () => {
+  it('does not wait for ever: says so, and Close cancels the session', async () => {
+    vi.mocked(q.useSignInStatus).mockReturnValue({
+      data: undefined,
+      error: new CoreApiError('data_unavailable', 'Not now.'),
+      isPending: false,
+    } as never)
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not check the sign-in')
+    expect(screen.queryByText(/Waiting for you/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(cancel.mutateAsync).toHaveBeenCalledWith('s1'))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+})
+
 describe('end states', () => {
   it('says the account was connected', async () => {
     status('done')
@@ -98,6 +161,12 @@ describe('end states', () => {
     status('failed', 'brand_new_code', 'The core says something new.')
     renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('The core says something new.')
+  })
+
+  it.each(['constructor', 'toString', '__proto__'])('takes the generic path for the code %s', async (code) => {
+    status('failed', code, null)
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sign-in did not succeed. No account was added.')
   })
 
   it('has a generic text for an unknown code without detail', async () => {

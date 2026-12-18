@@ -55,6 +55,23 @@ it('starts the sign-in with the trimmed values, leaving out empty ones', () => {
   expect(onSubmit).toHaveBeenCalledWith({ client_id: GUID })
 })
 
+it('clears a typed secret after a successful submit, and keeps the other values', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  type(/^Client ID$/, 'cid')
+  type(/^Client secret$/, 'hunter2')
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+  expect(screen.getByLabelText(/Client secret/)).toHaveValue('')
+  expect(screen.getByLabelText(/^Client ID$/)).toHaveValue('cid')
+})
+
+it('keeps the secret when the input was invalid, and moves focus to the first invalid field', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  type(/^Client secret$/, 'hunter2')
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+  expect(screen.getByLabelText(/^Client ID$/)).toHaveFocus()
+  expect(screen.getByLabelText(/Client secret/)).toHaveValue('hunter2')
+})
+
 it('disables the button while a sign-in starts and shows the core error', () => {
   renderWithProviders(
     <RegistrationForm vendor={google} busy error="The app registration was refused." onSubmit={vi.fn()} />,

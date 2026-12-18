@@ -1,4 +1,4 @@
-import { Button, Stack, Text } from '@chakra-ui/react'
+import { Button, Fieldset, Text } from '@chakra-ui/react'
 import { useState } from 'react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Banner } from '../components/Banner'
@@ -22,8 +22,10 @@ export default function CalendarChoice({ accountId }: { accountId: string }) {
   if (!calendars.data) return <Text>Loading calendars…</Text>
 
   const all = calendars.data.calendars
-  const chosenBefore = all.filter((c) => c.watched)
-  const selected = draft ?? (chosenBefore.length > 0 ? chosenBefore : all.filter((c) => c.primary)).map((c) => c.id)
+  // What the core says is watched (it watches the primary calendar on first sight), until changed here.
+  const saved = all.filter((c) => c.watched).map((c) => c.id)
+  const selected = draft ?? saved
+  const changed = all.some((c) => selected.includes(c.id) !== saved.includes(c.id))
 
   const toggle = (id: string, on: boolean) => {
     setOutcome(null)
@@ -40,21 +42,21 @@ export default function CalendarChoice({ accountId }: { accountId: string }) {
   }
 
   return (
-    <Stack as="fieldset" gap="2" m="0" p="0" borderWidth="0">
-      <Text as="legend" fontWeight="medium" mb="1">
-        Calendars to watch
-      </Text>
-      {all.length === 0 && <Text>This account has no calendars.</Text>}
-      {all.map((calendar) => (
-        <Checkbox
-          key={calendar.id}
-          checked={selected.includes(calendar.id)}
-          onCheckedChange={(event) => toggle(calendar.id, event.checked === true)}
-        >
-          {boundedText(calendar.name)}
-        </Checkbox>
-      ))}
-      <Button type="button" size="sm" alignSelf="flex-start" disabled={watch.isPending} onClick={save}>
+    <Fieldset.Root>
+      <Fieldset.Legend>Calendars to watch</Fieldset.Legend>
+      <Fieldset.Content>
+        {all.length === 0 && <Text>This account has no calendars.</Text>}
+        {all.map((calendar) => (
+          <Checkbox
+            key={calendar.id}
+            checked={selected.includes(calendar.id)}
+            onCheckedChange={(event) => toggle(calendar.id, event.checked === true)}
+          >
+            {boundedText(calendar.name)}
+          </Checkbox>
+        ))}
+      </Fieldset.Content>
+      <Button type="button" size="sm" alignSelf="flex-start" disabled={watch.isPending || !changed} onClick={save}>
         Save calendars
       </Button>
       {outcome?.ok === true && <Text role="status">Saved.</Text>}
@@ -63,6 +65,6 @@ export default function CalendarChoice({ accountId }: { accountId: string }) {
           {outcome.text}
         </Banner>
       )}
-    </Stack>
+    </Fieldset.Root>
   )
 }
