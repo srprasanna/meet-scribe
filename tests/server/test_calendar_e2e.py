@@ -872,3 +872,27 @@ def test_services_built_in_tests_never_get_real_watchers(tmp_path: Path) -> None
         assert isinstance(power, FakePowerWatcher) and isinstance(network, FakeNetworkWatcher)
     finally:
         services.db.close()
+
+
+def test_delete_all_tells_the_calendar_areas_even_when_removing_data_fails(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.connect("alice")
+    told: list[str] = []
+    real = world.services.tell_calendar_changed
+
+    def tell() -> None:
+        told.append("told")
+        real()
+
+    def broken(_paths: object) -> list[str]:
+        raise OSError("the data folder could not be read")
+
+    monkeypatch.setattr(world.services, "tell_calendar_changed", tell)
+    monkeypatch.setattr("scribe.server.services.remove_data", broken)
+
+    with pytest.raises(OSError):
+        delete_all(world.services)
+
+    assert told == ["told"]  # the accounts are gone already: the UI must read them again
+    assert world.store.list_accounts() == []

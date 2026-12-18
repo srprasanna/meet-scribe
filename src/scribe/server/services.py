@@ -694,30 +694,36 @@ def delete_all(services: Services) -> DeleteResult:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
     calendar = services.calendar_accounts
-    with (
-        services.providers.paused(),
-        _calendar_paused(calendar),
-        _jobs_paused(services.jobs, DeleteRefused),
-    ):
-        _refuse_delete_if_recording(services)
-        # Before the other locks are taken: the credential store can make this wait without limit,
-        # and requests must not be kept waiting for it (only jobs are, which run in the
-        # background). No save can put credentials back meanwhile, as providers and calendar
-        # accounts stay paused until the data is gone too.
-        _remove_calendar_accounts(calendar)
-        credentials_problem = _remove_credentials(services.vault)
-        with services.onboarding.paused(), files.paused(), db.locked():
-            state, problem = db.state, db.problem
-            db.close()
-            if services.logging:
-                services.logging.close()
-            try:
-                remaining = remove_data(paths)
-            finally:
-                _start_afresh(services, paths, state, problem)
-    # Locks are released: fresh data has the default choice about update checks.
-    services.updates_schedule_sync()
-    services.tell_calendar_changed()
+    deleting = False
+    try:
+        with (
+            services.providers.paused(),
+            _calendar_paused(calendar),
+            _jobs_paused(services.jobs, DeleteRefused),
+        ):
+            _refuse_delete_if_recording(services)
+            deleting = True
+            # Before the other locks are taken: the credential store can make this wait without
+            # limit, and requests must not be kept waiting for it (only jobs are, which run in
+            # the background). No save can put credentials back meanwhile, as providers and
+            # calendar accounts stay paused until the data is gone too.
+            _remove_calendar_accounts(calendar)
+            credentials_problem = _remove_credentials(services.vault)
+            with services.onboarding.paused(), files.paused(), db.locked():
+                state, problem = db.state, db.problem
+                db.close()
+                if services.logging:
+                    services.logging.close()
+                try:
+                    remaining = remove_data(paths)
+                finally:
+                    _start_afresh(services, paths, state, problem)
+        # Locks are released: fresh data has the default choice about update checks.
+        services.updates_schedule_sync()
+    finally:
+        if deleting:
+            # Also when a step failed part way: what was deleted must be read again.
+            services.tell_calendar_changed()
     # Counts only: the names of what remains say what meetings were.
     if remaining:
         log.warning("Delete all: %d items could not be removed", len(remaining))
