@@ -176,6 +176,14 @@ class FolderOpener(Protocol):
         ...
 
 
+class UrlOpener(Protocol):
+    """Opens an https URL in the default browser (sign-in, join links, help pages)."""
+
+    def open(self, url: str) -> None:
+        """Raise `ValueError` for anything but a plain https URL, `OSError` if it did not open."""
+        ...
+
+
 MAX_NOTIFICATION_ACTIONS = 3
 
 
