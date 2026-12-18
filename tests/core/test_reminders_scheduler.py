@@ -1058,3 +1058,73 @@ def test_body_across_a_daylight_saving_change(mw: World) -> None:
     assert scheduler.run_once() == 1
     (sent,) = h.sender.sent
     assert sent.body == "Starts at 03:30"  # CEST, UTC+2
+
+
+class QuickWaits(Waits):
+    """A `wait` that returns at once (time passes in the test's eyes only) until `after`
+    waits were asked for; then it sleeps as `Waits` does."""
+
+    def __init__(self, after: int) -> None:
+        super().__init__()
+        self.after = after
+
+    def __call__(self, timeout: float, event: threading.Event) -> bool:
+        if self.count() < self.after:
+            with self._lock:
+                self.timeouts.append(timeout)
+            return False
+        return super().__call__(timeout, event)
+
+
+def test_planning_that_keeps_failing_backs_off_and_logs_once_per_streak(
+    mw: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    waits = QuickWaits(after=8)
+    h = Harness(mw, wait=waits)
+    failures = [7]
+    real = h.world.store.list_meetings
+
+    def unusable(start: datetime, end: datetime) -> list[MeetingRecord]:
+        if failures[0]:
+            failures[0] -= 1
+            raise RuntimeError("SECRET-detail")
+        return real(start, end)
+
+    h.world.store.list_meetings = unusable  # type: ignore[method-assign]
+    h.at(START - timedelta(hours=2))
+    with caplog.at_level(logging.DEBUG):
+        h.scheduler.start()
+        try:
+            waits.until(lambda: waits.count() >= 8)
+        finally:
+            h.scheduler.stop()
+
+    assert waits.timeouts[:8] == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0, MAX_SLEEP_S]
+    mine = [r for r in caplog.records if r.name == "scribe.core.reminders"]
+    assert [(r.levelno, r.getMessage()) for r in mine if r.levelno >= logging.INFO] == [
+        (logging.WARNING, "Reminder planning failed: RuntimeError."),
+        (logging.INFO, "Reminder planning works again after 7 failed tries."),
+    ]
+    assert "SECRET-detail" not in caplog.text
+
+
+def test_a_new_failure_streak_starts_again_at_the_short_retry(mw: World) -> None:
+    waits = QuickWaits(after=5)
+    h = Harness(mw, wait=waits)
+    plan = iter([True, True, False, True, False])
+    real = h.world.store.list_meetings
+
+    def flaky(start: datetime, end: datetime) -> list[MeetingRecord]:
+        if next(plan, False):
+            raise RuntimeError("busy")
+        return real(start, end)
+
+    h.world.store.list_meetings = flaky  # type: ignore[method-assign]
+    h.at(START - timedelta(hours=2))
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.count() >= 5)
+    finally:
+        h.scheduler.stop()
+
+    assert waits.timeouts[:5] == [5.0, 10.0, MAX_SLEEP_S, 5.0, MAX_SLEEP_S]

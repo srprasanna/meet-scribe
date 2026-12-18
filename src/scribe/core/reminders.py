@@ -26,7 +26,9 @@ The thread runs `cycle` at start and after every wait: one plan, the reminders d
 wait computed from that same plan. A wait lasts until the next reminder is due, at most
 `MAX_SLEEP_S` (so changed settings or a clock that jumped are seen within a minute) and at least
 `MIN_SLEEP_S` (a reminder that stays due, such as one with the category off, never makes it
-spin). A cycle that fails (the store busy for a moment) is retried after `RETRY_S`. `stop()`
+spin). A cycle that fails (the store busy for a moment) is retried after `RETRY_S`, doubling
+with each failure in a row up to `MAX_RETRY_S`; a run of failures logs one WARNING when it starts
+and one INFO line (a count) when planning works again. `stop()`
 during a batch leaves the rest of it unclaimed. The start time is shown in the system's zone,
 re-read before each reminder where the platform can (`time.tzset`, not on Windows). `poke()` ends
 the wait early: call it when the agenda or the settings change, and after a wake. No lock is held
@@ -49,6 +51,7 @@ from scribe.core.reminder_plan import IN_PROGRESS_WINDOW, Due, plan
 
 __all__ = [
     "CATEGORY",
+    "MAX_RETRY_S",
     "MAX_SLEEP_S",
     "MAX_TITLE",
     "MIN_SLEEP_S",
@@ -67,6 +70,7 @@ AGENDA_PAGE = "/agenda"  # an app path only: no meeting id, title or URL
 MAX_SLEEP_S = 60.0
 MIN_SLEEP_S = 1.0
 RETRY_S = 5.0
+MAX_RETRY_S = 60.0
 MAX_TITLE = 80
 _FALLBACK_TITLE = "Meeting"
 
@@ -348,13 +352,23 @@ class ReminderScheduler:
         wake.set()
 
     def _run(self, stop: threading.Event, wake: threading.Event) -> None:
+        failures = 0  # cycles that failed in a row
         while not stop.is_set():
             wake.clear()  # before planning: a poke during the cycle cuts the next wait short
             try:
                 delay = self._cycle(stop)[1]
             except Exception as error:  # the loop must survive anything a cycle raises
-                _log.warning("Reminder planning failed: %s.", type(error).__name__)
-                delay = RETRY_S  # a store busy for a moment: try again soon
+                failures += 1
+                if failures == 1:
+                    _log.warning("Reminder planning failed: %s.", type(error).__name__)
+                else:
+                    _log.debug("Reminder planning failed again: %s.", type(error).__name__)
+                # A store busy for a moment is retried soon; one that stays unusable less often.
+                delay = min(MAX_RETRY_S, RETRY_S * 2 ** (failures - 1))
+            else:
+                if failures:
+                    _log.info("Reminder planning works again after %d failed tries.", failures)
+                failures = 0
             if stop.is_set():
                 break
             try:
