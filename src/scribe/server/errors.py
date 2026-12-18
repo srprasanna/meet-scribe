@@ -65,23 +65,18 @@ class ApiError(BaseModel):
     missing: list[str] = []
 
 
-class ValidationIssue(BaseModel):
-    """One thing wrong with a request, as in FastAPI's own 422: it never repeats a value."""
-
-    loc: list[str | int]
-    msg: str
-    type: str
-
-
 class HTTPValidationError(BaseModel):
-    """A request that does not match its model (`_invalid_request`); the name is FastAPI's."""
+    """Stands for FastAPI's own 422 body (`_invalid_request`: `detail` is a list of
+    `{type, loc, msg}`). Only its name matters: in the OpenAPI document FastAPI's definition of
+    `HTTPValidationError` replaces this model, so its fields are not what the schema shows."""
 
-    detail: list[ValidationIssue]
+    detail: list[Any]
 
 
 CODED_OR_INVALID: dict[int | str, dict[str, Any]] = {422: {"model": ApiError | HTTPValidationError}}
 """For a route that answers a coded 422 (`invalid_range`, `missing_registration`, ...) and, for
-a request that does not match its model, the `HTTPValidationError` shape."""
+a request that does not match its model, the `HTTPValidationError` shape: the schema says
+`ApiError | HTTPValidationError`."""
 
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"model": ApiError},

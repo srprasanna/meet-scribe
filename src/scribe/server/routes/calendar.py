@@ -13,7 +13,7 @@ and answers nothing. Who set a mark stays in the core (a clear is not a mark, an
 Nothing here logs: the core logs ids and code names only.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -73,6 +73,9 @@ Rules = Annotated[RuleService, Depends(require_rules)]
 ReminderLead = Annotated[ReminderSettings, Depends(require_reminder_settings)]
 
 MAX_AGENDA_DAYS = 31
+"""Elapsed time: 744 hours, so a range across a clock change may cover 31 local days and more."""
+_EARLIEST = datetime(1970, 1, 1, tzinfo=UTC)
+_LATEST = datetime(9000, 1, 1, tzinfo=UTC)
 _BAD_RANGE = "The agenda range must end after it starts and cover at most 31 days."
 _JOIN_FAILED = "The meeting link did not open. Open the meeting from your calendar instead."
 
@@ -300,7 +303,7 @@ def _agenda_item(item: AgendaItem) -> AgendaItemInfo:
         start=meeting.start_utc,
         end=meeting.end_utc,
         platform=meeting.platform,
-        join_available=bool(meeting.join_url),
+        join_available=bool(meeting.join_url and meeting.join_url.strip()),
         account_addresses=list(item.account_addresses),
         marked_for_recording=meeting.marked_for_recording,
         skipped=meeting.skipped,
@@ -316,6 +319,18 @@ def _rule(rule: RuleRecord) -> RuleInfo:
         action=rule.action,
         created_at=rule.created_at,
     )
+
+
+def _instant(moment: datetime) -> datetime:
+    """The moment in UTC. Raises `InvalidRange` for one outside 1970..9000 (or one that cannot
+    be converted, as year 1 at +14:00), which no meeting is near."""
+    try:
+        utc = moment.astimezone(UTC)
+    except OverflowError:
+        raise InvalidRange(_BAD_RANGE) from None
+    if not _EARLIEST <= utc < _LATEST:
+        raise InvalidRange(_BAD_RANGE)
+    return utc
 
 
 def _local_midnight(day: date) -> datetime:
@@ -414,10 +429,10 @@ def agenda(
     empty or longer than 31 days is `invalid_range`."""
     first, last = _default_window(services.clock())
     if start is not None:
-        first = start
-        last = end if end is not None else start + timedelta(days=WINDOW_DAYS)
+        first = _instant(start)
+        last = _instant(end) if end is not None else first + timedelta(days=WINDOW_DAYS)
     elif end is not None:
-        last = end
+        last = _instant(end)
     if last <= first or last - first > timedelta(days=MAX_AGENDA_DAYS):
         raise InvalidRange(_BAD_RANGE)
     return AgendaList(items=[_agenda_item(item) for item in meetings.agenda(first, last)])

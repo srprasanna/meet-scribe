@@ -376,6 +376,102 @@ def test_times_with_other_offsets_are_instants(a: Agenda) -> None:
     assert [item["id"] for item in items] == [meeting]
 
 
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"from": "0001-01-01T00:00:00+14:00", "to": "0001-01-05T00:00:00+14:00"},
+        {"from": "9999-12-31T23:00:00-12:00", "to": "9999-12-31T23:30:00-12:00"},
+        {"from": "9999-12-31T00:00:00Z"},
+        {"to": "0001-01-01T00:00:00+14:00"},
+        {"to": "9999-12-31T23:59:59-12:00"},
+        {"from": "0001-01-02T00:00:00+14:00"},
+        {"from": "9998-12-30T00:00:00-12:00", "to": "9999-01-02T00:00:00-12:00"},
+        {"from": "1969-12-31T00:00:00Z", "to": "1970-01-02T00:00:00Z"},
+        {"from": "8999-12-31T23:00:00Z", "to": "9000-01-01T01:00:00Z"},
+    ],
+)
+def test_an_absurd_range_is_invalid_range_not_a_crash(a: Agenda, params: dict[str, str]) -> None:
+    response = a.client.get("/calendar/agenda", params=params)
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "invalid_range" and body["detail"]
+
+
+def test_the_edges_of_the_allowed_instants_work(a: Agenda) -> None:
+    ok = a.client.get(
+        "/calendar/agenda",
+        params={"from": "1970-01-01T00:00:00Z", "to": "1970-01-02T00:00:00Z"},
+    )
+    late = a.client.get("/calendar/agenda", params={"from": "8999-12-01T00:00:00Z"})
+
+    assert ok.status_code == 200 and late.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("zone", "clock", "included", "left_out"),
+    [
+        # 01:30 on the 15th there: today began at 18:30Z on the 14th.
+        (
+            "Asia/Kolkata",
+            "2026-12-14T20:00:00+00:00",
+            "2026-12-14T19:00:00+00:00",
+            "2026-12-14T12:00:00+00:00",
+        ),
+        # 19:00 on the 13th there: today began at 08:00Z on the 13th.
+        (
+            "America/Los_Angeles",
+            "2026-12-14T03:00:00+00:00",
+            "2026-12-13T10:00:00+00:00",
+            "2026-12-13T05:00:00+00:00",
+        ),
+    ],
+)
+def test_the_default_window_starts_at_the_users_local_midnight(
+    a: Agenda,
+    monkeypatch: pytest.MonkeyPatch,
+    zone: str,
+    clock: str,
+    included: str,
+    left_out: str,
+) -> None:
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    a.services.clock = lambda: datetime.fromisoformat(clock)
+    wanted = a.put("in", start=datetime.fromisoformat(included))
+    a.put("out", start=datetime.fromisoformat(left_out))
+
+    items = a.client.get("/calendar/agenda").json()["items"]
+
+    assert [item["id"] for item in items] == [wanted]
+
+
+def test_a_link_of_blanks_is_not_a_link_to_join(a: Agenda) -> None:
+    a.put("1", join_url="   ")
+
+    (item,) = a.agenda()
+
+    assert item["join_available"] is False
+
+
+def test_a_clear_of_a_rule_mark_through_the_api_stays_cleared(a: Agenda) -> None:
+    meeting = a.put("1", series="series-1")
+    rule = {"scope": "series", "key": "series-1", "action": "auto_record"}
+    a.client.post("/calendar/rules", json=rule)
+    assert a.agenda()[0]["marked_for_recording"] is True
+
+    assert (
+        a.client.put(f"/calendar/meetings/{meeting}/mark", json={"value": False}).status_code == 204
+    )
+    assert a.agenda()[0]["marked_for_recording"] is False
+
+    a.client.post("/calendar/rules", json=rule)  # saved again
+    assert a.agenda()[0]["marked_for_recording"] is False
+    a.meetings.put("1", series="series-1", title="Renamed")  # a sync refreshes it
+    cast(RuleService, a.services.rules).apply_auto_record([meeting])
+    assert a.agenda()[0]["marked_for_recording"] is False
+
+
 # --- Mark and skip. ---
 
 
@@ -827,6 +923,12 @@ def test_the_agenda_item_says_whether_there_is_a_link_and_nothing_more(a: Agenda
     item = _schema(a)["components"]["schemas"]["AgendaItemInfo"]["properties"]
     assert item["join_available"]["type"] == "boolean"
     assert not any("url" in name for name in item)
+
+
+def test_the_schema_has_no_unused_validation_model(a: Agenda) -> None:
+    schemas: dict[str, Any] = _schema(a)["components"]["schemas"]
+    assert "ValidationIssue" not in schemas
+    assert set(schemas["HTTPValidationError"]["properties"]) == {"detail"}
 
 
 def test_a_422_can_be_a_coded_error_or_a_malformed_request(a: Agenda) -> None:

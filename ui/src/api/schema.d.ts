@@ -1326,18 +1326,6 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
-        /**
-         * ValidationIssue
-         * @description One thing wrong with a request, as in FastAPI's own 422: it never repeats a value.
-         */
-        ValidationIssue: {
-            /** Loc */
-            loc: (string | number)[];
-            /** Msg */
-            msg: string;
-            /** Type */
-            type: string;
-        };
         /** VendorInfo */
         VendorInfo: {
             /** Id */
