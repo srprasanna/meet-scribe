@@ -1,0 +1,670 @@
+"""The reminder scheduler (design D7): claims each reminder once, then sends it; one timer thread.
+
+The store is the real calendar store; the notification service is the real one over a fake
+sender, so the in-app fallback is the service's own behaviour.
+"""
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from scribe.core.calendar_types import MeetingRecord, RemindState, RuleAction, RuleScope
+from scribe.core.ports import MAX_NOTIFICATION_ACTIONS, Notification, SendResult
+from scribe.core.reminder_settings import ReminderSettings
+from scribe.core.reminders import (
+    MAX_SLEEP_S,
+    MIN_SLEEP_S,
+    ReminderScheduler,
+    default_wait,
+    plain_title,
+)
+from scribe.core.rules import RuleService
+from scribe.notifications.categories import BUILTIN_CATEGORIES
+from scribe.notifications.service import NotificationService
+from tests.core.meeting_helpers import SECRET_TITLE, SECRET_URL, START, World
+from tests.fakes.notifier import FakeNotifier
+from tests.fakes.settings import FakeSettings
+
+MIN = timedelta(minutes=1)
+UTC_ZONE = ZoneInfo("UTC")
+
+
+def epoch(moment: datetime) -> int:
+    return int(moment.timestamp())
+
+
+class Harness:
+    def __init__(
+        self,
+        world: World,
+        sender: FakeNotifier | None = None,
+        wait: Callable[[float, threading.Event], bool] | None = None,
+    ) -> None:
+        self.world = world
+        self.sender = sender or FakeNotifier()
+        self.settings = FakeSettings()
+        self.events: list[Any] = []
+        self.notifications = NotificationService(
+            self.sender, self.settings, BUILTIN_CATEGORIES, self.events.append, lambda _: None
+        )
+        self.rules = RuleService(world.store, world.meetings, world.notifier, world.clock)
+        self.lead = ReminderSettings(self.settings, world.notifier)
+        self.registered: list[tuple[str, str]] = []
+        self.wait = wait
+        self.scheduler = self.build()
+
+    def build(self) -> ReminderScheduler:
+        extra: dict[str, Any] = {} if self.wait is None else {"wait": self.wait}
+        return ReminderScheduler(
+            self.world.store,
+            self.rules,
+            self.lead,
+            self.notifications,
+            self.world.clock,
+            register_actions=lambda nid, mid: self.registered.append((nid, mid)),
+            local_zone=UTC_ZONE,
+            **extra,
+        )
+
+    def at(self, moment: datetime) -> None:
+        self.world.clock.now = moment
+
+
+@pytest.fixture
+def h(mw: World) -> Harness:
+    return Harness(mw)
+
+
+# --- Shown once. ---
+
+
+def test_reminder_shown_at_lead_time_and_only_once(h: Harness) -> None:
+    meeting = h.world.put(title="Standup")
+    h.at(START - 3 * MIN)
+    assert h.scheduler.run_once() == 0
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (sent,) = h.sender.sent
+    assert sent.title == "Standup"
+    assert sent.body == "Starts at " + START.strftime("%H:%M")
+    assert h.registered == [(f"reminder:{meeting.id}:{epoch(START)}", meeting.id)]
+    h.at(START - 1 * MIN)
+    assert h.scheduler.run_once() == 0
+    assert h.scheduler.run_once() == 0
+    assert len(h.sender.sent) == 1
+    stored = h.world.get(meeting.id)
+    assert stored.remind_state is RemindState.SHOWN
+    assert stored.reminded_for_start_utc == START
+
+
+def test_not_shown_again_by_a_new_scheduler_over_the_same_store(h: Harness) -> None:
+    h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    restarted = h.build()
+    assert restarted.run_once() == 0
+    assert len(h.sender.sent) == 1
+
+
+def test_lead_time_setting_is_used(h: Harness) -> None:
+    h.world.put()
+    h.lead.set_lead_minutes(10)
+    h.at(START - 10 * MIN)
+    assert h.scheduler.run_once() == 1
+
+
+def test_never_rule_means_no_reminder(h: Harness) -> None:
+    h.world.put(series="weekly")
+    h.rules.create(RuleScope.SERIES, "weekly", RuleAction.NEVER)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 0
+    assert h.sender.sent == []
+
+
+def test_claim_happens_before_the_send(h: Harness) -> None:
+    meeting = h.world.put()
+    seen: list[RemindState] = []
+
+    class Peeking(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            seen.append(h.world.get(meeting.id).remind_state)
+            return super().send(notification)
+
+    h.sender = Peeking()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    h.scheduler = h.build()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    assert seen == [RemindState.SHOWN]
+
+
+def test_sender_that_raises_leaves_the_meeting_shown(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The documented trade-off (D7): a reminder lost in a failed send is not repeated."""
+
+    class Raising(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            raise RuntimeError(SECRET_TITLE)
+
+    meeting = h.world.put(title=SECRET_TITLE)
+    h.sender = Raising()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    h.scheduler = h.build()
+    h.at(START - 2 * MIN)
+    with caplog.at_level(logging.DEBUG):
+        assert h.scheduler.run_once() == 0
+    assert h.world.get(meeting.id).remind_state is RemindState.SHOWN
+    assert h.scheduler.run_once() == 0
+    assert "RuntimeError" in caplog.text
+    assert SECRET_TITLE not in caplog.text
+
+
+def test_failing_send_does_not_stop_the_other_reminders(h: Harness) -> None:
+    first = h.world.put("uid-1")
+    h.world.put("uid-2")
+    calls: list[str] = []
+
+    class FailsOnce(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            calls.append(notification.id)
+            if len(calls) == 1:
+                raise RuntimeError("boom")
+            return super().send(notification)
+
+    h.sender = FailsOnce()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    h.scheduler = h.build()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    assert len(calls) == 2
+    assert h.world.get(first.id).remind_state is RemindState.SHOWN
+
+
+def test_register_actions_failure_still_shows_the_reminder(h: Harness) -> None:
+    h.world.put()
+
+    def broken(_nid: str, _mid: str) -> None:
+        raise RuntimeError("no")
+
+    scheduler = ReminderScheduler(
+        h.world.store,
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+        register_actions=broken,
+        local_zone=UTC_ZONE,
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 1
+    assert len(h.sender.sent) == 1
+
+
+def test_register_actions_runs_before_notify(h: Harness) -> None:
+    h.world.put()
+    order: list[str] = []
+
+    class Recording(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            order.append("send")
+            return super().send(notification)
+
+    h.sender = Recording()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    scheduler = ReminderScheduler(
+        h.world.store,
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+        register_actions=lambda _nid, _mid: order.append("register"),
+        local_zone=UTC_ZONE,
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 1
+    assert order == ["register", "send"]
+
+
+def test_without_register_actions_reminders_still_show(h: Harness) -> None:
+    h.world.put()
+    scheduler = ReminderScheduler(
+        h.world.store, h.rules, h.lead, h.notifications, h.world.clock, local_zone=UTC_ZONE
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 1
+
+
+# --- In-app fallback and the category. ---
+
+
+def test_refused_native_notification_becomes_an_in_app_notice(mw: World) -> None:
+    h = Harness(mw, FakeNotifier(result="refused"))
+    meeting = h.world.put(title="Planning", join_url=SECRET_URL)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert notice.category == "reminders"
+    assert notice.title == "Planning"
+    assert notice.key == f"reminder:{meeting.id}:{epoch(START)}"
+    assert [a.id for a in notice.actions] == ["record", "join-record", "snooze", "skip"]
+
+
+def test_server_without_actions_gets_the_in_app_notice_with_all_four(mw: World) -> None:
+    h = Harness(mw, FakeNotifier(actions=False))
+    h.world.put(join_url=SECRET_URL)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert len(notice.actions) == MAX_NOTIFICATION_ACTIONS
+
+
+def test_category_off_shows_nothing_and_claims_nothing(h: Harness) -> None:
+    meeting = h.world.put()
+    h.notifications.set_enabled("reminders", False)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 0
+    assert h.sender.sent == [] and h.notifications.notices() == []
+    stored = h.world.get(meeting.id)
+    assert stored.remind_state is RemindState.PENDING
+    assert stored.reminded_for_start_utc is None
+    # Turned back on within the window: the reminder still comes.
+    h.notifications.set_enabled("reminders", True)
+    h.at(START - 1 * MIN)
+    assert h.scheduler.run_once() == 1
+
+
+def test_updates_category_off_does_not_stop_reminders(h: Harness) -> None:
+    h.world.put()
+    h.notifications.set_enabled("updates", False)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+
+
+# --- What a reminder carries. ---
+
+
+def test_actions_with_a_join_url(h: Harness) -> None:
+    h.world.put(join_url=SECRET_URL)
+    h.at(START - 2 * MIN)
+    h.scheduler.run_once()
+    (sent,) = h.sender.sent
+    assert [(a.id, a.label) for a in sent.actions] == [
+        ("record", "Record"),
+        ("join-record", "Join & record"),
+        ("snooze", "Snooze"),
+        ("skip", "Skip"),
+    ]
+
+
+def test_no_join_action_without_a_join_url(h: Harness) -> None:
+    h.world.put(join_url=None)
+    h.at(START - 2 * MIN)
+    h.scheduler.run_once()
+    (sent,) = h.sender.sent
+    assert [a.id for a in sent.actions] == ["record", "snooze", "skip"]
+
+
+def test_no_url_token_or_secret_in_the_notification_or_logs(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    meeting = h.world.put(title=SECRET_TITLE, join_url=SECRET_URL)
+    h.at(START - 2 * MIN)
+    with caplog.at_level(logging.DEBUG):
+        h.scheduler.run_once()
+    (sent,) = h.sender.sent
+    text = " ".join(
+        [sent.title, sent.body]
+        + [a.id for a in sent.actions]
+        + [a.label for a in sent.actions]
+        + [nid for nid, _ in h.registered]
+    )
+    assert "SECRET-URL" not in text and "https" not in text
+    informative = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    assert not any(SECRET_TITLE in m or "SECRET-URL" in m for m in informative)
+    assert not any(SECRET_TITLE in r.getMessage() for r in caplog.records)
+    assert meeting.id in h.registered[0][0]
+
+
+def test_body_is_the_local_start_time(mw: World) -> None:
+    h = Harness(mw)
+    berlin = ZoneInfo("Europe/Berlin")
+    scheduler = ReminderScheduler(
+        mw.store, h.rules, h.lead, h.notifications, mw.clock, local_zone=berlin
+    )
+    h.world.put()
+    h.at(START - 2 * MIN)
+    scheduler.run_once()
+    (sent,) = h.sender.sent
+    assert sent.body == "Starts at " + START.astimezone(berlin).strftime("%H:%M")
+
+
+def test_body_uses_the_system_zone_by_default(mw: World) -> None:
+    h = Harness(mw)
+    scheduler = ReminderScheduler(mw.store, h.rules, h.lead, h.notifications, mw.clock)
+    h.world.put()
+    h.at(START - 2 * MIN)
+    scheduler.run_once()
+    (sent,) = h.sender.sent
+    assert sent.body == "Starts at " + START.astimezone().strftime("%H:%M")
+
+
+# --- Titles (Review Focus 5). ---
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("\n\u202e" + "x" * 500, "x" * 79 + "…"),
+        ("", "Meeting"),
+        ("  \n\t\r ", "Meeting"),
+        ("\u202e\u2066\u200f", "Meeting"),
+        ("<b>x</b>", "<b>x</b>"),
+        ("a\r\nb\x00c\x1bd\u2028e", "a b c d e"),
+        ("  Weekly   \t sync  ", "Weekly sync"),
+        ("x" * 80, "x" * 80),
+        ("x" * 81, "x" * 79 + "…"),
+        ("Plan 🧑‍💻 review", "Plan 🧑‍💻 review"),
+    ],
+)
+def test_plain_title(raw: str, expected: str) -> None:
+    assert plain_title(raw) == expected
+    assert len(plain_title(raw)) <= 80
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("\n\u202e" + "x" * 500, "x" * 79 + "…"),
+        ("", "Meeting"),
+        ("<b>x</b>", "<b>x</b>"),
+    ],
+)
+def test_notification_title_is_bounded_plain_text(mw: World, raw: str, expected: str) -> None:
+    h = Harness(mw)
+    h.world.put(title=raw)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (sent,) = h.sender.sent
+    assert sent.title == expected
+
+
+# --- Overlap, wake, moves. ---
+
+
+def test_two_meetings_at_one_start_get_two_notifications(h: Harness) -> None:
+    one = h.world.put("uid-1", title="One")
+    two = h.world.put("uid-2", title="Two")
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 2
+    assert sorted(n.title for n in h.sender.sent) == ["One", "Two"]
+    ids = {nid for nid, _ in h.registered}
+    assert ids == {
+        f"reminder:{one.id}:{epoch(START)}",
+        f"reminder:{two.id}:{epoch(START)}",
+    }
+
+
+def test_wake_four_minutes_after_the_start_shows_in_progress(h: Harness) -> None:
+    h.world.put(join_url=SECRET_URL)
+    h.at(START + 4 * MIN)
+    assert h.scheduler.run_once() == 1
+    (sent,) = h.sender.sent
+    assert sent.body == "In progress, started at " + START.strftime("%H:%M")
+    # Snooze is "no later than the start", which has passed: not offered.
+    assert [a.id for a in sent.actions] == ["record", "join-record", "skip"]
+
+
+def test_wake_twenty_five_minutes_after_the_start_shows_nothing(h: Harness) -> None:
+    h.world.put()
+    h.at(START + 25 * MIN)
+    assert h.scheduler.run_once() == 0
+
+
+def test_three_missed_meetings_each_get_an_in_progress_reminder(h: Harness) -> None:
+    for key in ("uid-1", "uid-2", "uid-3"):
+        h.world.put(key)
+    h.at(START + 4 * MIN)
+    assert h.scheduler.run_once() == 3
+    assert all(n.body.startswith("In progress") for n in h.sender.sent)
+
+
+def test_moved_meeting_is_reminded_again(h: Harness) -> None:
+    meeting = h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    later = START + timedelta(hours=1)
+    moved = h.world.put(start=later)
+    assert moved.id == meeting.id
+    assert h.scheduler.run_once() == 0
+    h.at(later - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    assert h.registered[-1] == (f"reminder:{meeting.id}:{epoch(later)}", meeting.id)
+
+
+def test_snoozed_meeting_is_shown_again_at_the_snooze_time(h: Harness) -> None:
+    meeting = h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    assert h.world.store.snooze(meeting.id, START - 1 * MIN)
+    assert h.scheduler.run_once() == 0
+    h.at(START - 1 * MIN)
+    assert h.scheduler.run_once() == 1
+    assert h.scheduler.run_once() == 0
+
+
+# --- The thread. ---
+
+
+class Waits:
+    """A `wait` that records each timeout and tells the test the thread is sleeping."""
+
+    def __init__(self) -> None:
+        self.timeouts: list[float] = []
+        self.sleeping = threading.Event()
+        self._lock = threading.Lock()
+
+    def __call__(self, timeout: float, event: threading.Event) -> bool:
+        with self._lock:
+            self.timeouts.append(timeout)
+        self.sleeping.set()
+        woken = event.wait(5.0)
+        self.sleeping.clear()
+        return woken
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self.timeouts)
+
+    def until(self, predicate: Callable[[], bool], limit: float = 5.0) -> None:
+        deadline = time.monotonic() + limit
+        while not predicate():
+            assert time.monotonic() < deadline, "timed out"
+            time.sleep(0.005)
+
+
+def threaded(mw: World, sender: FakeNotifier | None = None) -> tuple[Harness, Waits]:
+    waits = Waits()
+    return Harness(mw, sender, wait=waits), waits
+
+
+def test_start_runs_a_plan_at_once_then_sleeps(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.world.put()
+    h.at(START - 2 * MIN)
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.count() >= 1)
+        assert len(h.sender.sent) == 1
+    finally:
+        h.scheduler.stop()
+
+
+def test_poke_wakes_the_sleeping_thread(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.at(START - 2 * MIN)
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.count() >= 1 and waits.sleeping.is_set())
+        assert h.sender.sent == []
+        h.world.put()  # a sync added a meeting that is due now
+        h.scheduler.poke()
+        waits.until(lambda: len(h.sender.sent) == 1)
+        waits.until(lambda: waits.count() >= 2)
+    finally:
+        h.scheduler.stop()
+
+
+def test_stop_during_the_wait_returns_and_joins(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.scheduler.start()
+    waits.until(lambda: waits.sleeping.is_set())
+    began = time.monotonic()
+    h.scheduler.stop()
+    assert time.monotonic() - began < 2.0
+    assert not h.scheduler.running
+    h.scheduler.stop()  # idempotent
+
+
+def test_start_is_idempotent(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.scheduler.start()
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.sleeping.is_set())
+        workers = [t for t in threading.enumerate() if t.name == "scribe-reminders"]
+        assert len(workers) == 1
+    finally:
+        h.scheduler.stop()
+    assert not [t for t in threading.enumerate() if t.name == "scribe-reminders"]
+
+
+def test_can_start_again_after_stop(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.scheduler.start()
+    waits.until(lambda: waits.count() >= 1)
+    h.scheduler.stop()
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.count() >= 2)
+        assert h.scheduler.running
+    finally:
+        h.scheduler.stop()
+
+
+def test_sender_raising_does_not_kill_the_loop(mw: World, caplog: pytest.LogCaptureFixture) -> None:
+    class Raising(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            raise RuntimeError(SECRET_TITLE)
+
+    h, waits = threaded(mw, Raising())
+    h.world.put("uid-1")
+    h.at(START - 2 * MIN)
+    with caplog.at_level(logging.DEBUG):
+        h.scheduler.start()
+        try:
+            waits.until(lambda: waits.count() >= 1)
+            h.world.put("uid-2")
+            h.scheduler.poke()
+            waits.until(lambda: waits.count() >= 2)
+            assert h.scheduler.running
+        finally:
+            h.scheduler.stop()
+    assert {RemindState.SHOWN} == {
+        m.remind_state for m in h.world.store.list_meetings(START - MIN, START + MIN)
+    }
+    assert SECRET_TITLE not in caplog.text
+
+
+def test_a_failing_plan_is_logged_by_type_and_the_loop_continues(
+    mw: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    h, waits = threaded(mw)
+    failing = [True]
+    real = h.world.store.list_meetings
+
+    def flaky(start: datetime, end: datetime) -> list[MeetingRecord]:
+        if failing[0]:
+            failing[0] = False
+            raise RuntimeError("SECRET-detail")
+        return real(start, end)
+
+    h.world.store.list_meetings = flaky  # type: ignore[method-assign]
+    h.world.put()
+    h.at(START - 2 * MIN)
+    with caplog.at_level(logging.DEBUG):
+        h.scheduler.start()
+        try:
+            waits.until(lambda: waits.count() >= 1)
+            h.scheduler.poke()
+            waits.until(lambda: len(h.sender.sent) == 1)
+        finally:
+            h.scheduler.stop()
+    assert "RuntimeError" in caplog.text
+    assert "SECRET-detail" not in caplog.text
+    assert waits.timeouts[0] == MAX_SLEEP_S
+
+
+# --- When the thread wakes. ---
+
+
+def test_sleeps_until_the_next_reminder_is_due(h: Harness) -> None:
+    h.world.put()
+    h.at(START - 2 * MIN - timedelta(seconds=30))
+    assert h.scheduler.next_wait() == pytest.approx(30.0)
+
+
+def test_sleep_is_bounded_when_nothing_is_due_soon(h: Harness) -> None:
+    assert h.scheduler.next_wait() == MAX_SLEEP_S
+    h.world.put()
+    h.at(START - timedelta(hours=2))
+    assert h.scheduler.next_wait() == MAX_SLEEP_S
+
+
+def test_no_busy_loop_when_a_due_reminder_cannot_be_shown(h: Harness) -> None:
+    """Category off: the due reminder stays due (unclaimed); the thread must still sleep."""
+    h.world.put()
+    h.notifications.set_enabled("reminders", False)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.next_wait() >= MIN_SLEEP_S
+    h.at(START - 2 * MIN - timedelta(milliseconds=1))
+    assert h.scheduler.next_wait() >= MIN_SLEEP_S
+
+
+def test_thread_uses_the_computed_wait(mw: World) -> None:
+    h, waits = threaded(mw)
+    h.world.put()
+    h.at(START - 2 * MIN - timedelta(seconds=20))
+    h.scheduler.start()
+    try:
+        waits.until(lambda: waits.count() >= 1)
+    finally:
+        h.scheduler.stop()
+    assert waits.timeouts[0] == pytest.approx(20.0)
+
+
+def test_default_wait_returns_when_the_event_is_set() -> None:
+    event = threading.Event()
+    assert default_wait(0.01, event) is False
+    event.set()
+    assert default_wait(5.0, event) is True
+
+
+def test_naive_clock_is_refused(h: Harness) -> None:
+    h.at(datetime(2026, 12, 14, 12, 0))
+    with pytest.raises(ValueError):
+        h.scheduler.run_once()

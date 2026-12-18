@@ -1,0 +1,306 @@
+"""The reminder scheduler (design D7): one timer thread over the pure planner.
+
+`run_once` plans with the current time and, for each reminder due now, first claims it in the
+store (`claim_reminder`: one conditional write, so it is shown at most once per meeting and start,
+across restarts and concurrent callers) and only then sends it through the notification service.
+A send that fails after the claim loses that one reminder rather than repeating it: the trade-off
+D7 chose. With the "reminders" category off nothing is claimed, so turning it back on while a
+reminder is still due shows it.
+
+A reminder's id is `reminder:<meeting_id>:<start_epoch>` (start in whole UTC seconds), so two
+meetings at one start, or one meeting moved to a new start, never share one. The id is passed to
+the notification service as the notice `key`, and to the optional `register_actions(id,
+meeting_id)` hook before sending (wired to `ReminderActions.register` at startup). The title is
+the meeting title as bounded plain text, the body the local start time, and the actions are
+`record`, `join-record` (only when the meeting has a join URL), `snooze` and `skip`. An
+"in progress" reminder has no `snooze`: a snooze ends no later than the start, which has passed,
+so it could only show the reminder again at once. No join URL is ever in the title, the body or an
+action id, and the logs hold meeting ids and exception type names only.
+
+The thread runs `run_once` at start and after every wait. A wait lasts until the next reminder is
+due, at most `MAX_SLEEP_S` (so changed settings or a clock that jumped are seen within a minute)
+and at least `MIN_SLEEP_S` (a reminder that stays due, such as one with the category off, never
+makes it spin). `poke()` ends the wait early: call it when the agenda or the settings change, and
+after a wake. No lock is held while planning or sending: concurrent `run_once` calls are safe
+because the claim decides who shows a reminder.
+"""
+
+import logging
+import threading
+import unicodedata
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta, tzinfo
+from typing import Protocol
+
+from scribe.core.calendar_types import MeetingRecord, RuleRecord
+from scribe.core.meetings import effective_action
+from scribe.core.ports import NotificationAction
+from scribe.core.reminder_plan import IN_PROGRESS_WINDOW, Due, plan
+
+__all__ = [
+    "CATEGORY",
+    "MAX_SLEEP_S",
+    "MAX_TITLE",
+    "MIN_SLEEP_S",
+    "ReminderScheduler",
+    "default_wait",
+    "notification_id",
+    "plain_title",
+    "reminder_actions",
+]
+
+_log = logging.getLogger(__name__)
+
+CATEGORY = "reminders"
+MAX_SLEEP_S = 60.0
+MIN_SLEEP_S = 1.0
+MAX_TITLE = 80
+_FALLBACK_TITLE = "Meeting"
+
+RECORD = NotificationAction("record", "Record")
+JOIN_RECORD = NotificationAction("join-record", "Join & record")
+SNOOZE = NotificationAction("snooze", "Snooze")
+SKIP = NotificationAction("skip", "Skip")
+
+# Bidirectional controls: they can reorder what the user reads.
+_BIDI = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
+)
+
+
+class ReminderStore(Protocol):
+    """What the scheduler uses of the calendar store."""
+
+    def list_meetings(self, start: datetime, end: datetime) -> list[MeetingRecord]: ...
+
+    def claim_reminder(self, meeting_id: str, start: datetime, now: datetime) -> bool: ...
+
+
+class RuleSource(Protocol):
+    """What the scheduler uses of `RuleService`."""
+
+    def list(self) -> list[RuleRecord]: ...
+
+
+class LeadTime(Protocol):
+    """What the scheduler uses of `ReminderSettings`."""
+
+    def lead_minutes(self) -> int: ...
+
+
+class Notifications(Protocol):
+    """What the scheduler uses of `NotificationService`."""
+
+    def is_enabled(self, category: str) -> bool: ...
+
+    def notify(
+        self,
+        category: str,
+        title: str,
+        body: str,
+        actions: Sequence[NotificationAction] = (),
+        page: str | None = None,
+        key: str | None = None,
+    ) -> str: ...
+
+
+def default_wait(timeout: float, event: threading.Event) -> bool:
+    """Sleep up to `timeout` seconds; True if `event` was set (a poke or a stop)."""
+    return event.wait(timeout)
+
+
+def plain_title(title: str) -> str:
+    """The meeting title as one line of plain text, at most `MAX_TITLE` characters.
+
+    Control characters, line breaks and bidirectional controls become spaces, runs of white
+    space become one space, and a longer title is cut with `…`. An empty result is "Meeting".
+    Markup is not interpreted: `<b>x</b>` stays those characters (senders show the title as
+    plain text).
+    """
+    cleaned = "".join(
+        " " if char in _BIDI or unicodedata.category(char) in ("Cc", "Zl", "Zp") else char
+        for char in title
+    )
+    text = " ".join(cleaned.split())
+    if not text:
+        return _FALLBACK_TITLE
+    if len(text) > MAX_TITLE:
+        text = text[: MAX_TITLE - 1].rstrip() + "…"
+    return text
+
+
+def notification_id(meeting_id: str, start: datetime) -> str:
+    """`reminder:<meeting_id>:<start_epoch>`: one per meeting and start."""
+    return f"reminder:{meeting_id}:{int(start.timestamp())}"
+
+
+def reminder_actions(has_join_url: bool, in_progress: bool) -> tuple[NotificationAction, ...]:
+    """Record, Join & record (with a join URL), Snooze (not once started) and Skip."""
+    actions = [RECORD]
+    if has_join_url:
+        actions.append(JOIN_RECORD)
+    if not in_progress:
+        actions.append(SNOOZE)
+    actions.append(SKIP)
+    return tuple(actions)
+
+
+class ReminderScheduler:
+    """Shows each due reminder once; a thread runs it on time (`start`, `stop`, `poke`)."""
+
+    def __init__(
+        self,
+        store: ReminderStore,
+        rules: RuleSource,
+        settings: LeadTime,
+        notifications: Notifications,
+        clock: Callable[[], datetime],
+        wait: Callable[[float, threading.Event], bool] = default_wait,
+        *,
+        register_actions: Callable[[str, str], None] | None = None,
+        local_zone: tzinfo | None = None,
+    ) -> None:
+        """`register_actions(notification_id, meeting_id)` runs before each send. `local_zone`
+        formats the start time; None means the system's zone at the time of sending."""
+        self._store = store
+        self._rules = rules
+        self._settings = settings
+        self._notifications = notifications
+        self._clock = clock
+        self._wait = wait
+        self._register_actions = register_actions
+        self._zone = local_zone
+        self._lifecycle = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+
+    # --- Planning and sending. ---
+
+    def run_once(self) -> int:
+        """Shows every reminder due now; returns how many were shown (natively or in the app).
+
+        Raises what reading the agenda raises, and `ValueError` for a naive clock. A failure to
+        send one reminder is logged and does not stop the others.
+        """
+        now = self._clock()
+        dues = self._plan(now)
+        if not self._notifications.is_enabled(CATEGORY):
+            return 0
+        shown = 0
+        for due, meeting in dues:
+            if due.at > now:
+                continue
+            try:
+                if self._show(due, meeting, now):
+                    shown += 1
+            except Exception as error:
+                _log.warning("A reminder was not shown: %s.", type(error).__name__)
+                _log.debug("Reminder for meeting %s not shown.", due.meeting_id)
+        return shown
+
+    def next_wait(self) -> float:
+        """Seconds until the next reminder is due, from `MIN_SLEEP_S` to `MAX_SLEEP_S`."""
+        now = self._clock()
+        upcoming = [due.at for due, _ in self._plan(now) if due.at > now]
+        if not upcoming:
+            return MAX_SLEEP_S
+        seconds = (min(upcoming) - now).total_seconds()
+        return min(MAX_SLEEP_S, max(MIN_SLEEP_S, seconds))
+
+    def _plan(self, now: datetime) -> list[tuple[Due, MeetingRecord]]:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("the clock must give an aware datetime")
+        lead = timedelta(minutes=self._settings.lead_minutes())
+        # Meetings running now (in-progress reminders) and those due before the next wake.
+        horizon = now + lead + timedelta(seconds=2 * MAX_SLEEP_S)
+        meetings = self._store.list_meetings(now - IN_PROGRESS_WINDOW, horizon)
+        rules = self._rules.list()
+        by_id = {meeting.id: meeting for meeting in meetings}
+        dues = plan(now, meetings, lambda meeting: effective_action(meeting, rules), lead)
+        return [(due, by_id[due.meeting_id]) for due in dues]
+
+    def _show(self, due: Due, meeting: MeetingRecord, now: datetime) -> bool:
+        if not self._store.claim_reminder(due.meeting_id, due.start, now):
+            return False  # shown already, skipped or moved since the plan
+        nid = notification_id(due.meeting_id, due.start)
+        if self._register_actions is not None:
+            try:
+                self._register_actions(nid, due.meeting_id)
+            except Exception as error:
+                # The reminder still matters more than its buttons.
+                _log.warning("Reminder actions were not registered: %s.", type(error).__name__)
+        outcome = self._notifications.notify(
+            CATEGORY,
+            plain_title(meeting.title),
+            self._body(due),
+            reminder_actions(bool(meeting.join_url), due.in_progress),
+            key=nid,
+        )
+        _log.debug("Reminder for meeting %s: %s.", due.meeting_id, outcome)
+        return outcome != "suppressed"
+
+    def _body(self, due: Due) -> str:
+        local = due.start.astimezone(self._zone).strftime("%H:%M")
+        if due.in_progress:
+            return f"In progress, started at {local}"
+        return f"Starts at {local}"
+
+    # --- The thread. ---
+
+    @property
+    def running(self) -> bool:
+        with self._lifecycle:
+            return self._thread is not None
+
+    def start(self) -> None:
+        """Starts the thread, which plans at once. Does nothing if it is running."""
+        with self._lifecycle:
+            if self._thread is not None:
+                return
+            self._stop = threading.Event()
+            self._wake = threading.Event()
+            thread = threading.Thread(
+                target=self._run,
+                args=(self._stop, self._wake),
+                name="scribe-reminders",
+                daemon=True,
+            )
+            self._thread = thread
+            try:
+                thread.start()
+            except BaseException:
+                self._thread = None
+                raise
+
+    def stop(self) -> None:
+        """Stops the thread and waits for it. Does nothing if it is not running."""
+        with self._lifecycle:
+            thread, self._thread = self._thread, None
+            self._stop.set()
+            self._wake.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join()
+
+    def poke(self) -> None:
+        """Plan again now (the agenda or a setting changed, or the device woke)."""
+        with self._lifecycle:
+            wake = self._wake
+        wake.set()
+
+    def _run(self, stop: threading.Event, wake: threading.Event) -> None:
+        while not stop.is_set():
+            wake.clear()  # before planning: a poke during the cycle cuts the next wait short
+            try:
+                self.run_once()
+                delay = self.next_wait()
+            except Exception as error:  # the loop must survive anything a cycle raises
+                _log.warning("Reminder planning failed: %s.", type(error).__name__)
+                delay = MAX_SLEEP_S
+            if stop.is_set():
+                break
+            try:
+                self._wait(delay, wake)
+            except Exception as error:
+                _log.warning("The reminder wait failed: %s.", type(error).__name__)
+                stop.wait(MAX_SLEEP_S)
