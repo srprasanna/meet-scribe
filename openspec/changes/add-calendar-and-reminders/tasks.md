@@ -38,7 +38,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 
 ## 6. Sync
 
-- [ ] 6.1 `Merger`: dedupe key and series key, sources, declined/all-day exclusion, retention of 7 days. Satisfies: The same meeting seen twice appears once; Declined and all-day events are left out. Verify: table-driven tests for every dedupe scenario, including a series across two accounts.
+- [x] 6.1 `Merger`: dedupe key and series key, sources, declined/all-day exclusion, retention of 7 days. Satisfies: The same meeting seen twice appears once; Declined and all-day events are left out. Verify: table-driven tests for every dedupe scenario, including a series across two accounts.
 - [ ] 6.2 `CalendarSyncService` and job kind `calendar.sync` (concurrency 1, no duplicate queueing, per-account failure states, no retry for access revoked, Retry-After). Satisfies: Sync is incremental; Failures of one account do not stop the others. Verify: tests for no change, one change, invalid position with full read, interrupted full read, one account failing, outage, offline.
 - [ ] 6.3 Window handling for Microsoft delta (position stores window end; full read after drift). Satisfies: The agenda covers the next 14 days. Verify: test with a fake clock moving more than a day.
 - [ ] 6.4 Cancelled and moved events update within one sync, clearing skip and mark-by-rule on a time change. Satisfies: Cancelled and moved events update within one sync. Verify: tests for cancel, move, move after skip.

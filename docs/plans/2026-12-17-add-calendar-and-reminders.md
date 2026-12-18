@@ -234,7 +234,7 @@ The spec says what must work; these are inputs it implies but no requirement nam
 
 **Satisfies:** calendar-sync *The same meeting seen twice appears once*; design D6.
 
-**Files:** Create `src/scribe/core/calendar_merge.py`, `tests/core/test_calendar_merge.py`.
+**Files:** Create `src/scribe/providers/_common/merge_keys.py`, `tests/providers/_common/test_merge_keys.py` (ruling R28: core must not import providers).
 
 **Interfaces:** Produces `dedupe_key(ical_uid: str | None, join_url: str | None, account_id: str, event_id: str) -> str` (same rule as Task 9, which now calls this function — move the inline expression there into this module and import it) and `series_key(ical_uid: str | None, series_id: str | None) -> str | None`.
 
