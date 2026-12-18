@@ -213,14 +213,16 @@ def test_backwards_jump_no_wake_and_no_spurious_next_tick() -> None:
 def test_detector_callback_error_does_not_escape_thread() -> None:
     clock = Clock()
 
+    calls = threading.Event()
+
     def boom() -> None:
+        calls.set()
         raise RuntimeError
 
     d = ClockGapDetector(boom, clock, tick_s=0.01, gap_s=0.0)
     d.start()
     clock.advance(100)
-    done = threading.Event()
-    done.wait(0.1)
+    assert calls.wait(2)
     d.stop()
     assert not _detector_threads()
 
@@ -268,3 +270,173 @@ def test_events_after_stop_are_ignored() -> None:
     events.stop()
     power.fire()
     assert calls == []
+
+
+# --- fix round 1 ---
+
+
+def test_backwards_jump_does_not_suppress_events() -> None:
+    events, clock, power, _, _ = make()
+    calls: list[int] = []
+    events.on_wake(lambda: calls.append(1))
+    events.start()
+    power.fire()
+    clock.advance(-3600)
+    power.fire()
+    assert len(calls) == 2
+    clock.advance(10)
+    power.fire()
+    assert len(calls) == 2  # debounced again from the new reference
+    events.stop()
+
+
+@pytest.mark.parametrize("kwargs", [{"tick_s": 0}, {"tick_s": -1.0}, {"gap_s": -0.1}])
+def test_detector_rejects_bad_intervals(kwargs: dict[str, float]) -> None:
+    with pytest.raises(ValueError):
+        ClockGapDetector(lambda: None, Clock(), **kwargs)
+
+
+def _run_with_timeout(fn: object) -> bool:
+    t = threading.Thread(target=fn, daemon=True)  # type: ignore[arg-type]
+    t.start()
+    t.join(2)
+    return not t.is_alive()
+
+
+def test_callback_may_refire_same_kind_and_register_without_deadlock() -> None:
+    events, _, power, _, _ = make()
+    calls: list[str] = []
+
+    def reentrant() -> None:
+        power.fire()  # dropped by the window, must not deadlock
+        events.on_wake(lambda: calls.append("late"))
+        calls.append("first")
+
+    events.on_wake(reentrant)
+    events.start()
+    assert _run_with_timeout(power.fire)
+    assert calls == ["first"]
+    events.stop()
+
+
+def test_stale_reference_after_backwards_jump_never_fires() -> None:
+    clock, fired = Clock(), []
+    d = _detector(clock, fired)
+    d.tick()
+    clock.advance(-3600)
+    d.tick()
+    for _ in range(int((3600 + 90) / 30) + 5):
+        clock.advance(30)
+        d.tick()
+    assert fired == []
+
+
+def test_gap_after_backwards_jump_is_still_detected() -> None:
+    clock, fired = Clock(), []
+    d = _detector(clock, fired)
+    d.tick()
+    clock.advance(-3600)
+    d.tick()
+    clock.advance(100)  # a real sleep right after the correction
+    d.tick()
+    assert fired == [1]
+
+
+def test_detector_thread_survives_raising_callback() -> None:
+    clock = Clock()
+    count = 0
+    second = threading.Event()
+
+    def cb() -> None:
+        nonlocal count
+        count += 1
+        clock.advance(10)
+        if count == 1:
+            raise RuntimeError
+        second.set()
+
+    d = ClockGapDetector(cb, clock, tick_s=0.001, gap_s=0.0)
+    d.start()
+    clock.advance(10)
+    assert second.wait(2)
+    assert len(_detector_threads()) == 1
+    d.stop()
+
+
+def test_handler_called_after_stop_is_ignored() -> None:
+    events, _, power, network, _ = make()
+    calls: list[int] = []
+    events.on_wake(lambda: calls.append(1))
+    events.on_network(lambda: calls.append(2))
+    events.start()
+    wake_handler, net_handler = power._on_event, network._on_event
+    assert wake_handler is not None and net_handler is not None
+    events.stop()
+    wake_handler()
+    net_handler()
+    assert calls == []
+
+
+def test_detector_has_single_owner_and_callback_restored() -> None:
+    clock = Clock()
+    original = lambda: None  # noqa: E731
+    detector = ClockGapDetector(original, clock, tick_s=0.01)
+    one = SystemEvents(FakePowerWatcher(), FakeNetworkWatcher(), detector, clock=clock)
+    two = SystemEvents(FakePowerWatcher(), FakeNetworkWatcher(), detector, clock=clock)
+    assert detector.on_wake is original  # constructing wires nothing
+    one.start()
+    assert detector.on_wake is not original
+    with pytest.raises(RuntimeError):
+        two.start()
+    one.stop()
+    assert detector.on_wake is original
+    two.start()
+    two.stop()
+    assert _detector_threads() == []
+
+
+def test_raising_clock_drops_event_and_logs_type(caplog: pytest.LogCaptureFixture) -> None:
+    class BadClock(Clock):
+        broken = False
+
+        def __call__(self) -> datetime:
+            if self.broken:
+                raise OSError("secret")
+            return super().__call__()
+
+    clock = BadClock()
+    power = FakePowerWatcher()
+    detector = ClockGapDetector(lambda: None, clock, tick_s=0.01)
+    events = SystemEvents(power, FakeNetworkWatcher(), detector, clock=clock)
+    calls: list[int] = []
+    events.on_wake(lambda: calls.append(1))
+    events.start()
+    clock.broken = True
+    with caplog.at_level(logging.INFO):
+        power.fire()  # must not raise
+    assert calls == []
+    assert "OSError" in caplog.text and "secret" not in caplog.text
+    events.stop()
+
+
+def test_watcher_starting_late_is_stopped_when_stop_races() -> None:
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowPower(FakePowerWatcher):
+        def start(self, on_event):  # type: ignore[no-untyped-def]
+            entered.set()
+            release.wait(2)
+            super().start(on_event)
+
+    power = SlowPower()
+    events, _, _, _, _ = make(power=power)
+    starter = threading.Thread(target=events.start)
+    starter.start()
+    assert entered.wait(2)
+    stopper = threading.Thread(target=events.stop)
+    stopper.start()
+    release.set()
+    starter.join(2)
+    stopper.join(2)
+    assert power.stops == 1
+    assert _detector_threads() == []

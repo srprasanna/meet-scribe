@@ -29,7 +29,10 @@ class ClockGapDetector:
         tick_s: float = 30.0,
         gap_s: float = 60.0,
     ) -> None:
+        if tick_s <= 0 or gap_s < 0:
+            raise ValueError("tick_s must be positive and gap_s must not be negative")
         self.on_wake = on_wake
+        self._owned = False
         self._clock = clock
         self._tick_s = tick_s
         self._gap_s = gap_s
@@ -37,6 +40,20 @@ class ClockGapDetector:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lifecycle = threading.Lock()
+
+    def bind(self, on_wake: Callable[[], None]) -> Callable[[], None]:
+        """Take over `on_wake` (single owner). Returns the previous callback for `unbind`."""
+        with self._lifecycle:
+            if self._owned:
+                raise RuntimeError("This clock-gap detector already belongs to a SystemEvents")
+            self._owned = True
+            previous, self.on_wake = self.on_wake, on_wake
+            return previous
+
+    def unbind(self, previous: Callable[[], None]) -> None:
+        with self._lifecycle:
+            self.on_wake = previous
+            self._owned = False
 
     def tick(self) -> None:
         now = self._clock()
@@ -88,10 +105,15 @@ class _Debounced:
             self._callbacks.append(callback)
 
     def fire(self) -> None:
-        now = self._clock()
+        try:
+            now = self._clock()
+        except Exception as exc:  # never raise onto a watcher's foreign thread
+            log.warning("The clock failed for a %s event: %s", self._kind, type(exc).__name__)
+            return
         with self._lock:
             # The window is [last, last + window): an event exactly `window` later fires.
-            if self._last is not None and now - self._last < self._window:
+            # A negative delta (the wall clock moved back) counts as elapsed.
+            if self._last is not None and timedelta(0) <= now - self._last < self._window:
                 return
             self._last = now
             callbacks = list(self._callbacks)
@@ -120,9 +142,9 @@ class SystemEvents:
         self._detector = detector
         self._wake = _Debounced("wake", window, clock)
         self._net = _Debounced("network", window, clock)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._running = False
-        detector.on_wake = self._on_wake_event
+        self._previous: Callable[[], None] | None = None
 
     def on_wake(self, callback: Callable[[], None]) -> None:
         self._wake.add(callback)
@@ -131,25 +153,32 @@ class SystemEvents:
         self._net.add(callback)
 
     def start(self) -> None:
+        """Start the watchers and the detector. A detector serves one `SystemEvents` at a time
+        (a second `start` on a shared detector raises `RuntimeError`)."""
+        # One lock serialises start and stop, so a watcher that starts late is stopped after.
         with self._lock:
             if self._running:
                 return
+            self._previous = self._detector.bind(self._on_wake_event)
             self._running = True
-        self._start_watcher("power", self._power, self._on_wake_event)
-        self._start_watcher("network", self._network, self._on_network_event)
-        self._detector.start()
+            self._start_watcher("power", self._power, self._on_wake_event)
+            self._start_watcher("network", self._network, self._on_network_event)
+            self._detector.start()
 
     def stop(self) -> None:
         with self._lock:
             if not self._running:
                 return
             self._running = False
-        self._detector.stop()
-        for kind, watcher in (("power", self._power), ("network", self._network)):
-            try:
-                watcher.stop()
-            except Exception as exc:
-                log.warning("Stopping the %s watcher failed: %s", kind, type(exc).__name__)
+            self._detector.stop()
+            if self._previous is not None:
+                self._detector.unbind(self._previous)
+                self._previous = None
+            for kind, watcher in (("power", self._power), ("network", self._network)):
+                try:
+                    watcher.stop()
+                except Exception as exc:
+                    log.warning("Stopping the %s watcher failed: %s", kind, type(exc).__name__)
 
     @staticmethod
     def _start_watcher(
