@@ -55,7 +55,7 @@ DEFAULT_AUTHORITY = "common"
 SCOPES = ("Calendars.Read", "User.Read", "offline_access")
 CAPABILITIES = frozenset({"delta-sync", "multiple-calendars", "join-link-data", "response-status"})
 
-_PAGE_SIZE = "odata.maxpagesize=100"
+_PAGE_SIZE = 'odata.maxpagesize=100, outlook.timezone="UTC"'
 _MAX_DRIFT = timedelta(days=1)
 _CALENDAR_PAGES = 10
 _END_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -70,6 +70,9 @@ _CODE_RE = re.compile(r"^\s*AADSTS(\d+)")
 _ADMIN_CONSENT = frozenset({"65001", "90094"})
 _BLOCKED = frozenset({"53003"})
 _REVOKED = frozenset({"70008", "50173"})
+# Graph's 410 codes for delta state that is gone (compared lower-cased).
+_EXPIRED_STATE = frozenset({"syncstatenotfound", "resyncrequired", "errorsyncstatenotfound"})
+_UNSAFE_URL = re.compile(r"[\x00-\x20\x7f\\]")
 
 _RESPONSES = {
     "accepted": ResponseStatus.ACCEPTED,
@@ -239,11 +242,8 @@ class MicrosoftCalendar(CalendarProvider):
         error = body.get("error")
         if status == 410:
             code = _obj(error).get("code")
-            return (
-                VendorProblem.POSITION_INVALID
-                if code == "syncStateNotFound"
-                else VendorProblem.OTHER
-            )
+            known = isinstance(code, str) and code.lower() in _EXPIRED_STATE
+            return VendorProblem.POSITION_INVALID if known else VendorProblem.OTHER
         codes = _aad_codes(body)
         if codes & _ADMIN_CONSENT:
             return VendorProblem.ADMIN_CONSENT_REQUIRED
@@ -280,7 +280,7 @@ def _graph_url(url: str) -> str:
     """`url` if it is a Graph address; a link anywhere else would be sent the access token."""
     try:
         parts = urlsplit(url)
-        ok = (
+        ok = _UNSAFE_URL.search(url) is None and (
             parts.scheme == "https"
             and parts.hostname == _GRAPH_HOST
             and parts.port is None

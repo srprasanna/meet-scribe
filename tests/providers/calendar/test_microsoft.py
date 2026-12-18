@@ -341,6 +341,18 @@ def test_a_time_zone_other_than_utc_is_converted() -> None:
     assert event.start == datetime(2026, 12, 17, 10, 0, tzinfo=UTC)
 
 
+def test_an_event_in_a_windows_zone_is_skipped_and_the_sync_still_succeeds() -> None:
+    body = deepcopy(recording("first_sync")["body"])
+    odd = deepcopy(body["value"][0])
+    odd["id"] = "AAMkADwindows="
+    for key in ("start", "end"):
+        odd[key]["timeZone"] = "Pacific Standard Time"
+    body["value"].insert(0, odd)
+    provider, account, calendar = _provider(_serving(body))
+    result = provider.sync(account, calendar, None, WINDOW)
+    assert [e.event_id for e in result.events] == ["AAMkADkeep="]
+
+
 # --- Problems ---
 
 _TOKEN_CASES = [
@@ -384,9 +396,26 @@ def test_429_and_503_are_rate_limiting_with_the_retry_after(name: str) -> None:
     assert caught.value.retry_after == float(recording(name)["headers"]["Retry-After"])  # type: ignore[attr-defined]
 
 
-def test_410_sync_state_not_found_is_an_invalid_position_and_another_410_is_not() -> None:
-    provider, account, calendar = _provider(_graph("invalid_position"))
-    assert provider.sync(account, calendar, POSITION, WINDOW).full is True
+@pytest.mark.parametrize(
+    "code", ["syncStateNotFound", "resyncRequired", "SyncStateNotFound", "ErrorSyncStateNotFound"]
+)
+def test_a_410_for_expired_delta_state_leads_to_a_full_read(code: str) -> None:
+    gone = {"error": {"code": code, "message": VENDOR_TEXT}}
+    full = recording("first_sync")["body"]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if "$deltatoken" in str(request.url):
+            return httpx2.Response(410, json=gone)
+        return httpx2.Response(200, json=full)
+
+    calls = Calls(httpx2.MockTransport(handler))
+    provider, account, calendar = _provider(calls)
+    result = provider.sync(account, calendar, POSITION, WINDOW)
+    assert result.full is True and [e.event_id for e in result.events] == ["AAMkADkeep="]
+    assert [r.url.params.get("$deltatoken") for r in calls.requests] == ["synthetic-token-1", None]
+
+
+def test_another_410_is_not_an_invalid_position() -> None:
     gone = {"error": {"code": "ErrorItemNotFound", "message": VENDOR_TEXT}}
     provider, account, calendar = _provider(
         httpx2.MockTransport(lambda r: httpx2.Response(410, json=gone))
@@ -394,6 +423,71 @@ def test_410_sync_state_not_found_is_an_invalid_position_and_another_410_is_not(
     with pytest.raises(VendorFailed) as caught:
         provider.sync(account, calendar, None, WINDOW)
     assert caught.value.problem is VendorProblem.OTHER  # type: ignore[attr-defined]
+
+
+# --- Links to other hosts (the access token must never follow one) ---
+
+HOSTILE = [
+    "https://graph.microsoft.com.evil.com/x",
+    "http://graph.microsoft.com/x",
+    "https://graph.microsoft.com@evil.com/",
+    "https://evil.com/?graph.microsoft.com",
+    "https://evil.com\\@graph.microsoft.com/",
+    "https://graph.microsoft.com:8443/x",
+]
+
+
+def _only_graph_gets_the_token(calls: Calls) -> None:
+    for request in calls.requests:
+        if "Authorization" in request.headers:
+            assert request.url.scheme == "https"
+            assert request.url.host == "graph.microsoft.com" and request.url.port is None
+            assert request.url.path.startswith("/v1.0/")
+
+
+def _no_link_text(error: BaseException, url: str) -> None:
+    text = str(error) + repr(error) + repr(error.args)
+    assert url not in text and "evil" not in text and "8443" not in text
+
+
+@pytest.mark.parametrize("url", HOSTILE)
+def test_a_stored_position_with_another_host_is_dropped_for_a_full_read(url: str) -> None:
+    calls = _graph("first_sync")
+    provider, account, calendar = _provider(calls)
+    result = provider.sync(account, calendar, f"delta|2026-12-31T09:00:00Z|{url}", WINDOW)
+    assert result.full is True
+    _only_graph_gets_the_token(calls)
+    assert all("$deltatoken" not in str(r.url) for r in calls.requests)
+
+
+@pytest.mark.parametrize("url", HOSTILE)
+@pytest.mark.parametrize("key", ["@odata.nextLink", "@odata.deltaLink"])
+def test_an_events_page_linking_to_another_host_fails_and_is_not_followed(
+    url: str, key: str
+) -> None:
+    body = deepcopy(recording("first_sync")["body"])
+    del body["@odata.deltaLink"]
+    body[key] = url
+    calls = _serving(body)
+    provider, account, calendar = _provider(calls)
+    with pytest.raises(VendorFailed) as caught:
+        provider.sync(account, calendar, None, WINDOW)
+    _no_link_text(caught.value, url)
+    _only_graph_gets_the_token(calls)
+    assert len(calls.requests) == 1
+
+
+@pytest.mark.parametrize("url", HOSTILE)
+def test_a_calendar_list_linking_to_another_host_fails_and_is_not_followed(url: str) -> None:
+    body = deepcopy(recording("calendars")["body"])
+    body["@odata.nextLink"] = url
+    calls = _serving(body)
+    provider, account, _ = _provider(calls)
+    with pytest.raises(VendorFailed) as caught:
+        provider.list_calendars(account)
+    _no_link_text(caught.value, url)
+    _only_graph_gets_the_token(calls)
+    assert len(calls.requests) == 1
 
 
 # --- Headers and logging ---
@@ -411,7 +505,7 @@ def test_authorization_and_prefer_are_sent_and_never_logged(
     assert len(graph) == 2
     for request in graph:
         assert request.headers["Authorization"] == "Bearer stored-access-token"
-        assert request.headers["Prefer"] == "odata.maxpagesize=100"
+        assert request.headers["Prefer"] == 'odata.maxpagesize=100, outlook.timezone="UTC"'
     # httpx2's own INFO line holds the URL; the app silences that logger (scribe.logs.setup).
     ours = [r for r in caplog.records if r.name.startswith("scribe")]
     assert ours
@@ -419,6 +513,7 @@ def test_authorization_and_prefer_are_sent_and_never_logged(
     for secret in (
         "stored-access-token",
         "odata.maxpagesize",
+        "outlook.timezone",
         "Synthetic meeting",
         "synthetic-token",
         "teams.microsoft.com",
