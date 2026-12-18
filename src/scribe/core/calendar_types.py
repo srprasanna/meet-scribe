@@ -93,6 +93,20 @@ class ChangeSummary:
     deleted: frozenset[str] = frozenset()
 
 
+@dataclass(frozen=True)
+class NewPosition:
+    """A calendar's sync position to save with the events read from the previous one.
+
+    `position` is the vendor's opaque delta link or sync token (None: none to keep); `kind` is
+    stored as empty when None. `through` is the window end a full read covered; None keeps the
+    stored value (a delta read does not move it).
+    """
+
+    position: str | None = field(repr=False)
+    kind: str | None = None
+    through: datetime | None = None
+
+
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -345,6 +359,7 @@ __all__ = [
     "Grant",
     "MarkedBy",
     "MeetingRecord",
+    "NewPosition",
     "Platform",
     "ProviderProblem",
     "RawCalendar",

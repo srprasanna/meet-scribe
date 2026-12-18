@@ -10,7 +10,8 @@ are not relied on: children are deleted explicitly, and a meeting left with no s
 
 from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime
-from typing import Literal
+from enum import Enum
+from typing import Final, Literal
 from uuid import uuid4
 
 from sqlalchemy import delete, func, insert, literal_column, or_, select, update
@@ -23,6 +24,7 @@ from scribe.core.calendar_types import (
     ChangeSummary,
     MarkedBy,
     MeetingRecord,
+    NewPosition,
     RemindState,
     RuleAction,
     RuleRecord,
@@ -41,6 +43,14 @@ from scribe.storage.models import (
 )
 
 _CHUNK = 500
+
+
+class _Unchecked(Enum):
+    UNCHECKED = "unchecked"
+
+
+UNCHECKED: Final = _Unchecked.UNCHECKED
+"""`expected_position` not given: the stored position is not compared."""
 
 
 class AccountExists(Exception):
@@ -152,6 +162,35 @@ def _watched(session: Session, account_id: str, calendar_id: str) -> bool:
         )
     )
     return watched is True and _writable(session, account_id)
+
+
+def _position_is(
+    session: Session, account_id: str, calendar_id: str, expected: str | _Unchecked | None
+) -> bool:
+    """Whether the calendar's stored position is still `expected` (always, if unchecked)."""
+    if expected is UNCHECKED:
+        return True
+    stored = session.scalar(
+        select(WatchedCalendarRow.position).where(
+            WatchedCalendarRow.account_id == account_id,
+            WatchedCalendarRow.calendar_id == calendar_id,
+        )
+    )
+    return stored == expected
+
+
+def _save_position(session: Session, account_id: str, calendar_id: str, new: NewPosition) -> None:
+    values: dict[str, object] = {"position": new.position, "position_kind": new.kind or ""}
+    if new.through is not None:
+        values["synced_through"] = _text(new.through)
+    session.execute(
+        update(WatchedCalendarRow)
+        .where(
+            WatchedCalendarRow.account_id == account_id,
+            WatchedCalendarRow.calendar_id == calendar_id,
+        )
+        .values(**values)
+    )
 
 
 def _drop_sources(session: Session, account_id: str, calendar_ids: Collection[str]) -> list[str]:
@@ -409,15 +448,20 @@ class CalendarStore:
         position: str | None,
         kind: str | None,
         through: datetime | None,
-    ) -> None:
+        *,
+        expected_position: str | _Unchecked | None = UNCHECKED,
+    ) -> bool:
         """Saves the vendor's opaque position. The kind is stored as empty when there is none.
-        Nothing is written for a calendar that is not watched or an account that is gone or being
-        removed.
+        Nothing is written for a calendar that is not watched, an account that is gone or being
+        removed, or, when `expected_position` is given, a calendar whose stored position is no
+        longer that one (compare-and-set, in the same transaction). True if it was written.
         """
         stamp = _optional_text(through)
         with self._db.session() as session:
-            if not _watched(session, account_id, calendar_id):
-                return
+            if not _watched(session, account_id, calendar_id) or not _position_is(
+                session, account_id, calendar_id, expected_position
+            ):
+                return False
             session.execute(
                 update(WatchedCalendarRow)
                 .where(
@@ -426,6 +470,7 @@ class CalendarStore:
                 )
                 .values(position=position, position_kind=kind or "", synced_through=stamp)
             )
+            return True
 
     def apply_events(
         self,
@@ -436,6 +481,8 @@ class CalendarStore:
         *,
         replace_all: bool,
         now: datetime | None = None,
+        expected_position: str | _Unchecked | None = UNCHECKED,
+        position: NewPosition | None = None,
     ) -> ChangeSummary:
         """Merges one calendar's events into the meetings, in one transaction.
 
@@ -448,7 +495,15 @@ class CalendarStore:
         differing calendars do not overwrite each other on every sync. Nothing is written for a
         calendar that is not watched, or an account that is gone or being removed (checked in the
         same transaction as the writes).
+
+        `expected_position` is the stored position the read started from: when given, nothing is
+        written (an empty summary) unless the calendar's position is still that one, so that a
+        read from before an unwatch and a watch again (which cleared it) cannot write back.
+        `position`, when given, is saved in the same transaction.
         """
+        through = position.through if position is not None else None
+        if through is not None:
+            _text(through)  # refuses a naive time before any write
         stamp = _text(now or datetime.now(UTC))
         prepared = {
             e.event_id: (e, _text(e.start), _fields(e)) for e in upserts
@@ -459,8 +514,12 @@ class CalendarStore:
             MeetingSourceRow.calendar_id == calendar_id,
         )
         with self._db.session() as session:
-            if not _watched(session, account_id, calendar_id):
+            if not _watched(session, account_id, calendar_id) or not _position_is(
+                session, account_id, calendar_id, expected_position
+            ):
                 return ChangeSummary()
+            if position is not None:
+                _save_position(session, account_id, calendar_id, position)
             lost: set[str] = set()  # meetings that lost a source
             gained: set[str] = set()  # meetings that gained or were rewritten
             if replace_all:
