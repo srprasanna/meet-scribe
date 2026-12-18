@@ -1,8 +1,10 @@
 """In-app-only notices (ruling R35): they never reach the sender."""
 
-from scribe.core.ports import NotificationAction
+import pytest
+
+from scribe.core.ports import Notification, NotificationAction, SenderCapabilities, SendResult
 from scribe.notifications.categories import BUILTIN_CATEGORIES
-from scribe.notifications.service import NotificationService
+from scribe.notifications.service import NotificationService, UnknownCategory
 from tests.fakes.notifier import FakeNotifier
 from tests.fakes.settings import FakeSettings
 
@@ -40,13 +42,31 @@ def test_in_app_only_keeps_page_actions_and_handlers() -> None:
     assert runs == ["x"]
 
 
-def test_in_app_only_respects_a_category_that_is_off() -> None:
+def test_in_app_only_is_shown_even_when_the_category_is_off() -> None:
+    """It answers the user's own click, so the category does not gate it."""
     sender = FakeNotifier()
     svc = service(sender)
     svc.set_enabled("reminders", False)
-    assert svc.notify("reminders", "t", URL, in_app_only=True) == "suppressed"
-    assert svc.notices() == []
+    assert svc.notify("reminders", "t", URL, in_app_only=True) == "in_app"
+    assert [n.body for n in svc.notices()] == [URL]
     assert sender.sent == []
+
+
+def test_in_app_only_still_refuses_an_unknown_category() -> None:
+    with pytest.raises(UnknownCategory):
+        service(FakeNotifier()).notify("nope", "t", "b", in_app_only=True)
+
+
+def test_in_app_only_never_asks_the_sender_anything() -> None:
+    class Hostile(FakeNotifier):
+        def capabilities(self) -> SenderCapabilities:
+            raise AssertionError("capabilities asked")
+
+        def send(self, notification: Notification) -> SendResult:
+            raise AssertionError("send called")
+
+    svc = service(Hostile())
+    assert svc.notify("reminders", "t", URL, in_app_only=True) == "in_app"
 
 
 def test_in_app_only_replaces_by_key_and_redacts() -> None:

@@ -8,16 +8,25 @@ anything, and no action ever creates a rule.
 
 - `record`: marks the meeting (by the user).
 - `join-record`: marks the meeting first, then opens the meeting's join URL as it is at click
-  time (never carried in an action id or notification text). If the browser does not open, the
-  meeting stays marked and an in-app-only notice ("The link did not open") shows the address for
-  copying; the address never goes to a native notification. A meeting without a join URL is
-  marked and nothing opens (the scheduler does not offer the button then).
-- `snooze`: the reminder is due again at `min(now + 1 minute, start)`, and the scheduler is poked.
+  time (never carried in an action id or notification text). The meeting stays marked whatever
+  happens next, and the notice is in-app only (never a native notification) and shows whatever
+  the category's setting, as it answers the click. If the opener refuses the address
+  (`ValueError`: not https, control characters, too long) the notice has a fixed text and no
+  address, which is not trusted enough to show. If the browser fails to launch (`OSError` or
+  anything else) the notice, "The link did not open", shows the exact address for copying: it
+  passed the opener's checks, so it is bounded. A meeting without a join URL is marked and
+  nothing opens (the scheduler does not offer the button then).
+- `snooze`: the reminder is due again at `min(now + 1 minute, start)`, and the scheduler is
+  poked. At or after the start it does nothing: a snooze ends no later than the start.
 - `skip`: the meeting's reminder is skipped, and the scheduler is poked.
 
 Each handler acts once: a second click (the in-app banner can run a handler twice under
 concurrent clicks) finds it spent and does nothing. A meeting that has gone since the reminder
-is a quiet no-op. Logs hold meeting ids and exception type names only, never titles or links.
+is a quiet no-op.
+
+Wiring (Task 34): `handlers_for` is passed to the scheduler as `action_handlers`, and
+`scheduler.poke` is bound late to the `poke` argument, because the two refer to each other.
+Logs hold meeting ids and exception type names only, never titles or links.
 """
 
 import logging
@@ -38,6 +47,7 @@ LINK_FAILED_TITLE = "The link did not open"
 SNOOZE_FOR = timedelta(minutes=1)
 _CATEGORY = "reminders"
 _COPY_NOTE = "Copy this address into your browser: "
+_REFUSED_BODY = "This meeting's link is not a safe web address, so it was not opened."
 
 
 class ActionMeetings(Protocol):
@@ -131,16 +141,19 @@ class ReminderActions:
             return
         try:
             self._opener.open(url)
-        except Exception as error:  # OSError, or a refused URL (ValueError): same outcome
+        except ValueError as error:  # the opener refused the address: never echo it
+            _log.warning("A meeting link was refused: %s.", type(error).__name__)
+            self._link_failed(meeting_id, _REFUSED_BODY)
+        except Exception as error:  # OSError, or any launch failure: the address passed its checks
             _log.warning("A meeting link did not open: %s.", type(error).__name__)
-            self._link_failed(meeting_id, url)
+            self._link_failed(meeting_id, _COPY_NOTE + url)
 
-    def _link_failed(self, meeting_id: str, url: str) -> None:
+    def _link_failed(self, meeting_id: str, body: str) -> None:
         try:
             self._notifications.notify(
                 _CATEGORY,
                 LINK_FAILED_TITLE,
-                _COPY_NOTE + url,
+                body,
                 page="/agenda",
                 key=f"link-failed:{meeting_id}",
                 in_app_only=True,
@@ -154,6 +167,8 @@ class ReminderActions:
             _log.debug("Reminder action on meeting %s: it is gone.", meeting_id)
             return
         now = self._clock()
+        if now >= meeting.start_utc:
+            return  # started: a snooze would show the reminder again at once
         until = min(now + SNOOZE_FOR, meeting.start_utc)
         if self._store.snooze(meeting_id, until):  # False: gone, or skipped since
             self._changed()
@@ -177,7 +192,10 @@ class ReminderActions:
 class _Once:
     """Runs its action the first time it is called; later and concurrent calls do nothing.
 
-    If the action raises, it can be tried again (nothing was done)."""
+    The lock is held while the action runs (one lock per handler, so other reminders are not
+    held up): that is what makes a concurrent second click wait and then find it spent, and a
+    failed attempt, which leaves it unspent, retryable. The cost is that a slow action (a
+    browser launch) holds the second click for its duration."""
 
     def __init__(self, action: Callable[[], None]) -> None:
         self._action = action

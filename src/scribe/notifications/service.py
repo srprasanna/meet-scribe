@@ -160,12 +160,16 @@ class NotificationService:
         `actions`, else `ValueError`); they take precedence over `register_action`'s.
 
         `in_app_only` skips the sender entirely: the notice is shown in the app only, for text
-        that must not leave it (a link to copy). The category still applies."""
+        that must not leave it (a link to copy). Such a notice answers the user's own action, not an
+        unsolicited event, so the category's on/off setting does not gate it; the category id
+        only groups it (an unknown id is still an error)."""
         wanted = tuple(actions)
         own = dict(handlers or {})
         if not own.keys() <= {a.id for a in wanted}:
             raise ValueError("A handler is given for an action the notification does not have")
-        if not self.is_enabled(category):
+        if in_app_only:
+            self._category(category)  # an unknown id is still an error
+        elif not self.is_enabled(category):
             return "suppressed"
         title, body = self._redact(title), self._redact(body)
         notification = Notification(uuid.uuid4().hex, title, body, wanted)

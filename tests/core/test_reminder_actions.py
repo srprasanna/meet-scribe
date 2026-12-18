@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import scribe
-from scribe.core.calendar_types import MarkedBy, RemindState, RuleAction, RuleScope
+from scribe.core.calendar_types import MarkedBy, RemindState
 from scribe.core.meetings import effective_action
 from scribe.core.reminder_actions import ReminderActions
 from scribe.core.reminder_plan import plan
@@ -402,7 +402,6 @@ def test_no_rule_is_created_by_any_action(s: Setup) -> None:
     for action in ACTIONS:
         s.handlers(meeting.id)[action]()
     assert s.rules.list() == []
-    assert RuleAction and RuleScope  # rules exist only through an explicit call
 
 
 def test_nothing_under_src_imports_audio_or_capture_and_no_recording_api() -> None:
@@ -419,3 +418,140 @@ def test_nothing_under_src_imports_audio_or_capture_and_no_recording_api() -> No
                 assert not any(b in name.lower() for b in banned), (path, name)
     for attr in ("record", "start_recording", "stop_recording", "capture"):
         assert not hasattr(ReminderActions, attr)
+
+
+# --- Review round 1 (R36). ---
+
+SAFE_BODY = "This meeting's link is not a safe web address, so it was not opened."
+REFUSED = [
+    "http://insecure.example.com/x",
+    "javascript:alert(1)",
+    "https://a.example/\u202eevil\nline2",
+    "https://a.example/" + "x" * 50_000,
+]
+
+
+@pytest.mark.parametrize("bad", REFUSED)
+def test_refused_url_gets_a_fixed_notice_without_the_address(mw: World, bad: str) -> None:
+    sender = FakeNotifier()
+    s = Setup(mw, sender=sender)
+    meeting = mw.put(join_url=bad)
+    s.handlers(meeting.id)["join-record"]()
+    assert mw.get(meeting.id).marked_for_recording
+    (notice,) = s.service.notices()
+    assert notice.body == SAFE_BODY
+    assert bad not in notice.title + notice.body
+    assert sender.sent == []
+    assert s.opener.urls == []
+
+
+def test_launch_failure_shows_the_exact_url(mw: World) -> None:
+    long_url = "https://a.example/" + "x" * 5000
+    s = Setup(mw, opener=FakeUrlOpener(error=OSError("no browser")))
+    meeting = mw.put(join_url=long_url)
+    s.handlers(meeting.id)["join-record"]()
+    (notice,) = s.service.notices()
+    assert notice.body.endswith(long_url)
+    assert notice.page == "/agenda"
+
+
+def test_link_notice_shows_with_the_reminders_category_off(mw: World) -> None:
+    s = Setup(mw, opener=FakeUrlOpener(error=OSError("x")))
+    s.service.set_enabled("reminders", False)
+    meeting = mw.put(join_url=URL)
+    s.handlers(meeting.id)["join-record"]()
+    assert [n.title for n in s.service.notices()] == ["The link did not open"]
+
+
+def test_suppressed_notice_result_does_not_raise(mw: World) -> None:
+    class Quiet(NotificationService):
+        def notify(self, *args: Any, **kwargs: Any) -> Any:
+            return "suppressed"
+
+    s = Setup(mw, opener=FakeUrlOpener(error=OSError("x")))
+    s.actions._notifications = Quiet(  # pyright: ignore[reportPrivateUsage]
+        s.sender, s.settings, BUILTIN_CATEGORIES, lambda _: None, lambda _: None
+    )
+    meeting = mw.put(join_url=URL)
+    s.handlers(meeting.id)["join-record"]()
+    assert mw.get(meeting.id).marked_for_recording
+
+
+def test_notify_raising_in_the_link_path_is_contained(mw: World) -> None:
+    class Broken(NotificationService):
+        def notify(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("boom " + URL)
+
+    s = Setup(mw, opener=FakeUrlOpener(error=OSError("x")))
+    s.actions._notifications = Broken(  # pyright: ignore[reportPrivateUsage]
+        s.sender, s.settings, BUILTIN_CATEGORIES, lambda _: None, lambda _: None
+    )
+    meeting = mw.put(join_url=URL)
+    s.handlers(meeting.id)["join-record"]()
+    assert mw.get(meeting.id).marked_for_recording
+
+
+def test_opener_failure_logs_no_url_fragment(mw: World, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("DEBUG")
+    s = Setup(mw, opener=FakeUrlOpener(error=OSError("failed " + URL)))
+    meeting = mw.put(join_url=URL)
+    s.handlers(meeting.id)["join-record"]()
+    assert "ABC-SECRET" not in caplog.text and "teams.microsoft" not in caplog.text
+
+
+def test_skip_and_snooze_announce_reminders(s: Setup) -> None:
+    a = s.world.put("a")
+    b = s.world.put("b")
+    s.at(START - 10 * MIN)
+    s.handlers(a.id)["snooze"]()
+    assert s.world.notifier.areas.count("reminders") == 1
+    s.handlers(b.id)["skip"]()
+    assert s.world.notifier.areas.count("reminders") == 2
+
+
+@pytest.mark.parametrize("offset", [timedelta(0), timedelta(seconds=1)])
+def test_snooze_at_or_after_the_start_does_nothing(s: Setup, offset: timedelta) -> None:
+    meeting = s.world.put()
+    s.at(START + offset)
+    s.handlers(meeting.id)["snooze"]()
+    assert s.pokes == 0
+    assert s.world.get(meeting.id).remind_state is not RemindState.SNOOZED
+
+
+def test_snooze_on_a_skipped_meeting_does_not_poke(s: Setup) -> None:
+    meeting = s.world.put()
+    s.at(START - 10 * MIN)
+    s.handlers(meeting.id)["skip"]()
+    pokes = s.pokes
+    s.handlers(meeting.id)["snooze"]()
+    assert s.pokes == pokes
+
+
+def test_a_failed_first_click_can_be_retried_and_acts_once(mw: World) -> None:
+    class Flaky:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+            self.fail = True
+
+        def get(self, meeting_id: str) -> Any:
+            if self.fail:
+                self.fail = False
+                raise RuntimeError("busy")
+            return self.inner.get(meeting_id)
+
+        def mark(self, meeting_id: str, marked: bool) -> None:
+            self.inner.mark(meeting_id, marked)
+
+        def skip(self, meeting_id: str, skipped: bool) -> None:
+            self.inner.skip(meeting_id, skipped)
+
+    s = Setup(mw)
+    meeting = mw.put(join_url=URL)
+    s.actions._meetings = Flaky(mw.meetings)  # pyright: ignore[reportPrivateUsage]
+    handler = s.handlers(meeting.id)["join-record"]
+    with pytest.raises(RuntimeError):
+        handler()
+    handler()
+    handler()
+    assert s.opener.urls == [URL]
+    assert mw.notifier.areas.count("agenda") == 2  # mark ran on both attempts, open once
