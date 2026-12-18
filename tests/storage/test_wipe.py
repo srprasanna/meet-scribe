@@ -314,12 +314,18 @@ def test_what_belongs_to_a_remaining_database_stays_with_it(
 def test_no_database_is_made_beside_a_journal_that_remains(
     services: Services, root: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
 ) -> None:
-    kept = write(root / "db" / f"scribe.db{suffix}")
+    kept = root / "db" / f"scribe.db{suffix}"
     fail_removal(monkeypatch, kept)
-    # Removing calendar accounts reads the open database first, and SQLite would take the planted
-    # file for this database's own hot journal and consume it; a journal that really remains is
-    # one the removal below could not delete, which is what this test is about.
-    services.calendar_accounts = None
+    # Planted once the database is closed for the removal: a journal there before that would be
+    # read as this database's own when delete-all reads it (to remove calendar accounts) and be
+    # played back, as SQLite does; what this test is about is one the removal cannot delete.
+    close = services.db.close
+
+    def close_then_plant() -> None:
+        close()
+        write(kept)
+
+    monkeypatch.setattr(services.db, "close", close_then_plant)
     result = delete_all(services)
     assert (result.ok, result.remaining) == (False, [f"db/scribe.db{suffix}"])
     # SQLite would play it into the new database.

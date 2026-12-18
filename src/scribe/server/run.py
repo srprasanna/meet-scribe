@@ -95,6 +95,7 @@ def _shut_down(services: Services, logs: LoggingHandle) -> None:
         # Watchers, the reminder thread and sign-ins: before what they send through stops.
         ("calendar", services.stop_calendar),
         ("notifications", services.sender.close if services.sender else lambda: None),
+        ("startup", services.stop_startup),  # the runner must not start after it stopped
         ("jobs", services.jobs.stop),  # before the database it uses is closed
         ("calendar client", services.close_calendar_http),  # no sync uses it any more
         ("database", services.db.close),
@@ -139,10 +140,10 @@ def _run(services: Services) -> int:
 
 
 def start_background(services: Services) -> None:
-    """Everything that runs beside the HTTP server, in order: the recurring jobs are declared,
-    the calendar starts (removals cut short last time end here, before the runner can start the
-    first sync; then the reminder thread, and the wake and network watchers on their own
-    thread), and then the job runner starts."""
+    """Everything that runs beside the HTTP server; returns at once. The recurring jobs are
+    declared; the reminder thread starts, and the wake and network watchers on their own
+    thread; then, on one more thread, calendar removals cut short last time are finished and
+    only then the job runner starts, so that the first sync never sees them."""
     services.schedule_jobs()
     services.start_calendar()
-    services.jobs.start()
+    services.start_jobs()

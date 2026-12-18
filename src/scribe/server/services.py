@@ -107,12 +107,20 @@ _CREDENTIALS_KEPT = "The stored credentials could not be removed."
 _EVENTS_START_WAIT_S = 12.0
 """How long shutting down waits for the wake and network watchers to finish starting (each may
 take about 5 s); a start that ends later stops its own watchers."""
+_STARTUP_WAIT_S = 5.0
+"""How long shutting down waits for a startup still finishing calendar removals."""
 _CALENDAR_AREAS: tuple[ChangeArea, ...] = ("accounts", "agenda", "rules", "reminders")
 
 
 def _calendar_client() -> httpx2.Client:
     """The one client calendar providers share; they set a timeout on every request."""
     return httpx2.Client(follow_redirects=False)
+
+
+def _platform_watchers() -> tuple[PowerWatcher, NetworkWatcher]:
+    """This platform's wake and network watchers (looked up at call time, so that the tests can
+    keep every real one out)."""
+    return default_watchers()
 
 
 def _loopback_listener(timeout_s: float) -> RedirectListener:
@@ -189,7 +197,7 @@ class Services:
     """Makes the HTTP client calendar providers share (once); tests give one over a mock."""
     listener_factory: Callable[[float], RedirectListener] = _loopback_listener
     """Makes a sign-in's loopback listener, unstarted, with its timeout; tests give a fake."""
-    watchers: Callable[[], tuple[PowerWatcher, NetworkWatcher]] = default_watchers
+    watchers: Callable[[], tuple[PowerWatcher, NetworkWatcher]] = _platform_watchers
     """Makes this platform's wake and network watchers; tests give fakes."""
     reminder_wait: Callable[[float, threading.Event], bool] = default_wait
     """How the reminder thread waits between plans; tests give one they control."""
@@ -215,6 +223,9 @@ class Services:
     _http_client: httpx2.Client | None = field(init=False, default=None)
     _events_stopping: threading.Event = field(init=False, default_factory=threading.Event)
     _events_starter: threading.Thread | None = field(init=False, default=None)
+    _startup_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _startup_stopping: bool = field(init=False, default=False)
+    _startup: threading.Thread | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         self.updates = UpdateService(
@@ -351,14 +362,12 @@ class Services:
             self.reminders.poke()
 
     def start_calendar(self) -> None:
-        """At startup, before the job runner starts: finishes removals cut short by the last
-        exit (so that the first sync never sees them), starts the reminder thread (which plans
-        at once, so "in progress" reminders appear), and starts the wake and network watchers
-        on a thread of their own (each may take seconds; one that fails is logged and the
-        clock-gap fallback stays). Does nothing without `wire_calendar`."""
-        if self.calendar_accounts is None or self.reminders is None:
+        """At startup: starts the reminder thread (which plans at once, so "in progress"
+        reminders appear) and the wake and network watchers on a thread of their own (each may
+        take seconds; one that fails is logged and the clock-gap fallback stays). Returns at
+        once. Does nothing without `wire_calendar`."""
+        if self.reminders is None:
             return
-        self.calendar_accounts.finish_removals()
         self.reminders.start()
         if self.system_events is not None and self._events_starter is None:
             starter = threading.Thread(
@@ -366,6 +375,40 @@ class Services:
             )
             self._events_starter = starter
             starter.start()
+
+    def start_jobs(self) -> None:
+        """At startup, on one thread of its own (it can wait for the credential store, and
+        requests must be answered meanwhile): finishes the calendar removals the last exit cut
+        short, then starts the job runner, so that the first sync never sees them. Returns at
+        once; `stop_startup` ends it at shutdown."""
+        with self._startup_lock:
+            if self._startup is not None or self._startup_stopping:
+                return
+            thread = threading.Thread(
+                target=self._finish_removals_then_start_jobs, name="scribe-startup", daemon=True
+            )
+            self._startup = thread
+            thread.start()
+
+    def _finish_removals_then_start_jobs(self) -> None:
+        if self.calendar_accounts is not None and self.calendar_sync is not None:
+            self.calendar_accounts.finish_removals()  # never raises
+        with self._startup_lock:
+            if self._startup_stopping:
+                return  # shutting down: the runner must not start after it was stopped
+            try:
+                self.jobs.start()
+            except Exception as error:
+                log.warning("The job runner could not start: %s", type(error).__name__)
+
+    def stop_startup(self) -> None:
+        """At shutdown, before the job runner stops: the runner is not started any more, and a
+        startup under way is waited for a little (one still finishing removals ends alone)."""
+        with self._startup_lock:
+            self._startup_stopping = True
+            thread = self._startup
+        if thread is not None:
+            thread.join(timeout=_STARTUP_WAIT_S)
 
     def _start_system_events(self) -> None:
         if self.system_events is None or self._events_stopping.is_set():

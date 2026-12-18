@@ -7,6 +7,7 @@ watchers, the clock, and the wait between reminder plans. No test opens a connec
 this computer (`tests.server.test_no_network`'s guard).
 """
 
+import asyncio
 import contextlib
 import logging
 import threading
@@ -26,7 +27,8 @@ from scribe.jobs.kinds.calendar_sync import KIND_ID as CALENDAR_SYNC
 from scribe.jobs.records import JobStatus
 from scribe.secrets.account_secrets import secret_names
 from scribe.server import run
-from scribe.server.services import Services, delete_all, restore
+from scribe.server.app import create_app
+from scribe.server.services import DATA_DIR_ENV, Services, build_services, delete_all, restore
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.wipe import DeleteRefused
 from tests.core.test_calendar_accounts_signin import FakeListener
@@ -35,7 +37,7 @@ from tests.fakes.credentials import FakeBackend
 from tests.fakes.notifier import FakeNotifier
 from tests.fakes.openers import FakeUrlOpener
 from tests.fakes.watchers import FakeNetworkWatcher, FakePowerWatcher
-from tests.server.conftest import ClientWith
+from tests.server.conftest import TOKEN, ClientWith
 from tests.server.test_no_network import _guard  # pyright: ignore[reportPrivateUsage]
 
 FAKE = "fake-calendar"
@@ -254,6 +256,7 @@ def make_world(
     yield make
     for world in worlds:
         world.services.stop_calendar()
+        world.services.stop_startup()
         world.services.jobs.stop()
         world.services.close_calendar_http()
     LISTENERS.clear()
@@ -546,6 +549,170 @@ def test_startup_finishes_removals_before_the_first_sync(
     assert all(world.services.vault.read(name) is None for name in secret_names(alice))
 
 
+def test_startup_waits_for_removals_off_the_request_path_and_syncs_only_after(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services = world.services
+    accounts, sync = services.calendar_accounts, services.calendar_sync
+    assert accounts is not None and sync is not None
+    release = threading.Event()
+    finishing = threading.Event()
+    finish, sync_all = accounts.finish_removals, sync.sync_all
+    synced: list[float] = []
+
+    def slow_finish() -> None:
+        finishing.set()
+        release.wait(WAIT_S)  # the credential store waits to be unlocked
+        finish()
+
+    def recorded_sync_all(cancelled: threading.Event | None = None) -> Any:
+        synced.append(time.monotonic())
+        return sync_all(cancelled)
+
+    monkeypatch.setattr(accounts, "finish_removals", slow_finish)
+    monkeypatch.setattr(sync, "sync_all", recorded_sync_all)
+    began = time.monotonic()
+    run.start_background(services)
+    assert time.monotonic() - began < 0.5
+    assert finishing.wait(WAIT_S)
+    assert world.client.get("/health").status_code == 200  # requests are answered meanwhile
+    assert world.client.get("/calendar/accounts").status_code == 200
+    time.sleep(1.5)  # more than a scheduler tick: the due sync would have run by now
+    assert synced == []
+    released = time.monotonic()
+    release.set()
+    deadline = time.monotonic() + WAIT_S
+    while not synced and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert synced and synced[0] >= released
+
+
+def test_a_shutdown_during_startup_never_starts_the_runner(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services = world.services
+    accounts = services.calendar_accounts
+    assert accounts is not None
+    release = threading.Event()
+    finishing = threading.Event()
+
+    def slow_finish() -> None:
+        finishing.set()
+        release.wait(WAIT_S)
+
+    monkeypatch.setattr(accounts, "finish_removals", slow_finish)
+    services.start_jobs()
+    assert finishing.wait(WAIT_S)
+    stopping = threading.Thread(target=services.stop_startup)
+    stopping.start()
+    time.sleep(0.1)
+    release.set()
+    stopping.join(WAIT_S)
+    startup = services._startup  # pyright: ignore[reportPrivateUsage]
+    assert startup is not None and not startup.is_alive()
+    assert services.jobs._started is False  # pyright: ignore[reportPrivateUsage]
+
+
+class _BlockingPower(FakePowerWatcher):
+    def __init__(self, release: threading.Event) -> None:
+        super().__init__()
+        self.release = release
+
+    def start(self, on_event: Callable[[], None]) -> None:
+        self.release.wait(WAIT_S)  # as a D-Bus watcher may, for seconds
+        super().start(on_event)
+
+
+def test_a_slow_watcher_does_not_hold_up_startup(
+    make_world: Callable[..., World], waits: Waits
+) -> None:
+    release = threading.Event()
+    power = _BlockingPower(release)
+    world = make_world(watchers=lambda: (power, FakeNetworkWatcher()))
+    began = time.monotonic()
+    world.services.start_calendar()
+    assert time.monotonic() - began < 0.5
+    waits.reach(1)
+    assert world.services.reminders is not None and world.services.reminders.running
+    release.set()
+
+
+def test_a_stored_disabled_sync_schedule_is_enabled_again(world: World) -> None:
+    services = world.services
+    services.jobs.schedule_every(CALENDAR_SYNC, "all", 5)
+    services.jobs.disable_schedule(CALENDAR_SYNC, "all")
+    assert not {s.kind: s for s in services.job_store.list_schedules()}[CALENDAR_SYNC].enabled
+    services.schedule_jobs()
+    assert {s.kind: s for s in services.job_store.list_schedules()}[CALENDAR_SYNC].enabled
+
+
+def _events_after(world: World, action: Callable[[], None]) -> list[str]:
+    """The types of the events a subscriber sees while `action` runs (settings by area)."""
+
+    async def collect() -> list[str]:
+        subscription = world.services.events.subscribe(asyncio.get_running_loop())
+        await asyncio.to_thread(action)
+        seen: list[str] = []
+        while (event := await subscription.get(timeout=0.2)) is not None:
+            area = getattr(event, "area", None)
+            seen.append(f"{event.type}:{area}" if area else event.type)
+        return seen
+
+    return asyncio.run(collect())
+
+
+CALENDAR_EVENTS = [
+    "calendar.accounts.changed",
+    "calendar.agenda.changed",
+    "calendar.rules.changed",
+    "settings.changed:reminders",
+]
+
+
+def test_delete_all_tells_every_calendar_area_once(world: World) -> None:
+    world.connect("alice")
+    world.sync()
+
+    def delete() -> None:
+        assert world.client.post("/data/delete", json={"confirm": True}).json()["ok"]
+
+    seen = [e for e in _events_after(world, delete) if e in CALENDAR_EVENTS]
+    assert seen == CALENDAR_EVENTS
+
+
+def test_restore_tells_every_calendar_area_once(world: World, tmp_path: Path) -> None:
+    world.connect("alice")
+    backup = tmp_path / "backup.zip"
+    assert world.client.post("/data/backup", json={"destination": str(backup)}).json()["ok"]
+    world.connect("bob")
+
+    def restore_it() -> None:
+        body = {"source": str(backup)}
+        assert world.client.post("/data/restore", json=body).json()["ok"]
+
+    seen = [e for e in _events_after(world, restore_it) if e in CALENDAR_EVENTS]
+    assert seen == CALENDAR_EVENTS
+
+
+def test_the_app_wires_the_calendar_by_default(tmp_path: Path) -> None:
+    services = build_services(
+        {DATA_DIR_ENV: str(tmp_path / "data")},
+        emit=lambda line: None,
+        backend=FakeBackend(),
+        vendors=[fake_calendar_declaration()],
+    )
+    try:
+        assert services.calendar_sync is not None
+        assert services.reminders is not None
+        assert services.system_events is not None
+        client = TestClient(
+            create_app(TOKEN, services), headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        assert client.get("/calendar/accounts").status_code == 200
+    finally:
+        services.db.close()
+
+
 def test_a_watcher_that_fails_to_start_does_not_stop_startup(
     make_world: Callable[..., World], waits: Waits, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -653,3 +820,14 @@ def test_restore_pauses_calendar_accounts_between_providers_and_jobs(
     order = _record_pauses(world.services, monkeypatch)
     restore(world.services, backup)
     assert order == ["+providers", "+calendar", "+jobs", "-jobs", "-calendar", "-providers"]
+
+
+def test_services_built_in_tests_never_get_real_watchers(tmp_path: Path) -> None:
+    services = build_services({}, emit=lambda line: None, backend=FakeBackend())
+    try:
+        assert services.system_events is not None
+        power = services.system_events._power  # pyright: ignore[reportPrivateUsage]
+        network = services.system_events._network  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(power, FakePowerWatcher) and isinstance(network, FakeNetworkWatcher)
+    finally:
+        services.db.close()
