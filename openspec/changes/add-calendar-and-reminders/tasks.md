@@ -25,7 +25,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 ## 4. Vendors
 
 - [x] 4.1 `providers/calendar/microsoft.py`: authority handling (common or tenant), scopes `Calendars.Read User.Read offline_access`, Graph `calendarView/delta`, event mapping, error mapping (AADSTS65001/90094, 53003, invalid_grant, 410). Satisfies: Each account uses the user's own app registration; Sign-in and token failures are shown as clear states. Verify: contract suite passes with recorded Graph responses; each error code reaches its `VendorProblem`.
-- [ ] 4.2 `providers/calendar/google.py`: client ID and secret, scopes `calendar.readonly openid email`, `events.list` with sync tokens and `singleEvents`, calendar list, `invalid_grant` and 410 mapping. Verify: contract suite passes with recorded Google responses.
+- [x] 4.2 `providers/calendar/google.py`: client ID and secret, scopes `calendar.readonly openid email`, `events.list` with sync tokens and `singleEvents`, calendar list, `invalid_grant` and 410 mapping. Verify: contract suite passes with recorded Google responses.
 - [ ] 4.3 Record fixtures once from real accounts, with identities and titles replaced, and document how in `tests/providers/calendar/fixtures/README.md`. Verify: fixtures contain no real address or token (a test scans for them).
 - [ ] 4.4 (live) Marked `live` tests that sign in by hand and sync a real calendar for each vendor. Verify: skipped by default; documented command runs them.
 
