@@ -5,7 +5,9 @@ Vendor-neutral: only the public base API, the declaration and `ContractCase` are
 
 import base64
 import hashlib
+import json
 from datetime import timedelta
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 import httpx2
@@ -345,3 +347,82 @@ def test_the_network_guard_stops_a_vendor_that_builds_its_own_client(
         httpx2.get("https://example.com")
     assert network_attempts
     network_attempts.clear()
+
+
+# --- Text the database cannot store ---
+
+LONE = "\ud800"
+
+
+class _WithLoneSurrogates(httpx2.BaseTransport):
+    """The vendor's recorded answers, with a lone surrogate added to each JSON string equal to
+    one of `texts` (vendor-neutral: the texts come from a plain read of the same recording)."""
+
+    def __init__(self, inner: httpx2.BaseTransport, texts: set[str]) -> None:
+        self.inner = inner
+        self.texts = texts
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = self.inner.handle_request(request)
+        response.read()
+        try:
+            body = json.loads(response.content)
+        except ValueError:
+            return response
+        return httpx2.Response(
+            response.status_code,
+            headers={k: v for k, v in response.headers.items() if k.lower() == "retry-after"},
+            content=json.dumps(self._spoil(body)).encode(),
+        )
+
+    def _spoil(self, value: object) -> object:
+        if isinstance(value, str):
+            return value + LONE if value in self.texts else value
+        if isinstance(value, list):
+            return [self._spoil(v) for v in cast(list[object], value)]
+        if isinstance(value, dict):
+            return {k: self._spoil(v) for k, v in cast(dict[str, object], value).items()}
+        return value
+
+
+def _is_storable(value: object) -> bool:
+    if not isinstance(value, str):
+        return True
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def test_lone_surrogates_in_event_text_become_replacement_characters(case: ContractCase) -> None:
+    plain, _ = _sync(case, "first_sync")
+    keep = next(e for e in plain.events if e.event_id == case.keep_id)
+    texts = {t for t in (keep.title, keep.organiser_name, keep.organiser_address) if t}
+    _, _, account, calendar = _build(case, "first_sync")
+    recorder = Recorder(_WithLoneSurrogates(case.transport("first_sync"), texts))
+    provider = case.make(
+        httpx2.Client(transport=recorder), provider_secrets(), lambda: NOW, lambda _: None
+    )
+
+    result = provider.sync(account, calendar, None, WINDOW)
+
+    event = next(e for e in result.events if e.event_id == case.keep_id)
+    assert event.title == keep.title + "\ufffd"
+    if keep.organiser_name:
+        assert event.organiser_name == keep.organiser_name + "\ufffd"
+    if keep.organiser_address:
+        assert event.organiser_address == keep.organiser_address + "\ufffd"
+    for each in result.events:
+        assert all(_is_storable(v) for v in vars(each).values()), each.event_id
+    _only_gets(recorder)
+
+
+def provider_secrets() -> FakeAccountSecrets:
+    secrets = FakeAccountSecrets()
+    secrets.stored[ACCOUNT_ID] = StoredTokens(
+        access_token="stored-access",
+        refresh_token="stored-refresh",
+        expires_at=NOW + timedelta(1),
+    )
+    return secrets

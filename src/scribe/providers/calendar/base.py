@@ -14,6 +14,7 @@ entries hold counts and problem names only, at DEBUG.
 import abc
 import contextlib
 import contextvars
+import dataclasses
 import logging
 import time
 from collections.abc import Callable, Generator, Mapping
@@ -56,6 +57,7 @@ from scribe.core.ports import (
     VendorUnreachable,
 )
 from scribe.core.registry import Registration, UnknownVendor, VendorDeclaration
+from scribe.core.text_checks import without_lone_surrogates
 from scribe.providers._common.join_links import extract_join
 from scribe.providers._common.merge_keys import dedupe_key
 from scribe.providers._common.oauth import new_pkce, new_state
@@ -232,6 +234,10 @@ class CalendarProvider(abc.ABC):
                 retry=frozenset({VendorProblem.RATE_LIMITED}),
             )
             identity = self.__call(lambda: self._identity(tokens))
+        identity = AccountIdentity(
+            address=without_lone_surrogates(identity.address),
+            display_name=without_lone_surrogates(identity.display_name),
+        )
         return identity, tokens
 
     @final
@@ -243,10 +249,12 @@ class CalendarProvider(abc.ABC):
         calendars: list[CalendarInfo] = []
         seen: set[str] = set()
         for raw in found:
-            if not raw.id.strip() or raw.id in seen:
+            calendar_id = without_lone_surrogates(raw.id)
+            if not calendar_id.strip() or calendar_id in seen:
                 continue
-            seen.add(raw.id)
-            calendars.append(CalendarInfo(id=raw.id, name=raw.name, is_primary=raw.is_primary))
+            seen.add(calendar_id)
+            name = without_lone_surrogates(raw.name)
+            calendars.append(CalendarInfo(id=calendar_id, name=name, is_primary=raw.is_primary))
         return calendars
 
     @final
@@ -515,7 +523,7 @@ class CalendarProvider(abc.ABC):
                     removed.append(event.event_id)
                 else:
                     events.append(self.__source(account_id, calendar_id, event))
-            removed.extend(page.removed_ids)
+            removed.extend(without_lone_surrogates(i) for i in page.removed_ids)
             if page.next_page is None:
                 _log.debug(
                     "Calendar read: %d events, %d removed, %d skipped, %d pages, full=%s.",
@@ -525,7 +533,7 @@ class CalendarProvider(abc.ABC):
                     pages,
                     full,
                 )
-                return SyncResult(events, removed, page.position, full)
+                return SyncResult(events, removed, _clean(page.position), full)
             cursor = page.next_page
         # A vendor whose pages never end: what was read is only upserted (never `full`, so the
         # caller deletes nothing), and no position is kept, as one would skip the unread pages;
@@ -537,6 +545,8 @@ class CalendarProvider(abc.ABC):
         """The hook's event if it is usable: an id, aware times, an end not before its start."""
         try:
             event = self._to_event(raw)
+            if event is not None:
+                event = _storable(event)
         except Exception:
             return None
         if event is None or not event.event_id:
@@ -589,6 +599,36 @@ class CalendarProvider(abc.ABC):
             or sorted(scope[0].split()) != sorted(self.scopes)
         ):
             raise ValueError("The vendor's sign-in address does not follow the rules.")
+
+
+_EVENT_TEXT = (
+    "event_id",
+    "title",
+    "ical_uid",
+    "series_key",
+    "etag",
+    "organiser_name",
+    "organiser_address",
+    "join_url",
+    "location",
+    "description",
+)
+
+
+def _clean(text: str | None) -> str | None:
+    return None if text is None else without_lone_surrogates(text)
+
+
+def _storable(event: CalendarEvent) -> CalendarEvent:
+    """The event with every lone surrogate in its text replaced by U+FFFD: the database cannot
+    store one (UTF-8 has no encoding for it), and one event must not stop its account's sync.
+    Done before the join link and keys are derived, so they are clean too."""
+    changes = {
+        name: _clean(value)
+        for name in _EVENT_TEXT
+        if isinstance(value := getattr(event, name), str)
+    }
+    return dataclasses.replace(event, **changes)
 
 
 def _left_out(event: CalendarEvent) -> bool:

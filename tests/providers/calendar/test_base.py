@@ -978,3 +978,68 @@ def test_a_vendor_assertion_is_a_vendor_failure(secrets: FakeAccountSecrets) -> 
     assert caught.value.problem is VendorProblem.OTHER
     assert "SECRET" not in str(caught.value) and "SECRET" not in repr(caught.value)
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
+
+
+# --- Text the database cannot store ---
+
+LONE_HIGH, LONE_LOW = "\ud800", "\udfff"
+
+
+def _storable(value: object) -> bool:
+    if not isinstance(value, str):
+        return True
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def test_lone_surrogates_in_every_event_text_are_replaced(secrets: FakeAccountSecrets) -> None:
+    item = _event(
+        f"e1{LONE_LOW}",
+        title=f"Plan{LONE_HIGH}ning",
+        etag=f"tag{LONE_HIGH}",
+        ical_uid=f"uid{LONE_LOW}",
+        series_key=f"series{LONE_HIGH}",
+        organiser_name=f"Org{LONE_LOW}",
+        organiser_address=f"org{LONE_HIGH}@example.test",
+        location=f"Room {LONE_HIGH} https://zoom.us/j/123{LONE_LOW}",
+        description=f"Notes {LONE_LOW}",
+    )
+    server = Server()
+    server.on_json("GET", EVENTS_PATH, _page([item]))
+    [event] = _sync(_provider(server, secrets)).events
+    assert all(_storable(v) for v in vars(event).values())
+    assert event.event_id == "e1\ufffd"
+    assert event.title == "Plan\ufffdning"
+    assert event.etag == "tag\ufffd"
+    assert event.ical_uid == "uid\ufffd" and event.dedupe_key == "uid\ufffd|"
+    assert event.series_key == "series\ufffd"
+    assert event.organiser_name == "Org\ufffd"
+    assert event.organiser_address == "org\ufffd@example.test"
+    assert event.platform is Platform.ZOOM
+    assert event.join_url == "https://zoom.us/j/123\ufffd"
+
+
+def test_a_surrogate_pair_is_kept_and_lone_halves_in_ids_and_names_are_replaced(
+    secrets: FakeAccountSecrets,
+) -> None:
+    server = Server()
+    server.on_json(
+        "GET",
+        "/calendars",
+        {"value": [{"id": f"cal{LONE_HIGH}", "name": f"Work \U0001f600{LONE_LOW}"}]},
+    )
+    [calendar] = _provider(server, secrets).list_calendars(_account())
+    assert (calendar.id, calendar.name) == ("cal\ufffd", "Work \U0001f600\ufffd")
+
+
+def test_lone_surrogates_in_the_signed_in_identity_are_replaced() -> None:
+    server = Server()
+    server.on_json("POST", "/token", _token_body())
+    server.on_json("GET", "/me", {"address": f"me{LONE_LOW}@example.test", "name": f"M{LONE_HIGH}"})
+    identity, _ = _provider(server, FakeAccountSecrets()).complete_sign_in(
+        REGISTRATION, "the-code", "the-verifier", REDIRECT
+    )
+    assert (identity.address, identity.display_name) == ("me\ufffd@example.test", "M\ufffd")

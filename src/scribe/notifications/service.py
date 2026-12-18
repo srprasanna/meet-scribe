@@ -24,6 +24,7 @@ from scribe.core.ports import (
     NotificationSender,
     SettingsStore,
 )
+from scribe.core.text_checks import without_lone_surrogates
 from scribe.events.models import CoreEvent, NoticesChanged, SettingsChanged
 from scribe.notifications.categories import NotificationCategory
 
@@ -171,7 +172,9 @@ class NotificationService:
             self._category(category)  # an unknown id is still an error
         elif not self.is_enabled(category):
             return "suppressed"
-        title, body = self._redact(title), self._redact(body)
+        # A lone surrogate cannot be encoded for the OS or the UI (a calendar title may hold one).
+        title = without_lone_surrogates(self._redact(title))
+        body = without_lone_surrogates(self._redact(body))
         notification = Notification(uuid.uuid4().hex, title, body, wanted)
         capabilities = None if in_app_only else self._sender.capabilities()
         if capabilities is None:

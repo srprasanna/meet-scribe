@@ -6,6 +6,7 @@ an account removed mid-sync (Review Focus 3) and of a meeting across a daylight-
 fake clock (`h.now`); concurrency uses `threading.Event`, never sleeps.
 """
 
+import json
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -934,3 +935,52 @@ def test_a_failing_auto_record_does_not_fail_the_sync(
     assert report == SyncReport(accounts_synced=1, accounts_failed=0, changed=True)
     assert keys(w) == {"uid-e1"} and calendar_of(w, account_id).position == "pos-1"
     assert SECRET_TITLE not in caplog.text
+
+
+# --- Text the database cannot store. ---
+
+
+class SurrogateVendor(CalVendor):
+    """`CalVendor` whose cal-1 event has a lone surrogate in its title and organiser."""
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path == "/calendars/cal-1/events":
+            self.requests.append(request)
+            item = {
+                "id": "cal-1-e1",
+                "title": "Stand\ud800up",
+                "organiser_name": "Org\udfff",
+                "start": SOON.isoformat(),
+                "end": (SOON + timedelta(minutes=30)).isoformat(),
+                "ical_uid": "surrogate-uid",
+            }
+            body = {"items": [item], "removed": [], "next": None, "position": None}
+            # Escaped as JSON does on the wire (`json=` would refuse to encode the surrogate).
+            return httpx2.Response(200, content=json.dumps(body).encode())
+        return super().__call__(request)
+
+
+def test_a_lone_surrogate_in_a_title_is_stored_replaced_and_the_sync_carries_on(
+    db: Database,
+) -> None:
+    h = harness(db)
+    h.vendor = SurrogateVendor()
+    world = make_world(h, make_provider=h.make_provider)
+    first = connect(h, world.accounts, "first@example.com")
+    second = connect(h, world.accounts, "second@example.com")
+    world.accounts.watch(first, ["cal-1", "cal-2"])
+    h.now = NOW
+
+    report = world.sync.sync_all()
+
+    assert report.accounts_synced == 2 and report.accounts_failed == 0
+    stored = h.store.list_meetings(NOW - timedelta(days=1), NOW + timedelta(days=14))
+    titles = {m.title for m in stored}
+    assert "Stand\ufffdup" in titles
+    assert any(m.organiser_name == "Org\ufffd" for m in stored)
+    assert {"cal-2-uid"} <= {m.dedupe_key.removesuffix("|") for m in stored}
+    for account_id in (first, second):
+        account = h.store.get_account(account_id)
+        assert account is not None and account.last_sync_at is not None
+        assert account.state is AccountState.WORKING

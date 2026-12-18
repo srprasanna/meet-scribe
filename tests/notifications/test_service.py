@@ -273,3 +273,14 @@ def test_four_actions_in_app_when_native_has_no_actions() -> None:
     assert h.service.notify("reminders", "Standup", "soon", FOUR) == "in_app"
     assert h.sender.sent == []
     assert [a.id for a in h.service.notices()[0].actions] == ["a0", "a1", "a2", "a3"]
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "in-app"])
+def test_lone_surrogates_in_title_and_body_are_replaced(native: bool) -> None:
+    h = Harness(FakeNotifier(available=native))
+    h.service.notify("updates", "Up\ud800date", "body \udfff end", key="k")
+    shown = h.sender.sent if native else h.service.notices()
+    [item] = shown
+    assert (item.title, item.body) == ("Up\ufffddate", "body \ufffd end")
+    item.title.encode("utf-8")
+    item.body.encode("utf-8")
