@@ -14,6 +14,7 @@ from typing import get_args
 import httpx2
 
 import scribe
+from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.datadir import DataPaths, InstallType
 from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
@@ -25,6 +26,7 @@ from scribe.core.ports import (
     NotificationSender,
     RecordingState,
     StoreError,
+    UrlOpener,
     Vault,
 )
 from scribe.core.providers import ProviderService
@@ -65,6 +67,7 @@ from scribe.storage.restore import (
 from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
 from scribe.system.notifications import default_sender
 from scribe.system.opener import SystemFolderOpener
+from scribe.system.urlopen import SystemUrlOpener
 
 log = logging.getLogger(__name__)
 
@@ -132,6 +135,12 @@ class Services:
     """None until `__post_init__` picks the one for this platform; tests give a fake."""
     show_window: Callable[[str | None], None] = field(default=_log_show_window)
     """Asks the shell to show the window, on this page if given."""
+    url_opener: UrlOpener = field(default_factory=SystemUrlOpener)
+    """Opens https addresses in the system browser (the setup guide; Task 34 hands it to the
+    calendar services too). Tests give a fake."""
+    calendar_accounts: CalendarAccountService | None = None
+    """None until the app wires the calendar services (Task 34): calendar account routes then
+    answer `services_unavailable`. Tests give one built over these services."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
     job_store: JobStore = field(init=False)

@@ -76,6 +76,8 @@ from scribe.core.ports import (
     CredentialsRejected,
     DataBeingReplaced,
     RedirectListener,
+    StoreError,
+    StoreLocked,
     StoreUnavailable,
     UrlOpener,
     Vault,
@@ -110,12 +112,24 @@ __all__ = [
     "SignInStatus",
     "UnknownAccount",
     "UnknownSignIn",
+    "mask_client_secret",
 ]
 
 _log = logging.getLogger(__name__)
 
 SECRET_MASK = "•" * 8
-"""What `masked_registration` shows for a stored client secret: never any of it."""
+"""What `masked_registration` shows for a stored client secret too short to show any of."""
+_SHOWN_FROM = 8
+"""A client secret at least this long shows its last 4 characters."""
+
+
+def mask_client_secret(secret: str) -> str:
+    """A client secret as it may be shown: `••••` and its last 4 characters, or `SECRET_MASK`
+    when it is shorter than 8 (so that a short secret is never shown in large part)."""
+    if len(secret) >= _SHOWN_FROM:
+        return "•" * 4 + secret[-4:]
+    return SECRET_MASK
+
 
 # Used only to check a registration before a listener is started; never opened.
 _PROBE_REDIRECT = "http://127.0.0.1/"
@@ -123,8 +137,8 @@ _PROBE_REDIRECT = "http://127.0.0.1/"
 
 @dataclass(frozen=True)
 class MaskedRegistration:
-    """An account's registration as it may be shown: the client secret is `SECRET_MASK` when
-    one is stored, else None.
+    """An account's registration as it may be shown: the client secret masked by
+    `mask_client_secret` when one is stored, else None.
     """
 
     client_id: str
@@ -306,8 +320,29 @@ class CalendarAccountService:
         return MaskedRegistration(
             client_id=account.client_id,
             authority=account.authority,
-            client_secret=SECRET_MASK if stored else None,
+            client_secret=mask_client_secret(stored) if stored else None,
         )
+
+    def masked_registrations(self) -> dict[str, MaskedRegistration]:
+        """`masked_registration` of every connected account, by id, for a listing. A client
+        secret that cannot be read just now is None; once the store says it is locked or
+        missing it is not asked again, so that the user is not prompted once per account.
+        """
+        masked: dict[str, MaskedRegistration] = {}
+        closed = False
+        for account in self._store.list_accounts():
+            stored: str | None = None
+            if not closed:
+                try:
+                    stored = self._secrets.client_secret(account.id)
+                except StoreError as error:
+                    closed = isinstance(error, StoreLocked | StoreUnavailable)
+            masked[account.id] = MaskedRegistration(
+                client_id=account.client_id,
+                authority=account.authority,
+                client_secret=mask_client_secret(stored) if stored else None,
+            )
+        return masked
 
     # --- Accounts. ---
 

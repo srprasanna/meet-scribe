@@ -10,6 +10,7 @@ import scribe
 from scribe.core.datadir import InstallType
 from scribe.server.errors import add_error_handlers
 from scribe.server.routes import (
+    calendar,
     data,
     diagnostics,
     events,
@@ -85,5 +86,6 @@ def create_app(
     app.include_router(jobs.router)
     app.include_router(notifications.router)
     app.include_router(events.router)
+    app.include_router(calendar.router)
 
     return app

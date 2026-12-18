@@ -305,11 +305,29 @@ def test_a_client_secret_is_only_in_the_vault_and_shown_masked(h: Harness, db: D
     assert h.vault.read(f"calendar/{account.id}/client_secret") == "the-client-secret-value"
     masked = service.masked_registration(account.id)
     assert masked.client_id == "the-client-id" and masked.authority is None
-    assert masked.client_secret == SECRET_MASK
+    assert masked.client_secret == "••••alue"
     assert "the-client-secret-value" not in repr(masked)
     assert db.path is not None
     db_bytes = db.path.read_bytes()
     assert b"the-client-secret-value" not in db_bytes
+
+
+@pytest.mark.parametrize(
+    ("secret", "shown"),
+    [
+        ("12345678", "••••5678"),
+        ("1234567", SECRET_MASK),
+        ("x", SECRET_MASK),
+        ("GOCSPX-abcdefghijklmnop-wxyz", "••••wxyz"),
+    ],
+)
+def test_a_client_secret_shows_its_last_four_only_when_long_enough(
+    h: Harness, secret: str, shown: str
+) -> None:
+    service = h.service()
+    _, status = sign_in(h, service, values={"client_id": "the-client-id", "client_secret": secret})
+    assert status.account is not None
+    assert service.masked_registration(status.account.id).client_secret == shown
 
 
 def test_masked_registration_without_a_secret_and_for_an_unknown_account(h: Harness) -> None:
@@ -319,6 +337,31 @@ def test_masked_registration_without_a_secret_and_for_an_unknown_account(h: Harn
     assert service.masked_registration(status.account.id).client_secret is None
     with pytest.raises(UnknownAccount):
         service.masked_registration("f" * 32)
+
+
+def test_masked_registrations_ask_a_locked_store_once(h: Harness) -> None:
+    service = h.service()
+    _, first = sign_in(h, service, values=WITH_SECRET)
+    h.vendor.address = "second@example.com"
+    _, second = sign_in(h, service, values=WITH_SECRET)
+    assert first.account and second.account
+    assert {k: v.client_secret for k, v in service.masked_registrations().items()} == {
+        first.account.id: "••••alue",
+        second.account.id: "••••alue",
+    }
+    reads: list[str] = []
+    original = h.backend.get
+
+    def locked(name: str) -> str | None:
+        reads.append(name)
+        raise StoreLocked("The keyring is locked.")
+
+    h.backend.get = locked  # type: ignore[method-assign]
+    masked = service.masked_registrations()
+    h.backend.get = original  # type: ignore[method-assign]
+    assert [m.client_secret for m in masked.values()] == [None, None]
+    assert [m.client_id for m in masked.values()] == ["the-client-id", "the-client-id"]
+    assert len(reads) == 1
 
 
 def test_two_accounts_of_one_vendor(h: Harness) -> None:

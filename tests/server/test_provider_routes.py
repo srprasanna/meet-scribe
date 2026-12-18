@@ -61,7 +61,7 @@ def running(client_with: ClientWith, tmp_path: Path) -> Running:
 def test_only_the_calendar_kind_has_built_in_vendors(
     client_with: ClientWith, tmp_path: Path
 ) -> None:
-    # Task 32 reshapes the listing for calendar sign-in vendors; until then only their ids.
+    # How sign-in vendors are listed: tests/server/test_calendar_routes.py.
     client, _ = client_with(tmp_path)
     kinds = {
         k["kind"]: [v["id"] for v in k["vendors"]] for k in client.get("/providers").json()["kinds"]
@@ -78,11 +78,13 @@ def test_a_vendor_is_listed_with_what_it_needs(running: Running) -> None:
         "id": "fake-llm",
         "name": "Fake LLM",
         "capabilities": ["summaries"],
+        "auth": "fields",
         "fields": [
             {"id": "api_key", "label": "API key", "secret": True, "required": True},
             {"id": "region", "label": "Region", "secret": False, "required": True},
             {"id": "project", "label": "Project", "secret": False, "required": False},
         ],
+        "registration": [],
         "configured": False,
         "values": {},
         "masked": {},

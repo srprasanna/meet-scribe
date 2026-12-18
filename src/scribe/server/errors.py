@@ -2,16 +2,25 @@
 
 Every failure is an `ApiError`, except a request that does not match its model: that keeps
 FastAPI's `HTTPValidationError` shape, without anything the request held.
+
+The routes that came before the calendar answer with the codes in `_TOLD` and the handlers
+below (`unknown-vendor`, `store-locked`, ...). The calendar routes, and those that follow them,
+are `CodedRoute`s and answer with the codes of design D8 instead (`unknown_vendor`,
+`store_locked`, ...): see `_CODED`. Either way `code` is an open set of names.
 """
 
 import logging
+from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field
 
+from scribe.core.calendar_accounts import CalendarAccountService, UnknownAccount, UnknownSignIn
+from scribe.core.meetings import MeetingNotFound
 from scribe.core.onboarding import UnknownStep
 from scribe.core.ports import (
     DataBeingReplaced,
@@ -25,6 +34,8 @@ from scribe.core.providers import (
     NotConfigured,
     UnknownVendor,
 )
+from scribe.core.registry import InvalidRegistration
+from scribe.core.rules import RuleNotFound
 from scribe.jobs.runner import JobFinished, JobNotFound
 from scribe.notifications.service import UnknownAction, UnknownCategory, UnknownNotice
 from scribe.secrets.vault import SecretRejected
@@ -37,7 +48,12 @@ log = logging.getLogger(__name__)
 
 
 class ApiError(BaseModel):
-    code: str
+    code: str = Field(
+        description=(
+            "What went wrong, for the UI to branch on. An open set: codes are added over time, "
+            "and a client treats a code it does not know as a generic failure and shows `detail`."
+        )
+    )
     detail: str
     """Safe to show to the user."""
     missing: list[str] = []
@@ -50,6 +66,13 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 """For `APIRouter(responses=...)`, so that the UI's types include the error."""
 
 
+class OpenFailed(Exception):
+    """The system browser could not open a fixed address (the UI shows it to copy instead)."""
+
+    def __init__(self) -> None:
+        super().__init__("The browser could not be opened. Copy the address and open it by hand.")
+
+
 class ServicesUnavailable(Exception):
     """A route cannot run. The message is safe to show."""
 
@@ -59,6 +82,15 @@ def require_services(request: Request) -> Services:
     if services is None:
         raise ServicesUnavailable("The app is not ready to do this.")
     return services
+
+
+def require_calendar_accounts(
+    services: Annotated[Services, Depends(require_services)],
+) -> CalendarAccountService:
+    """The calendar account service; `services_unavailable` until the app is wired with one."""
+    if services.calendar_accounts is None:
+        raise ServicesUnavailable("Calendar accounts are not available yet.")
+    return services.calendar_accounts
 
 
 def require_files(services: Annotated[Services, Depends(require_services)]) -> FileStore:
@@ -140,6 +172,65 @@ def _told(request: Request, error: Exception) -> JSONResponse:
     # By `isinstance`: a subclass reaches this handler too.
     status, code = next(told for kind, told in _TOLD.items() if isinstance(error, kind))
     return _response(status, code, str(error))
+
+
+# The core errors of `CodedRoute`s: (kind, status, code, fixed detail). Checked in order, by
+# `isinstance`; a detail of None means the error's own message, which these kinds keep safe to
+# show (never a value, a secret or vendor text).
+_CODED: tuple[tuple[type[Exception], int, str, str | None], ...] = (
+    (UnknownVendor, 404, "unknown_vendor", None),
+    (UnknownAccount, 404, "unknown_account", None),
+    (UnknownSignIn, 404, "unknown_sign_in", None),
+    (MeetingNotFound, 404, "unknown_meeting", "This meeting is no longer in the agenda."),
+    (RuleNotFound, 404, "unknown_rule", "This rule no longer exists."),
+    (InvalidRegistration, 422, "invalid_registration", None),
+    (DataBeingReplaced, 409, "data_busy", None),
+    (StoreLocked, 503, "store_locked", None),
+    (StoreUnavailable, 503, "store_unavailable", None),
+    (StoreError, 503, "store_failed", None),
+    (ServicesUnavailable, 503, "services_unavailable", None),
+    (OpenFailed, 503, "open_failed", None),
+)
+_CODED_FALLBACK = "This could not be done. Try again."
+
+
+def coded_response(request: Request, error: Exception) -> JSONResponse | None:
+    """The D8-coded answer to a core error, or None for an error that is not one of them."""
+    if isinstance(error, MissingFields):
+        return _response(422, "missing_registration", str(error), error.fields)
+    if isinstance(error, DataUnavailable):
+        log.warning("%s", error)
+        services: Services | None = request.app.state.services
+        problem = data_problem(services) if services else None
+        return _response(
+            409,
+            "data_unavailable",
+            problem or "Your data cannot be used at the moment. Try again.",
+        )
+    for kind, status, code, detail in _CODED:
+        if isinstance(error, kind):
+            return _response(status, code, detail or str(error) or _CODED_FALLBACK)
+    return None
+
+
+class CodedRoute(APIRoute):
+    """A route whose core errors are answered with the codes of design D8 (`coded_response`).
+    Any other error reaches the app's handlers, as for any route.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def coded(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except Exception as error:
+                response = coded_response(request, error)
+                if response is None:
+                    raise
+                return response
+
+        return coded
 
 
 def add_error_handlers(app: FastAPI) -> None:
