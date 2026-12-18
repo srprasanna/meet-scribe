@@ -21,3 +21,6 @@ test('calendar events refetch their data', () => {
     ['calendar', 'agenda'],
   ])
 })
+test('a reminders settings change refetches the reminder settings', () => {
+  expect(keysFor({ type: 'settings.changed', area: 'reminders' })).toEqual([['settings', 'reminders']])
+})
