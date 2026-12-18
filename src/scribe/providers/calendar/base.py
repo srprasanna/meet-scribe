@@ -56,7 +56,8 @@ from scribe.core.ports import (
     VendorUnreachable,
 )
 from scribe.core.registry import Registration
-from scribe.providers._common.join_links import extract_join, join_key
+from scribe.providers._common.join_links import extract_join
+from scribe.providers._common.merge_keys import dedupe_key
 from scribe.providers._common.oauth import new_pkce, new_state
 
 _log = logging.getLogger(__name__)
@@ -533,7 +534,7 @@ class CalendarProvider(abc.ABC):
             etag=event.etag,
             ical_uid=ical_uid,
             series_key=event.series_key or ical_uid,
-            dedupe_key=_dedupe_key(ical_uid, join.url, account_id, event.event_id),
+            dedupe_key=dedupe_key(ical_uid, join.url, account_id, event.event_id),
             title=event.title,
             start=event.start.astimezone(UTC),
             end=event.end.astimezone(UTC),
@@ -564,17 +565,6 @@ class CalendarProvider(abc.ABC):
             or sorted(scope[0].split()) != sorted(self.scopes)
         ):
             raise ValueError("The vendor's sign-in address does not follow the rules.")
-
-
-def _dedupe_key(ical_uid: str | None, join_url: str | None, account_id: str, event_id: str) -> str:
-    """Task 14 moves this to `core/calendar_merge.py`."""
-    return (
-        ical_uid + "|"
-        if ical_uid
-        else "join:" + join_key(join_url)
-        if join_url
-        else "src:" + account_id + ":" + event_id
-    )
 
 
 def _left_out(event: CalendarEvent) -> bool:
