@@ -1,12 +1,15 @@
 """Handlers that belong to one notification (ruling R34): two notices with the same action id
 each run their own, and a handler lives only as long as its notice."""
 
+import gc
 import logging
+import threading
+import weakref
 from collections.abc import Callable
 
 import pytest
 
-from scribe.core.ports import NotificationAction
+from scribe.core.ports import Notification, NotificationAction, SendResult
 from scribe.notifications.categories import BUILTIN_CATEGORIES
 from scribe.notifications.service import NotificationService
 from tests.fakes.notifier import FakeNotifier
@@ -203,4 +206,143 @@ def test_stale_native_click_after_restart_runs_nothing() -> None:
     fresh = service(new_sender)
     fresh.register_action("record", recorder(runs, "global"))
     new_sender.activate(old_sender.sent[0].id, "record")
+    assert runs == []
+
+
+# --- Fix round 2. ---
+
+
+class Recording(FakeNotifier):
+    """Remembers every notification it was given, sent or refused."""
+
+    def __init__(self, result: SendResult = "sent") -> None:
+        super().__init__(result=result)
+        self.given: list[str] = []
+
+    def send(self, notification: Notification) -> SendResult:
+        self.given.append(notification.id)
+        return super().send(notification)
+
+
+def test_in_app_own_handler_comes_before_the_global_one() -> None:
+    svc = service(FakeNotifier(available=False))
+    runs: list[str] = []
+    svc.register_action("record", recorder(runs, "global"))
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": recorder(runs, "own")})
+    (notice,) = svc.notices()
+    svc.run_action(notice.id, "record")
+    assert runs == ["own"]
+
+
+def test_native_click_on_an_action_not_offered_runs_no_global_handler() -> None:
+    sender = FakeNotifier()
+    svc = service(sender)
+    runs: list[str] = []
+    svc.register_action("snooze", recorder(runs, "global-snooze"))
+    svc.notify("reminders", "A", "x", [RECORD, SKIP], handlers={"record": recorder(runs, "own")})
+    sender.activate(sender.sent[0].id, "snooze")
+    assert runs == []
+
+
+def test_refused_native_entry_is_cleaned_up() -> None:
+    sender = Recording(result="refused")
+    svc = service(sender)
+    runs: list[str] = []
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": recorder(runs, "own")})
+    (given,) = sender.given
+    sender.activate(given, "record")  # a late click on the refused native id
+    assert runs == []
+    (notice,) = svc.notices()
+    svc.run_action(notice.id, "record")
+    assert runs == ["own"]
+
+
+def test_bad_handlers_raise_even_with_the_category_off() -> None:
+    sender = FakeNotifier()
+    svc = service(sender)
+    svc.set_enabled("reminders", False)
+    with pytest.raises(ValueError):
+        svc.notify("reminders", "A", "x", [RECORD], handlers={"skip": lambda: None})
+    assert svc.notify("reminders", "A", "x", [RECORD], handlers={"record": lambda: None}) == (
+        "suppressed"
+    )
+
+
+def run_with_timeout(target: Callable[[], None]) -> None:
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(5.0)
+    assert not worker.is_alive(), "deadlock"
+
+
+def test_native_handler_may_use_the_service() -> None:
+    sender = FakeNotifier()
+    svc = service(sender)
+    done: list[int] = []
+
+    def reentrant() -> None:
+        svc.notify("reminders", "B", "y")
+        for notice in svc.notices():
+            svc.dismiss(notice.id)
+        done.append(1)
+
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": reentrant})
+    first = sender.sent[0].id
+    run_with_timeout(lambda: sender.activate(first, "record"))
+    assert done == [1]
+
+
+def test_in_app_handler_may_use_the_service() -> None:
+    svc = service(FakeNotifier(available=False))
+    done: list[int] = []
+
+    def reentrant() -> None:
+        svc.notify("reminders", "B", "y", key="b")
+        svc.notices()
+        svc.dismiss("nope")
+        done.append(1)
+
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": reentrant}, key="a")
+    notice = svc.notices()[0]
+    run_with_timeout(lambda: svc.run_action(notice.id, "record"))
+    assert done == [1]
+    assert [n.title for n in svc.notices()] == ["B"]
+
+
+def _handler() -> Callable[[], None]:
+    def handler() -> None:
+        return None
+
+    return handler
+
+
+def test_evicted_in_app_notices_drop_their_handlers() -> None:
+    svc = service(FakeNotifier(available=False))
+    first = _handler()
+    ref = weakref.ref(first)
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": first})
+    oldest = svc.notices()[0].id
+    del first
+    for i in range(50):
+        svc.notify("reminders", f"N{i}", "x", [RECORD], handlers={"record": _handler()})
+    gc.collect()
+    assert ref() is None
+    with pytest.raises(KeyError):
+        svc.run_action(oldest, "record")
+
+
+def test_evicted_native_entries_drop_their_handlers() -> None:
+    sender = FakeNotifier()
+    svc = service(sender)
+    runs: list[str] = []
+    first = recorder(runs, "first")
+    ref = weakref.ref(first)
+    svc.notify("reminders", "A", "x", [RECORD], handlers={"record": first})
+    oldest = sender.sent[0].id
+    del first
+    for i in range(100):
+        svc.notify("reminders", f"N{i}", "x", [RECORD], handlers={"record": _handler()})
+    gc.collect()
+    assert ref() is None
+    sender.activate(oldest, "record")
     assert runs == []

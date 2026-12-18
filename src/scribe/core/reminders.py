@@ -22,16 +22,21 @@ the meeting title as bounded plain text, the body the local start time, and the 
 so it could only show the reminder again at once. No join URL is ever in the title, the body or an
 action id, and the logs hold meeting ids and exception type names only.
 
-The thread runs `run_once` at start and after every wait. A wait lasts until the next reminder is
-due, at most `MAX_SLEEP_S` (so changed settings or a clock that jumped are seen within a minute)
-and at least `MIN_SLEEP_S` (a reminder that stays due, such as one with the category off, never
-makes it spin). `poke()` ends the wait early: call it when the agenda or the settings change, and
-after a wake. No lock is held while planning or sending: concurrent `run_once` calls are safe
-because the claim decides who shows a reminder.
+The thread runs `cycle` at start and after every wait: one plan, the reminders due in it, then a
+wait computed from that same plan. A wait lasts until the next reminder is due, at most
+`MAX_SLEEP_S` (so changed settings or a clock that jumped are seen within a minute) and at least
+`MIN_SLEEP_S` (a reminder that stays due, such as one with the category off, never makes it
+spin). A cycle that fails (the store busy for a moment) is retried after `RETRY_S`. `stop()`
+during a batch leaves the rest of it unclaimed. The start time is shown in the system's zone,
+re-read before each reminder where the platform can (`time.tzset`, not on Windows). `poke()` ends
+the wait early: call it when the agenda or the settings change, and after a wake. No lock is held
+while planning or sending: concurrent `run_once` calls are safe because the claim decides who shows
+a reminder.
 """
 
 import logging
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, tzinfo
@@ -47,6 +52,7 @@ __all__ = [
     "MAX_SLEEP_S",
     "MAX_TITLE",
     "MIN_SLEEP_S",
+    "RETRY_S",
     "ReminderScheduler",
     "default_wait",
     "notification_id",
@@ -59,6 +65,7 @@ _log = logging.getLogger(__name__)
 CATEGORY = "reminders"
 MAX_SLEEP_S = 60.0
 MIN_SLEEP_S = 1.0
+RETRY_S = 5.0
 MAX_TITLE = 80
 _FALLBACK_TITLE = "Meeting"
 
@@ -71,6 +78,8 @@ SKIP = NotificationAction("skip", "Skip")
 _BIDI = frozenset(
     "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
 )
+# Joiners shape emoji and some scripts inside a title; alone they show nothing.
+_JOINERS = "\u200c\u200d"
 
 
 class ReminderStore(Protocol):
@@ -119,21 +128,30 @@ def default_wait(timeout: float, event: threading.Event) -> bool:
 def plain_title(title: str) -> str:
     """The meeting title as one line of plain text, at most `MAX_TITLE` characters.
 
-    Control characters, line breaks and bidirectional controls become spaces, runs of white
-    space become one space, and a longer title is cut with `…`. An empty result is "Meeting".
-    Markup is not interpreted: `<b>x</b>` stays those characters (senders show the title as
-    plain text).
+    Control characters, lone surrogates (which cannot be encoded), line breaks and
+    bidirectional controls become spaces; other invisible format characters (zero-width space,
+    byte-order mark, word joiner, soft hyphen) are removed, except the zero-width joiner and
+    non-joiner inside the text. Runs of white space become one space, and a longer title is cut
+    with `…`. A title with nothing visible left is "Meeting". Markup is not interpreted:
+    `<b>x</b>` stays those characters (senders show the title as plain text).
     """
-    cleaned = "".join(
-        " " if char in _BIDI or unicodedata.category(char) in ("Cc", "Zl", "Zp") else char
-        for char in title
-    )
-    text = " ".join(cleaned.split())
+    text = " ".join("".join(_plain_char(char) for char in title).split()).strip(_JOINERS + " ")
     if not text:
         return _FALLBACK_TITLE
     if len(text) > MAX_TITLE:
-        text = text[: MAX_TITLE - 1].rstrip() + "…"
+        text = text[: MAX_TITLE - 1].rstrip(_JOINERS + " ") + "…"
     return text
+
+
+def _plain_char(char: str) -> str:
+    if char in _BIDI:
+        return " "
+    kind = unicodedata.category(char)
+    if kind in ("Cc", "Cs", "Zl", "Zp"):
+        return " "
+    if kind == "Cf" and char not in _JOINERS:
+        return ""
+    return char
 
 
 def notification_id(meeting_id: str, start: datetime) -> str:
@@ -169,7 +187,8 @@ class ReminderScheduler:
     ) -> None:
         """`action_handlers(notification_id, meeting_id)` gives each reminder's own action
         handlers, before it is sent. `local_zone` formats the start time; None means the
-        system's zone at the time of sending."""
+        system's zone at the time of sending (re-read from the system each time, where the
+        platform allows: `time.tzset`)."""
         self._store = store
         self._rules = rules
         self._settings = settings
@@ -191,26 +210,46 @@ class ReminderScheduler:
         Raises what reading the agenda raises, and `ValueError` for a naive clock. A failure to
         send one reminder is logged and does not stop the others.
         """
-        now = self._clock()
-        dues = self._plan(now)
-        if not self._notifications.is_enabled(CATEGORY):
-            return 0
-        shown = 0
-        for due, meeting in dues:
-            if due.at > now:
-                continue
-            try:
-                if self._show(due, meeting, now):
-                    shown += 1
-            except Exception as error:
-                _log.warning("A reminder was not shown: %s.", type(error).__name__)
-                _log.debug("Reminder for meeting %s not shown.", due.meeting_id)
-        return shown
+        return self._cycle(None)[0]
 
     def next_wait(self) -> float:
-        """Seconds until the next reminder is due, from `MIN_SLEEP_S` to `MAX_SLEEP_S`."""
+        """Seconds until the next reminder is due, from `MIN_SLEEP_S` to `MAX_SLEEP_S`,
+        without showing anything."""
         now = self._clock()
-        upcoming = [due.at for due, _ in self._plan(now) if due.at > now]
+        return self._wait_for(self._plan(now), now, now)
+
+    def cycle(self) -> float:
+        """What the thread does each time it wakes: `run_once`, then the seconds to sleep,
+        taken from the same plan (one read of the agenda and the rules per cycle)."""
+        return self._cycle(None)[1]
+
+    def _cycle(self, stop: threading.Event | None) -> tuple[int, float]:
+        now = self._clock()
+        dues = self._plan(now)
+        shown = 0
+        if self._notifications.is_enabled(CATEGORY):
+            for due, meeting in dues:
+                if due.at > now:
+                    continue
+                if stop is not None and stop.is_set():
+                    break  # stopped: the rest stay unclaimed for the next start
+                try:
+                    if self._show(due, meeting, now):
+                        shown += 1
+                except Exception as error:
+                    _log.warning("A reminder was not shown: %s.", type(error).__name__)
+                    _log.debug("Reminder for meeting %s not shown.", due.meeting_id)
+        return shown, self._wait_for(dues, now, self._clock())
+
+    @staticmethod
+    def _wait_for(dues: list[tuple[Due, MeetingRecord]], planned: datetime, now: datetime) -> float:
+        """Seconds from `now` until the first reminder that was not yet due at `planned`.
+
+        Those due at `planned` were shown or deliberately not (category off), so they do not
+        count, or a reminder that stays due would make the thread spin. One that has fallen due
+        since (sending took time) waits `MIN_SLEEP_S`.
+        """
+        upcoming = [due.at for due, _ in dues if due.at > planned]
         if not upcoming:
             return MAX_SLEEP_S
         seconds = (min(upcoming) - now).total_seconds()
@@ -256,7 +295,10 @@ class ReminderScheduler:
         return outcome != "suppressed"
 
     def _body(self, due: Due) -> str:
-        local = due.start.astimezone(self._zone).strftime("%H:%M")
+        zone = self._zone
+        if zone is None:
+            _reread_system_zone()
+        local = due.start.astimezone(zone).strftime("%H:%M")
         if due.in_progress:
             return f"In progress, started at {local}"
         return f"Starts at {local}"
@@ -307,15 +349,22 @@ class ReminderScheduler:
         while not stop.is_set():
             wake.clear()  # before planning: a poke during the cycle cuts the next wait short
             try:
-                self.run_once()
-                delay = self.next_wait()
+                delay = self._cycle(stop)[1]
             except Exception as error:  # the loop must survive anything a cycle raises
                 _log.warning("Reminder planning failed: %s.", type(error).__name__)
-                delay = MAX_SLEEP_S
+                delay = RETRY_S  # a store busy for a moment: try again soon
             if stop.is_set():
                 break
             try:
                 self._wait(delay, wake)
             except Exception as error:
                 _log.warning("The reminder wait failed: %s.", type(error).__name__)
-                stop.wait(MAX_SLEEP_S)
+                stop.wait(RETRY_S)  # no spinning if the wait keeps failing; stop ends it
+
+
+def _reread_system_zone() -> None:
+    """Make `astimezone()` see a time zone the user changed while the app runs. POSIX only:
+    Windows has no `time.tzset`, and there the zone stays as the process started with it."""
+    tzset = getattr(time, "tzset", None)
+    if tzset is not None:
+        tzset()

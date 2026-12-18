@@ -209,7 +209,9 @@ class NotificationService:
             notice = next((n for n in self._notices if n.id == notice_id), None)
             if notice is None:
                 raise UnknownNotice(notice_id)
-            handler = notice.handlers.get(action_id) or self._handlers.get(action_id)
+            handler = notice.handlers.get(action_id)
+            if handler is None:
+                handler = self._handlers.get(action_id)
             if handler is None or action_id not in {a.id for a in notice.actions}:
                 raise UnknownAction(action_id)
         handler()

@@ -20,6 +20,7 @@ from scribe.core.reminder_settings import ReminderSettings
 from scribe.core.reminders import (
     MAX_SLEEP_S,
     MIN_SLEEP_S,
+    RETRY_S,
     ReminderScheduler,
     default_wait,
     plain_title,
@@ -455,6 +456,13 @@ def test_body_uses_the_system_zone_by_default(mw: World) -> None:
         ("x" * 80, "x" * 80),
         ("x" * 81, "x" * 79 + "…"),
         ("Plan 🧑‍💻 review", "Plan 🧑‍💻 review"),
+        ("a\ud800b", "a b"),
+        ("\udfff", "Meeting"),
+        ("ab\u200bcd\ufeff\u2060e\u00adf", "abcdef"),
+        ("\u200b\ufeff\u2060\u00ad\u200e", "Meeting"),
+        ("\u200d\u200b", "Meeting"),
+        ("\u200dTeam\u200d", "Team"),
+        ("x" * 79 + "\u200d" + "y" * 5, "x" * 79 + "…"),
     ],
 )
 def test_plain_title(raw: str, expected: str) -> None:
@@ -551,6 +559,7 @@ class Waits:
 
     def __init__(self) -> None:
         self.timeouts: list[float] = []
+        self.returned: list[bool] = []
         self.sleeping = threading.Event()
         self._lock = threading.Lock()
 
@@ -560,6 +569,8 @@ class Waits:
         self.sleeping.set()
         woken = event.wait(5.0)
         self.sleeping.clear()
+        with self._lock:
+            self.returned.append(woken)
         return woken
 
     def count(self) -> int:
@@ -692,7 +703,7 @@ def test_a_failing_plan_is_logged_by_type_and_the_loop_continues(
             h.scheduler.stop()
     assert "RuntimeError" in caplog.text
     assert "SECRET-detail" not in caplog.text
-    assert waits.timeouts[0] == MAX_SLEEP_S
+    assert waits.timeouts[0] == RETRY_S
 
 
 # --- When the thread wakes. ---
@@ -744,3 +755,265 @@ def test_naive_clock_is_refused(h: Harness) -> None:
     h.at(datetime(2026, 12, 14, 12, 0))
     with pytest.raises(ValueError):
         h.scheduler.run_once()
+
+
+# --- Fix round 2. ---
+
+
+def test_sanitised_titles_always_encode() -> None:
+    for raw in ("a\ud800b", "\udc00" * 100, "\ud83d", "x\udfff" * 50):
+        plain_title(raw).encode("utf-8")
+
+
+class Wrapped:
+    """The real store, with one method replaced."""
+
+    def __init__(self, store: Any, **overrides: Any) -> None:
+        self._store = store
+        self._overrides = overrides
+
+    def _method(self, name: str) -> Any:
+        return self._overrides.get(name) or getattr(self._store, name)
+
+    def list_meetings(self, start: datetime, end: datetime) -> list[MeetingRecord]:
+        return self._method("list_meetings")(start, end)
+
+    def claim_reminder(self, meeting_id: str, start: datetime, now: datetime) -> bool:
+        return self._method("claim_reminder")(meeting_id, start, now)
+
+
+def test_surrogate_title_is_sent_and_listed(mw: World) -> None:
+    h = Harness(mw, FakeNotifier(result="refused"))
+    h.world.put()
+
+    def listed(start: datetime, end: datetime) -> list[MeetingRecord]:
+        return [
+            m.model_copy(update={"title": "Plan\ud800ning"})
+            for m in h.world.store.list_meetings(start, end)
+        ]
+
+    scheduler = ReminderScheduler(
+        Wrapped(h.world.store, list_meetings=listed),
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+        local_zone=UTC_ZONE,
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert notice.title == "Plan ning"
+    notice.title.encode("utf-8")
+
+
+def test_a_claim_lost_to_another_scheduler_sends_nothing(h: Harness) -> None:
+    h.world.put()
+    scheduler = ReminderScheduler(
+        Wrapped(h.world.store, claim_reminder=lambda *_: False),
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+        action_handlers=h.handlers_for,
+        local_zone=UTC_ZONE,
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.run_once() == 0
+    assert h.sender.sent == [] and h.notifications.notices() == []
+    assert h.registered == []
+
+
+def test_reminder_ninety_seconds_away_sleeps_the_maximum(h: Harness) -> None:
+    h.world.put()
+    h.at(START - 2 * MIN - timedelta(seconds=90))
+    assert h.scheduler.next_wait() == MAX_SLEEP_S
+
+
+class Ticking:
+    """A clock that moves 10 ms on every read."""
+
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+
+    def __call__(self) -> datetime:
+        now = self.now
+        self.now += timedelta(milliseconds=10)
+        return now
+
+
+def test_a_reminder_that_fell_due_during_the_cycle_waits_briefly(h: Harness) -> None:
+    h.world.put()
+    clock = Ticking(START - 2 * MIN - timedelta(milliseconds=5))
+    reads: list[datetime] = []
+
+    def counted() -> datetime:
+        reads.append(clock())
+        return reads[-1]
+
+    scheduler = ReminderScheduler(
+        h.world.store, h.rules, h.lead, h.notifications, counted, local_zone=UTC_ZONE
+    )
+    assert scheduler.cycle() == MIN_SLEEP_S
+    assert h.sender.sent == []  # not due at the cycle's planning time
+    assert len(reads) == 2  # one plan per cycle: the wait comes from the same plan
+
+
+def test_one_plan_per_cycle(h: Harness) -> None:
+    h.world.put("uid-1")
+    h.world.put("uid-2", start=START + 10 * MIN)
+    plans: list[int] = []
+    real = h.world.store.list_meetings
+
+    def counted(start: datetime, end: datetime) -> list[MeetingRecord]:
+        plans.append(1)
+        return real(start, end)
+
+    scheduler = ReminderScheduler(
+        Wrapped(h.world.store, list_meetings=counted),
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+        local_zone=UTC_ZONE,
+    )
+    h.at(START - 2 * MIN)
+    assert scheduler.cycle() == MAX_SLEEP_S  # the other is due in 10 minutes
+    assert len(h.sender.sent) == 1
+    assert plans == [1]
+    h.at(START + 8 * MIN - timedelta(seconds=12))
+    assert scheduler.cycle() == pytest.approx(12.0)
+
+
+def test_cycle_failure_propagates_to_the_thread(h: Harness) -> None:
+    def broken(start: datetime, end: datetime) -> list[MeetingRecord]:
+        raise RuntimeError("x")
+
+    scheduler = ReminderScheduler(
+        Wrapped(h.world.store, list_meetings=broken),
+        h.rules,
+        h.lead,
+        h.notifications,
+        h.world.clock,
+    )
+    with pytest.raises(RuntimeError):
+        scheduler.cycle()
+
+
+def test_a_poke_during_a_send_is_not_lost(mw: World) -> None:
+    h, waits = threaded(mw)
+
+    class Poking(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            h.scheduler.poke()
+            return super().send(notification)
+
+    h.sender = Poking()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    h.scheduler = h.build()
+    h.world.put()
+    h.at(START - 2 * MIN)
+    h.scheduler.start()
+    try:
+        waits.until(lambda: len(waits.returned) >= 1)
+        waits.until(lambda: waits.count() >= 2)
+    finally:
+        h.scheduler.stop()
+    assert waits.returned[0] is True  # the first wait ended at once: it re-planned
+    assert len(h.sender.sent) == 1
+
+
+def test_stop_during_a_batch_sends_no_more(mw: World) -> None:
+    h, waits = threaded(mw)
+
+    class Stopping(FakeNotifier):
+        def send(self, notification: Notification) -> SendResult:
+            h.scheduler.stop()  # from the scheduler's own thread: does not join itself
+            return super().send(notification)
+
+    h.sender = Stopping()
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, lambda _: None
+    )
+    h.scheduler = h.build()
+    for key in ("uid-1", "uid-2", "uid-3"):
+        h.world.put(key)
+    h.at(START - 2 * MIN)
+    h.scheduler.start()
+    waits.until(lambda: not [t for t in threading.enumerate() if t.name == "scribe-reminders"])
+    assert len(h.sender.sent) == 1
+    assert waits.count() == 0
+    pending = [
+        m
+        for m in h.world.store.list_meetings(START - MIN, START + MIN)
+        if m.remind_state is RemindState.PENDING
+    ]
+    assert len(pending) == 2  # not claimed either: they are shown after the next start
+
+
+def test_a_raising_wait_is_survived(mw: World, caplog: pytest.LogCaptureFixture) -> None:
+    calls: list[float] = []
+
+    def raising(timeout: float, event: threading.Event) -> bool:
+        calls.append(timeout)
+        raise OSError("SECRET-detail")
+
+    h = Harness(mw, wait=raising)
+    with caplog.at_level(logging.DEBUG):
+        h.scheduler.start()
+        deadline = time.monotonic() + 5
+        while not calls:
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        assert h.scheduler.running
+        began = time.monotonic()
+        h.scheduler.stop()  # the fallback sleep ends at once on stop
+        assert time.monotonic() - began < 2.0
+    assert "OSError" in caplog.text and "SECRET-detail" not in caplog.text
+    assert len(calls) == 1  # no busy loop: the fallback sleep is RETRY_S
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
+def test_body_follows_a_change_of_the_system_time_zone(
+    mw: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Harness(mw, FakeNotifier())
+    scheduler = ReminderScheduler(mw.store, h.rules, h.lead, h.notifications, mw.clock)
+    h.world.put("uid-1")
+    h.world.put("uid-2", start=START + 30 * MIN)
+    try:
+        monkeypatch.setenv("TZ", "Asia/Tokyo")
+        time.tzset()
+        h.at(START - 2 * MIN)
+        assert scheduler.run_once() == 1
+        # The user moves to New York; nothing in the process calls tzset but the scheduler.
+        monkeypatch.setenv("TZ", "America/New_York")
+        h.at(START + 28 * MIN)
+        assert scheduler.run_once() == 1
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    tokyo, new_york = h.sender.sent
+    assert tokyo.body == "Starts at " + START.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%H:%M")
+    later = START + 30 * MIN
+    assert new_york.body == "Starts at " + later.astimezone(ZoneInfo("America/New_York")).strftime(
+        "%H:%M"
+    )
+
+
+def test_body_across_a_daylight_saving_change(mw: World) -> None:
+    """Berlin springs forward at 01:00 UTC on 28 March 2027 (02:00 -> 03:00 local)."""
+    h = Harness(mw)
+    berlin = ZoneInfo("Europe/Berlin")
+    scheduler = ReminderScheduler(
+        mw.store, h.rules, h.lead, h.notifications, mw.clock, local_zone=berlin
+    )
+    start = datetime(2027, 3, 28, 1, 30, tzinfo=ZoneInfo("UTC"))
+    h.world.put(start=start)
+    h.lead.set_lead_minutes(60)
+    h.at(start - 60 * MIN)  # 00:30 UTC = 01:30 CET, before the change
+    assert scheduler.run_once() == 1
+    (sent,) = h.sender.sent
+    assert sent.body == "Starts at 03:30"  # CEST, UTC+2
