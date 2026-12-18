@@ -13,7 +13,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 - [x] 2.1 Add models in `storage/models/calendar.py` (accounts, watched calendars, meetings, sources, rules) and storage functions returning pydantic types. Satisfies: The agenda is stored locally and migrated safely. Verify: storage tests for CRUD, unique keys, cascade, UTC round trip; no model leaves `scribe.storage`.
 - [x] 2.2 Draft revision `0003_calendar` with `--autogenerate`, review by hand, set `PRAGMA user_version = 3`. Verify: `alembic check` passes and `downgrade`/`upgrade` run on a copy.
 - [x] 2.3 Upgrade tests: from the 0001 and 0002 generations with data, and restore of a backup made by each released version; a failing migration leaves old data untouched. Verify: new tests in `tests/storage/` pass.
-- [ ] 2.4 Make delete-all and restore handle calendar data and vault entries, and extend the lock-order comment. Verify: wipe test shows no accounts, meetings or `calendar/*` vault names remain.
+- [x] 2.4 Make delete-all and restore handle calendar data and vault entries, and extend the lock-order comment. Verify: wipe test shows no accounts, meetings or `calendar/*` vault names remain.
 
 ## 3. Calendar base class and contract suite
 
@@ -56,7 +56,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 - [x] 7.4 `ReminderActions`: record, join-record (mark then open), snooze (to at most the start), skip, once per notification, stale after restart. Satisfies: Reminders offer Record, Join & record, Snooze and Skip. Verify: tests per action, double click, URL failing to open, and that no recording code is reachable (import test).
 - [x] 7.5 Mark and clear for recording from the agenda API. Satisfies: A meeting can be marked for recording without recording. Verify: API tests; cancelled meeting removes mark.
 - [x] 7.6 `RuleService` (series beats organiser; auto-record marks only, created only by the explicit API call; removal clears only rule marks) and routes. Satisfies: The user can set rules per series and per organiser; Auto-record only marks, and only on the user's own rule. Verify: tests for precedence, across accounts, no implicit creation, removal.
-- [ ] 7.7 Lead time setting (integer 0 to 60, default 2) and routes. Verify: tests for limits and for reminders moving when changed.
+- [x] 7.7 Lead time setting (integer 0 to 60, default 2) and routes. Verify: tests for limits and for reminders moving when changed.
 - [x] 7.8 Notification body click opens the agenda (page named by the notification). Satisfies: A notification can name the page it opens. Verify: test with the shell-link fake.
 - [ ] 7.9 (hardware) Manual test of four-button reminders on Windows, GNOME and KDE, added to `docs/notifications-manual-test.md`. Verify: skipped by default; steps run as written.
 
@@ -73,7 +73,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 ## 9. Documentation and integration checks
 
 - [ ] 9.1 Write `docs/calendar-setup.md` as in design D11: Microsoft app registration (redirect `http://127.0.0.1`, the three permissions, finding client ID and tenant, the admin-consent case with a ready-to-send note to an administrator, and Conditional Access), Google Cloud project and Desktop client (consent screen, scopes, Testing vs In production and the 7-day token limit), and what leaves the machine. Satisfies: Setup help is one click away; Sign-in and token failures are shown as clear states. Verify: each step is followed once from scratch for each vendor, and a test checks that the file exists and that every error state's text agrees with its section headings.
-- [ ] 9.2 End-to-end check with fakes: connect two accounts, same meeting in both, sync, reminder shown once, Join & record marks and opens the URL, wake shows "in progress", remove an account. Verify: the integration test passes in `pytest` with no network.
+- [x] 9.2 End-to-end check with fakes: connect two accounts, same meeting in both, sync, reminder shown once, Join & record marks and opens the URL, wake shows "in progress", remove an account. Verify: the integration test passes in `pytest` with no network.
 - [ ] 9.3 Full local check and strict validation. Verify: `pnpm check` and `openspec validate add-calendar-and-reminders --strict` pass.
 
 ## Workflow follow-up
