@@ -871,6 +871,36 @@ def test_rejected_access_while_listing_calendars_sets_the_account_state(
     assert_clean_logs(caplog, None)
 
 
+def test_a_rejection_read_before_a_reconnect_finished_does_not_undo_it(h: Harness) -> None:
+    """The vendor refuses the old token while a reconnect stores new ones: the account's state
+    changed after the listing began, so the stale rejection is not shown."""
+    service = h.service()
+    account_id = connect(h, service)
+    cal_vendor = vendor(h)
+    cal_vendor.calendar_error = (400, "invalid_grant")
+    answer = CalVendor.__call__
+
+    def reconnect_meanwhile(self: CalVendor, request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/calendars":
+            h.store.set_signed_in(
+                account_id,
+                client_id="the-client-id",
+                authority=None,
+                registration_source="own",
+                now=NOW + timedelta(minutes=1),
+            )
+        return answer(self, request)
+
+    cal_vendor.__class__ = type("Reconnecting", (CalVendor,), {"__call__": reconnect_meanwhile})
+    h.notifier.areas.clear()
+
+    service.calendars(account_id)
+
+    (view,) = service.accounts()
+    assert view.state is AccountState.WORKING
+    assert h.notifier.areas == []
+
+
 def test_a_watched_calendar_deleted_at_the_vendor_is_dropped_and_reported(h: Harness) -> None:
     service = h.service()
     account_id = connect(h, service)

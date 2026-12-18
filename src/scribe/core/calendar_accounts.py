@@ -464,7 +464,8 @@ class CalendarAccountService:
             return before
         except CredentialsRejected as error:
             _log.info("Calendars of account %s could not be read: %s.", account_id, _code(error))
-            self._rejected(account_id, error.problem or VendorProblem.ACCESS_REVOKED)
+            problem = error.problem or VendorProblem.ACCESS_REVOKED
+            self._rejected(account_id, problem, account.state_changed_at)
             return before
         with self._unpaused(), self._locks.lock_for(account_id):
             current = self._store.get_account(account_id)
@@ -574,12 +575,19 @@ class CalendarAccountService:
         _log.info("Calendar account %s removed.", account_id)
         return True
 
-    def _rejected(self, account_id: str, problem: VendorProblem) -> None:
-        """The vendor refused the account's access: show it in the account's state."""
+    def _rejected(self, account_id: str, problem: VendorProblem, since: datetime) -> None:
+        """The vendor refused the account's access: show it in the account's state, unless
+        that state changed `since` it was read (a reconnect meanwhile wins over the old token).
+        """
         state = state_for(problem)
         with self._unpaused(), self._locks.lock_for(account_id):
             account = self._store.get_account(account_id)
-            if account is None or account.removing or account.state is state:
+            if (
+                account is None
+                or account.removing
+                or account.state is state
+                or account.state_changed_at != since
+            ):
                 return
             self._store.set_state(account_id, state, self._clock())
         self._tell("accounts")
