@@ -238,15 +238,17 @@ class CalendarStore:
                 .values(state=state.value, state_changed_at=stamp)
             )
 
-    def set_registration(
+    def set_signed_in(
         self,
         account_id: str,
         *,
         client_id: str,
         authority: str | None,
         registration_source: Literal["own", "builtin"],
+        now: datetime,
     ) -> None:
-        """Replace the app registration an account signs in with (a new sign-in gave one)."""
+        """An account signed in again: its new registration and state `working`, together."""
+        stamp = _text(now)
         with self._db.session() as session:
             session.execute(
                 update(CalendarAccountRow)
@@ -255,6 +257,8 @@ class CalendarStore:
                     client_id=client_id,
                     authority=authority,
                     registration_source=registration_source,
+                    state=AccountState.WORKING.value,
+                    state_changed_at=stamp,
                 )
             )
 

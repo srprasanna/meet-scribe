@@ -156,17 +156,22 @@ class Notifier:
 
 
 class LockedOn:
-    """A vault whose `save` of names ending in `suffix` raises `StoreLocked`."""
+    """A vault whose `save` of names ending in `suffix` raises `StoreLocked`: `times` times,
+    or always when `times` is None. No `suffix`: nothing fails.
+    """
 
-    def __init__(self, vault: KeyringVault, suffix: str) -> None:
+    def __init__(self, vault: KeyringVault, suffix: str | None, times: int | None = None) -> None:
         self._vault = vault
         self.suffix = suffix
+        self.times = times
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._vault, name)
 
     def save(self, name: str, secret: str) -> None:
-        if name.endswith(self.suffix):
+        if self.suffix is not None and name.endswith(self.suffix) and self.times != 0:
+            if self.times is not None:
+                self.times -= 1
             raise StoreLocked("The keyring is locked.")
         self._vault.save(name, secret)
 
@@ -527,14 +532,17 @@ def test_cancel_of_an_unknown_or_finished_sign_in(h: Harness) -> None:
         ((403, "blocked"), AccountState.BLOCKED, "blocked_by_policy"),
         ((400, "invalid_grant"), AccountState.NEEDS_RECONNECT, "reconnect_needed"),
         ((503, "unavailable"), AccountState.UNREACHABLE, "vendor_unreachable"),
-        ((400, "boom"), AccountState.UNREACHABLE, "vendor_unreachable"),
+        # Not about access or the network (a wrong client ID or secret, say): no account state.
+        ((400, "boom"), None, "sign_in_failed"),
+        ((429, "slow_down"), None, "sign_in_failed"),
+        ((410, "gone"), None, "sign_in_failed"),
     ],
 )
 def test_vendor_problems_become_fixed_failure_states(
     h: Harness,
     caplog: pytest.LogCaptureFixture,
     error: tuple[int, str],
-    failure: AccountState,
+    failure: AccountState | None,
     code: str,
 ) -> None:
     caplog.set_level(logging.DEBUG)
@@ -544,7 +552,8 @@ def test_vendor_problems_become_fixed_failure_states(
     assert status == SignInStatus("failed", None, failure, code)
     assert h.store.list_accounts() == []
     assert vault_is_empty(h)
-    assert FAKE_VENDOR_TEXT not in repr(status) and FAKE_VENDOR_TEXT not in STATE_TEXT[failure]
+    assert FAKE_VENDOR_TEXT not in repr(status)
+    assert failure is None or FAKE_VENDOR_TEXT not in STATE_TEXT[failure]
     assert_clean_logs(caplog, session)
 
 
@@ -612,6 +621,97 @@ def test_a_database_failure_after_the_vault_write_keeps_nothing(h: Harness) -> N
     _, status = sign_in(h, h.service(), values=WITH_SECRET)
     assert status.state == "failed" and status.code == "data_unavailable"
     assert vault_is_empty(h)
+
+
+# --- The credential store or database fails for an account that is already connected. ---
+
+OLD_SECRET = "the-client-secret-value"
+NEW_VALUES = {"client_id": "client-2", "client_secret": "new-client-secret-value"}
+
+
+def connected(db: Database, times: int | None) -> tuple[Harness, CalendarAccountService, Any]:
+    """An account signed in once with a secret, its state `blocked`, and a vault set to fail
+    `times` times (None: always) once the test names what fails."""
+    h = Harness(db, vault=lambda vault: LockedOn(vault, None, times))
+    service = h.service()
+    _, first = sign_in(h, service, values=WITH_SECRET)
+    assert first.account is not None
+    h.store.set_state(first.account.id, AccountState.BLOCKED, NOW)
+    account = h.store.get_account(first.account.id)
+    h.vendor.refresh = "refresh-2"
+    h.now = NOW + timedelta(minutes=5)
+    return h, service, account
+
+
+def locked(h: Harness) -> LockedOn:
+    assert isinstance(h.vault, LockedOn)
+    return h.vault
+
+
+def assert_unchanged(h: Harness, account: Any) -> None:
+    assert h.store.list_accounts() == [account]  # old registration and state
+    assert h.secrets.client_secret(account.id) == OLD_SECRET
+    assert h.secrets.tokens(account.id) == StoredTokens(ACCESS, REFRESH, NOW + timedelta(hours=1))
+
+
+@pytest.mark.parametrize("suffix", ["client_secret", "refresh_token", "access_token"])
+def test_a_vault_failure_on_a_connected_account_restores_it(
+    db: Database, caplog: pytest.LogCaptureFixture, suffix: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h, service, account = connected(db, times=1)
+    locked(h).suffix = suffix
+    session, status = sign_in(h, service, values=NEW_VALUES)
+    assert status == SignInStatus("failed", None, None, "store_locked")
+    assert_unchanged(h, account)
+    assert h.notifier.areas == ["accounts"] and h.synced == [account.id]
+    assert_clean_logs(caplog, session, "new-client-secret-value", "client-2", "refresh-2")
+
+
+def test_a_database_failure_on_a_connected_account_restores_it(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    from scribe.core.ports import DataUnavailable
+
+    caplog.set_level(logging.DEBUG)
+    h, service, account = connected(db, times=None)
+
+    def broken(*_: object, **__: object) -> None:
+        raise DataUnavailable("The database cannot be used: " + FAKE_VENDOR_TEXT)
+
+    h.store.set_signed_in = broken  # type: ignore[method-assign]
+    session, status = sign_in(h, service, values=NEW_VALUES)
+    assert status.state == "failed" and status.code == "data_unavailable"
+    assert_unchanged(h, account)
+    assert_clean_logs(caplog, session, "new-client-secret-value", "client-2", "refresh-2")
+
+
+@pytest.mark.parametrize("suffix", ["client_secret", "refresh_token", "access_token"])
+def test_a_failed_restore_leaves_the_account_needing_a_reconnect(
+    db: Database, caplog: pytest.LogCaptureFixture, suffix: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h, service, account = connected(db, times=None)
+    locked(h).suffix = suffix
+    session, status = sign_in(h, service, values=NEW_VALUES)
+    assert status.state == "failed" and status.code == "store_locked"
+    again = h.store.get_account(account.id)
+    assert again is not None and again.state is AccountState.NEEDS_RECONNECT
+    assert (again.client_id, again.authority) == (account.client_id, account.authority)
+    assert len(h.store.list_accounts()) == 1
+    assert_clean_logs(caplog, session, "new-client-secret-value", "client-2", "refresh-2")
+
+
+def test_a_connected_account_without_tokens_to_restore_needs_a_reconnect(db: Database) -> None:
+    h, service, account = connected(db, times=1)
+    h.secrets.save_tokens(account.id, StoredTokens(None, REFRESH, None))
+    h.base_vault.remove(secret_names(account.id)[1])  # no refresh token: no tokens to restore
+    locked(h).suffix = "access_token"
+    _, status = sign_in(h, service, values=NEW_VALUES)
+    assert status.code == "store_locked"
+    again = h.store.get_account(account.id)
+    assert again is not None and again.state is AccountState.NEEDS_RECONNECT
+    assert again.client_id == account.client_id
 
 
 # --- After success. ---
@@ -768,7 +868,9 @@ def test_the_real_loopback_listener_is_closed_by_cancel(h: Harness) -> None:
 # --- Hygiene. ---
 
 
-def assert_clean_logs(caplog: pytest.LogCaptureFixture, session: SignInSession) -> None:
+def assert_clean_logs(
+    caplog: pytest.LogCaptureFixture, session: SignInSession | None, *more: str
+) -> None:
     """The app's own records (the app sets `httpx2`'s logger to WARNING, see logs/setup.py)."""
     text = "\n".join(
         f"{record.levelname} {record.getMessage()}"
@@ -783,12 +885,93 @@ def assert_clean_logs(caplog: pytest.LogCaptureFixture, session: SignInSession) 
         "the-client-id",
         "person@example.com",
         "Example Person",
-        session.url,
-        state_of(session.url),
         "the-code",
         "https://",
+        *((session.url, state_of(session.url)) if session else ()),
+        *more,
     ):
         assert secret not in text
+
+
+def _opener_fails(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    h.opener.error = OSError(FAKE_VENDOR_TEXT)
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    assert h.listeners[-1].callback(state_of(session.url), code="the-code")
+    return session
+
+
+def _denied(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    assert h.listeners[-1].callback(state_of(session.url), error=FAKE_VENDOR_TEXT)
+    return session
+
+
+def _timeout(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    h.listeners[-1].end("timeout")
+    return session
+
+
+def _cancelled(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    service.cancel_sign_in(session.id)
+    return session
+
+
+def _database_fails(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    from scribe.core.ports import DataUnavailable
+
+    def broken(**_: object) -> None:
+        raise DataUnavailable(FAKE_VENDOR_TEXT)
+
+    h.store.add_account = broken  # type: ignore[method-assign]
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    assert h.listeners[-1].callback(state_of(session.url), code="the-code")
+    return session
+
+
+def _worker_raises(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    session = service.begin_sign_in(FAKE, WITH_SECRET)
+    listener = h.listeners[-1]
+
+    def wait() -> LoopbackResult:
+        raise RuntimeError(FAKE_VENDOR_TEXT + " " + session.url)
+
+    listener.wait = wait  # type: ignore[method-assign]
+    return session
+
+
+def _invalid_registration(h: Harness, service: CalendarAccountService) -> SignInSession | None:
+    with pytest.raises(InvalidRegistration):
+        service.begin_sign_in("microsoft", {"client_id": "the-client-id", "authority": "a/b"})
+    return None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        _opener_fails,
+        _denied,
+        _timeout,
+        _cancelled,
+        _database_fails,
+        _worker_raises,
+        _invalid_registration,
+    ],
+)
+def test_no_path_logs_a_secret_a_url_or_vendor_text(
+    h: Harness,
+    caplog: pytest.LogCaptureFixture,
+    path: Callable[[Harness, CalendarAccountService], SignInSession | None],
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    service = h.service()
+    session = path(h, service)
+    h.run()
+    if session is not None:
+        assert service.sign_in_status(session.id).state != "waiting"
+        assert session.id in caplog.text
+    assert_clean_logs(caplog, session, "a/b")
 
 
 def test_repr_of_sessions_and_statuses_hold_no_url_or_address(h: Harness) -> None:

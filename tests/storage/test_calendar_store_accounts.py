@@ -285,10 +285,18 @@ def test_an_account_can_be_added_with_a_chosen_id(store: CalendarStore) -> None:
     assert store.get_account(acc.id) == acc
 
 
-def test_the_registration_of_an_account_can_be_replaced(store: CalendarStore) -> None:
+def test_a_new_sign_in_sets_registration_and_state_together(store: CalendarStore) -> None:
     acc = _add(store)
-    store.set_registration(acc.id, client_id="client-2", authority=None, registration_source="own")
+    store.set_state(acc.id, AccountState.BLOCKED, NOW)
+    later = NOW + timedelta(minutes=1)
+    store.set_signed_in(
+        acc.id, client_id="client-2", authority=None, registration_source="own", now=later
+    )
     again = store.get_account(acc.id)
     assert again is not None
-    assert (again.client_id, again.authority) == ("client-2", None)
-    assert again.address == acc.address and again.state == acc.state
+    assert (again.client_id, again.authority, again.state) == (
+        "client-2",
+        None,
+        AccountState.WORKING,
+    )
+    assert again.state_changed_at == later

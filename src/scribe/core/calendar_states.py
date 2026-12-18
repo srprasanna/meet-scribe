@@ -47,11 +47,11 @@ STATE_TEXT: Mapping[AccountState, str] = MappingProxyType(
             "this sign-in. Ask your administrator."
         ),
         AccountState.NEEDS_RECONNECT: (
-            "Reconnect needed. Access was revoked, or the app is left in Testing mode, where "
-            "Google ends sign-ins after 7 days. Sign in again; your meetings are kept."
+            "Reconnect needed. Access was revoked, or the sign-in expired. For a Google app left "
+            "in Testing mode, Google ends sign-ins after 7 days. Reconnect to continue."
         ),
         AccountState.UNREACHABLE: (
-            "Could not reach the vendor. The account stays signed in and the app tries again later."
+            "Could not reach the vendor. Your sign-in is kept and the account will retry."
         ),
     }
 )

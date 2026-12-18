@@ -17,11 +17,11 @@ secret, an address, a URL or vendor text.
 """
 
 import logging
-import secrets
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from secrets import token_urlsafe
 from typing import Literal, Protocol
 from uuid import uuid4
 
@@ -125,13 +125,14 @@ class AccountStore(Protocol):
 
     def set_state(self, account_id: str, state: AccountState, now: datetime) -> None: ...
 
-    def set_registration(
+    def set_signed_in(
         self,
         account_id: str,
         *,
         client_id: str,
         authority: str | None,
         registration_source: Literal["own", "builtin"],
+        now: datetime,
     ) -> None: ...
 
 
@@ -187,6 +188,17 @@ class _Failed(Exception):
         self.code = code
         self.failure = failure
 
+
+# Sign-in failures that say something about the account (its access, or the network); any
+# other ends the sign-in as `sign_in_failed`, with no account state.
+_ACCOUNT_PROBLEMS = frozenset(
+    {
+        VendorProblem.ADMIN_CONSENT_REQUIRED,
+        VendorProblem.BLOCKED_BY_POLICY,
+        VendorProblem.ACCESS_REVOKED,
+        VendorProblem.UNREACHABLE,
+    }
+)
 
 _WAITING = SignInStatus("waiting")
 _CANCELLED = SignInStatus("cancelled", code="sign_in_cancelled")
@@ -274,7 +286,7 @@ class CalendarAccountService:
         provider.sign_in_request(registration, _PROBE_REDIRECT)
 
         listener = self._listener_factory(SIGN_IN_TIMEOUT_S)
-        session_id = secrets.token_urlsafe(32)
+        session_id = token_urlsafe(32)
         try:
             redirect_uri = listener.start()
             request = provider.sign_in_request(registration, redirect_uri)
@@ -422,8 +434,15 @@ class CalendarAccountService:
                 session.registration, code, session.verifier, session.redirect_uri
             )
         except (CredentialsRejected, VendorUnreachable, VendorFailed) as error:
-            failure = state_for(error.problem or VendorProblem.OTHER)
-            self._finish(session, SignInStatus("failed", None, failure, FAILURE_CODE[failure]))
+            problem = error.problem or VendorProblem.OTHER
+            if problem in _ACCOUNT_PROBLEMS:
+                failure = state_for(problem)
+                status = SignInStatus("failed", None, failure, FAILURE_CODE[failure])
+            else:
+                # Most often a client ID or secret the vendor does not accept: not a state of an
+                # account, and not the network.
+                status = SignInStatus("failed", code="sign_in_failed")
+            self._finish(session, status)
             return
         with self._lock:
             if session.status.state != "waiting":
@@ -471,7 +490,7 @@ class CalendarAccountService:
         values = session.registration.values
         added: AccountRecord | None = None
         try:
-            self._write_secrets(account_id, session.registration, tokens, None)
+            self._write_secrets(account_id, session.registration, tokens, tokens.refresh_token)
             try:
                 added = self._store.add_account(
                     account_id=account_id,
@@ -494,37 +513,78 @@ class CalendarAccountService:
     def _replace(
         self, session: _Session, existing: AccountRecord, tokens: TokenResponse
     ) -> AccountRecord:
-        """The same account again: new tokens and registration, state `working`.
+        """The same account again: new secrets, then its new registration and state `working`
+        in one write.
 
-        Its row is never removed here. Each vault write replaces one entry whole, so a failure
-        leaves each entry either as it was or as new; the error is reported and the next token
-        refresh shows whether the account needs a reconnect.
+        If any step fails, the account's previous client secret and tokens are written back
+        (its row is changed only by the last step, so it is as it was). If they cannot be, or
+        there were none, the account is set to `needsReconnect`. The error is then raised.
         """
-        old = self._secrets.tokens(existing.id)
-        self._write_secrets(
-            existing.id, session.registration, tokens, old.refresh_token if old else None
-        )
+        previous_secret = self._secrets.client_secret(existing.id)
+        previous = self._secrets.tokens(existing.id)
+        refresh = tokens.refresh_token or (previous.refresh_token if previous else None)
+        if not refresh:
+            raise _Failed("sign_in_failed")
         values = session.registration.values
-        self._store.set_registration(
-            existing.id,
-            client_id=values[_CLIENT_ID],
-            authority=values.get(_AUTHORITY),
-            registration_source=session.source,
-        )
-        self._store.set_state(existing.id, AccountState.WORKING, self._clock())
+        try:
+            self._write_secrets(existing.id, session.registration, tokens, refresh)
+            self._store.set_signed_in(
+                existing.id,
+                client_id=values[_CLIENT_ID],
+                authority=values.get(_AUTHORITY),
+                registration_source=session.source,
+                now=self._clock(),
+            )
+        except Exception as error:
+            _log.warning(
+                "Calendar sign-in %s could not update its account: %s.",
+                session.id,
+                type(error).__name__,
+            )
+            self._restore(session.id, existing.id, previous_secret, previous)
+            raise
         account = self._store.get_account(existing.id)
         if account is None:  # removed meanwhile
             raise _Failed("sign_in_failed")
         return account
+
+    def _restore(
+        self,
+        session_id: str,
+        account_id: str,
+        secret: str | None,
+        tokens: StoredTokens | None,
+    ) -> None:
+        """Write back an account's previous secrets, else mark it `needsReconnect`. Never
+        raises."""
+        if tokens is not None:
+            try:
+                self._secrets.save_client_secret(account_id, secret)
+                self._secrets.save_tokens(account_id, tokens)
+                return
+            except Exception as error:
+                _log.warning(
+                    "Calendar sign-in %s could not restore the account: %s.",
+                    session_id,
+                    type(error).__name__,
+                )
+        try:
+            self._store.set_state(account_id, AccountState.NEEDS_RECONNECT, self._clock())
+        except Exception as error:
+            _log.warning(
+                "Calendar sign-in %s could not mark the account: %s.",
+                session_id,
+                type(error).__name__,
+            )
 
     def _write_secrets(
         self,
         account_id: str,
         registration: Registration,
         tokens: TokenResponse,
-        previous_refresh: str | None,
+        refresh: str | None,
     ) -> None:
-        refresh = tokens.refresh_token or previous_refresh
+        """`refresh` is the refresh token to keep: the new one, else the account's old one."""
         if not refresh:
             # Without one the account would stop working within the hour.
             raise _Failed("sign_in_failed")
