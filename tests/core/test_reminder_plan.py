@@ -182,11 +182,58 @@ def test_snoozed_meeting_is_due_at_snooze_until() -> None:
     assert run([snoozed]) == [Due("m1", start, until, False)]
 
 
-def test_snoozed_meeting_is_due_after_the_in_progress_window() -> None:
-    start = NOW - 30 * MIN
-    until = NOW - 20 * MIN
-    snoozed = meeting(start=start, state=RemindState.SNOOZED, snooze_until=until)
-    assert run([snoozed]) == [Due("m1", start, until, False)]
+def test_snoozed_meeting_woken_after_start_is_in_progress() -> None:
+    start = NOW - 4 * MIN
+    snoozed = meeting(start=start, state=RemindState.SNOOZED, snooze_until=start)
+    assert run([snoozed]) == [Due("m1", start, NOW, True)]
+
+
+def test_snoozed_meeting_woken_too_late_is_excluded() -> None:
+    start = NOW - 25 * MIN
+    snoozed = meeting(start=start, state=RemindState.SNOOZED, snooze_until=NOW - 20 * MIN)
+    assert run([snoozed]) == []
+
+
+def test_snooze_until_start_in_the_past_is_never_a_plain_due() -> None:
+    start = NOW - MIN
+    snoozed = meeting(start=start, state=RemindState.SNOOZED, snooze_until=start)
+    assert [d.in_progress for d in run([snoozed])] == [True]
+    assert run([snoozed], now=start + 11 * MIN) == []
+
+
+def test_marked_meeting_started_is_not_reminded_in_progress() -> None:
+    marked = meeting(start=NOW - 4 * MIN).model_copy(update={"marked_for_recording": True})
+    assert run([marked]) == []
+
+
+def test_marked_snoozed_meeting_started_is_not_reminded_in_progress() -> None:
+    start = NOW - 4 * MIN
+    marked = meeting(start=start, state=RemindState.SNOOZED, snooze_until=start).model_copy(
+        update={"marked_for_recording": True}
+    )
+    assert run([marked]) == []
+
+
+def test_marked_future_meeting_still_gets_its_lead_time_reminder() -> None:
+    start = NOW + 30 * MIN
+    marked = meeting(start=start).model_copy(update={"marked_for_recording": True})
+    assert run([marked]) == [Due("m1", start, start - LEAD, False)]
+
+
+@pytest.mark.parametrize("lead", [timedelta(0), 60 * MIN])
+def test_at_is_start_minus_lead(lead: timedelta) -> None:
+    start = NOW + 90 * MIN
+    assert run([meeting(start=start)], lead=lead)[0].at == start - lead
+
+
+def test_non_utc_now_gives_utc_instants() -> None:
+    start = NOW + 30 * MIN
+    local_now = NOW.astimezone(ZoneInfo("Asia/Kolkata"))
+    [due] = run([meeting(start=start)], now=local_now)
+    assert due.at.utcoffset() == timedelta(0)
+    [live] = run([meeting(start=NOW - 4 * MIN)], now=local_now)
+    assert live.at.utcoffset() == timedelta(0)
+    assert live.at == NOW
 
 
 def test_snoozed_meeting_that_ended_is_excluded() -> None:

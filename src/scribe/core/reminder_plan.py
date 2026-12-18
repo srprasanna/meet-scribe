@@ -8,14 +8,17 @@ the ones whose `at` has passed. A meeting is left out when it
 - is skipped (the flag or the `skipped` state) or its effective rule is `never`;
 - was already reminded for its current start (`reminded_for_start_utc == start_utc`), so a moved
   meeting, whose state was reset, is due again; or
-- started 10 minutes ago or more and is not snoozed (it is too late for a reminder).
+- started 10 minutes ago or more (it is too late for a reminder).
 
-Timing: `at` is `start - lead`; for a snoozed meeting (state `snoozed` with `snooze_until`) it is
-`snooze_until`, even after the 10-minute window, because the user asked for it; for a meeting
-with `start <= now < start + 10 min` it is `now` and `in_progress` is True. Every instant in the
+Timing: `at` is `start - lead`. For a snoozed meeting (state `snoozed` with `snooze_until`) that
+has not started it is `snooze_until`. Once a meeting has started (`start <= now < start + 10 min`
+and not ended) `at` is `now` and `in_progress` is True, snoozed or not: the snooze no longer
+matters. A meeting that started 10 minutes ago or more is never reminded, snoozed or not. A meeting
+marked for recording is left out of the in-progress case only (a marked future meeting still gets
+its lead-time reminder); a user-cleared meeting is unmarked and so eligible. Every instant in the
 result is UTC, and the arithmetic is done on UTC instants, so a lead time that crosses a
-daylight-saving change is exact. All-day and declined events are not in the agenda, and a meeting
-in the agenda is never filtered by its title: titles are not read here.
+daylight-saving change is exact. All-day and declined events are not in the agenda, and titles are
+not read here.
 """
 
 from collections.abc import Callable, Sequence
@@ -83,10 +86,10 @@ def _due(
         return None
     if rules(meeting) is RuleAction.NEVER:
         return None
-    if snoozed_until is not None:
-        return Due(meeting.id, start, snoozed_until, False)
     if start <= now:
-        if now - start >= IN_PROGRESS_WINDOW:
+        if now - start >= IN_PROGRESS_WINDOW or meeting.marked_for_recording:
             return None
         return Due(meeting.id, start, now, True)
+    if snoozed_until is not None:
+        return Due(meeting.id, start, snoozed_until, False)
     return Due(meeting.id, start, start - lead, False)

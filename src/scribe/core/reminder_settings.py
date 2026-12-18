@@ -1,6 +1,7 @@
 """The reminder lead time: whole minutes from 0 to 60, 2 until the user changes it."""
 
 import logging
+from typing import TypeGuard
 
 from scribe.core.ports import ChangeNotifier, DataUnavailable, SettingsStore
 
@@ -17,7 +18,7 @@ class InvalidLeadTime(ValueError):
     """The lead time is not a whole number of minutes from 0 to 60."""
 
 
-def _valid(value: object) -> bool:
+def _valid(value: object) -> TypeGuard[int]:
     # A bool is an int in Python but not a number of minutes.
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX
 
@@ -35,7 +36,7 @@ class ReminderSettings:
         except DataUnavailable:
             _log.warning("The reminder lead time could not be read; using the default.")
             return DEFAULT_LEAD_MINUTES
-        if isinstance(value, int) and _valid(value):
+        if _valid(value):
             return value
         return DEFAULT_LEAD_MINUTES
 
