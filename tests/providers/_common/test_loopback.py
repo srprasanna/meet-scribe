@@ -354,3 +354,28 @@ def test_malformed_requests_get_static_page_without_banner() -> None:
             assert b"9.9" not in raw and b"BREW" not in raw
     finally:
         listener.close()
+
+
+def test_state_can_be_given_after_start_and_nothing_is_accepted_before() -> None:
+    listener = LoopbackListener(timeout_s=600.0)
+    base = listener.start()
+    try:
+        t, out = _waiter(listener)
+        status, _ = _get(base, f"code=early&state={STATE}")
+        assert status == 400 and not out
+        listener.expect_state(STATE)
+        with pytest.raises(RuntimeError):
+            listener.expect_state("other" * 10)
+        status, _ = _get(base, f"code=abc123&state={STATE}")
+        t.join(5)
+        assert status == 200
+        assert out == [LoopbackResult(code="abc123", error=None, outcome="code")]
+    finally:
+        listener.close()
+
+
+def test_an_empty_expected_state_is_refused() -> None:
+    listener = LoopbackListener()
+    with pytest.raises(ValueError):
+        listener.expect_state("")
+    listener.close()

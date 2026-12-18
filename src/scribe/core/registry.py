@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from typing import Literal, cast
 
@@ -33,9 +34,12 @@ class CredentialField:
 
 @dataclass(frozen=True)
 class Registration:
-    """The values of an app registration (client id and so on), by registration field id."""
+    """The values of an app registration (client id and so on), by registration field id.
 
-    values: Mapping[str, str]
+    The values are left out of `repr`: one of them may be a client secret.
+    """
+
+    values: Mapping[str, str] = dataclass_field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,13 @@ class VendorDeclaration:
 class UnknownVendor(Exception):
     def __init__(self) -> None:
         super().__init__("This vendor is not available.")
+
+
+class InvalidRegistration(ValueError):
+    """A registration value cannot be used (a vendor checks it before anything is sent).
+
+    The message is safe to show; it never holds the value.
+    """
 
 
 class MissingRegistration(Exception):

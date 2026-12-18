@@ -19,7 +19,7 @@ from scribe.core.calendar_types import (
     Window,
 )
 from scribe.core.ports import CredentialsRejected, VendorFailed, VendorUnreachable
-from scribe.core.registry import Registration
+from scribe.core.registry import InvalidRegistration, Registration
 from scribe.providers.calendar.microsoft import InvalidAuthority, MicrosoftCalendar
 from tests.fakes.calendar_vendor import FakeAccountSecrets
 from tests.providers.calendar.microsoft_case import (
@@ -136,6 +136,7 @@ def test_an_authority_that_could_change_the_address_is_refused(authority: str) -
     with pytest.raises(InvalidAuthority):
         provider.sign_in_request(Registration({**REGISTRATION.values, "authority": authority}), "x")
     assert issubclass(InvalidAuthority, ValueError)
+    assert issubclass(InvalidAuthority, InvalidRegistration)
 
 
 def test_the_code_exchange_posts_to_the_authority_with_the_scopes_and_no_secret() -> None:

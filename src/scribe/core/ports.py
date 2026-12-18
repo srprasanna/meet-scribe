@@ -157,6 +157,69 @@ class AccountSecrets(Protocol):
     def client_secret(self, account_id: str) -> str | None: ...
 
 
+class AccountVault(AccountSecrets, Protocol):
+    """`AccountSecrets` with what connecting and removing an account also need."""
+
+    def save_client_secret(self, account_id: str, secret: str | None) -> None:
+        """Store the client secret, or remove it when `secret` is None."""
+        ...
+
+    def remove_all(self, account_id: str) -> None:
+        """Remove every vault entry of the account. Tries each one, then raises the first error."""
+        ...
+
+
+type ChangeArea = Literal["accounts", "agenda", "rules", "reminders"]
+
+
+class ChangeNotifier(Protocol):
+    """Tells the UI that what the core holds in one area changed (it then reads it again)."""
+
+    def notify(self, area: ChangeArea) -> None: ...
+
+
+class NullNotifier:
+    """A `ChangeNotifier` that tells no one."""
+
+    def notify(self, area: ChangeArea) -> None:
+        return None
+
+
+type RedirectOutcome = Literal["code", "denied", "timeout", "cancelled"]
+
+
+class RedirectResult(Protocol):
+    """How a sign-in redirect ended. `code` is a secret; there is no vendor text here."""
+
+    @property
+    def outcome(self) -> RedirectOutcome: ...
+
+    @property
+    def code(self) -> str | None: ...
+
+
+class RedirectListener(Protocol):
+    """Receives one OAuth redirect on a loopback address (the shell's `LoopbackListener`)."""
+
+    def start(self) -> str:
+        """Start listening; return the redirect URI."""
+        ...
+
+    def expect_state(self, state: str) -> None:
+        """The `state` to accept; until it is set every request is refused."""
+        ...
+
+    def wait(self) -> RedirectResult:
+        """Block until a result, `cancel()`, `close()` or the deadline; then stop listening."""
+        ...
+
+    def cancel(self) -> None: ...
+
+    def close(self) -> None:
+        """Stop listening and free the port. Idempotent, safe from any thread."""
+        ...
+
+
 class ConnectionTester(Protocol):
     """Asks one vendor whether it accepts the credentials. Sends no meeting content."""
 

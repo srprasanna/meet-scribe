@@ -186,14 +186,19 @@ class CalendarStore:
         authority: str | None,
         registration_source: Literal["own", "builtin"],
         now: datetime,
+        account_id: str | None = None,
     ) -> AccountRecord:
-        """The new account. Raises `AccountExists` for the same vendor and address, any case."""
+        """The new account. Raises `AccountExists` for the same vendor and address, any case.
+
+        `account_id` is the id to give it (a random UUID hex the caller chose, so that its vault
+        entries can be written before the row); a new one by default.
+        """
         stamp = _text(now)  # before the session: refuse early
         with self._db.session() as session:
             if (existing := _find(session, vendor_id, address)) is not None:
                 raise AccountExists(_account(existing))
             row = CalendarAccountRow(
-                id=uuid4().hex,
+                id=account_id or uuid4().hex,
                 vendor_id=vendor_id,
                 address=address,
                 display_name=display_name,
@@ -231,6 +236,26 @@ class CalendarStore:
                 update(CalendarAccountRow)
                 .where(CalendarAccountRow.id == account_id)
                 .values(state=state.value, state_changed_at=stamp)
+            )
+
+    def set_registration(
+        self,
+        account_id: str,
+        *,
+        client_id: str,
+        authority: str | None,
+        registration_source: Literal["own", "builtin"],
+    ) -> None:
+        """Replace the app registration an account signs in with (a new sign-in gave one)."""
+        with self._db.session() as session:
+            session.execute(
+                update(CalendarAccountRow)
+                .where(CalendarAccountRow.id == account_id)
+                .values(
+                    client_id=client_id,
+                    authority=authority,
+                    registration_source=registration_source,
+                )
             )
 
     def set_last_sync(self, account_id: str, at: datetime) -> None:

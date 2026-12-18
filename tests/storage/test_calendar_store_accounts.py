@@ -268,3 +268,27 @@ def test_unwatched_calendar_listing_is_ordered_and_scoped(store: CalendarStore) 
     store.replace_calendars(b.id, [OTHER])
     assert [c.calendar_id for c in store.list_calendars(a.id)] == ["p", "x"]  # primary first
     assert [c.calendar_id for c in store.list_calendars(b.id)] == ["o"]
+
+
+def test_an_account_can_be_added_with_a_chosen_id(store: CalendarStore) -> None:
+    acc = store.add_account(
+        account_id="0123456789abcdef0123456789abcdef",
+        vendor_id="google",
+        address="a@example.com",
+        display_name="A",
+        client_id="client",
+        authority=None,
+        registration_source="own",
+        now=NOW,
+    )
+    assert acc.id == "0123456789abcdef0123456789abcdef"
+    assert store.get_account(acc.id) == acc
+
+
+def test_the_registration_of_an_account_can_be_replaced(store: CalendarStore) -> None:
+    acc = _add(store)
+    store.set_registration(acc.id, client_id="client-2", authority=None, registration_source="own")
+    again = store.get_account(acc.id)
+    assert again is not None
+    assert (again.client_id, again.authority) == ("client-2", None)
+    assert again.address == acc.address and again.state == acc.state

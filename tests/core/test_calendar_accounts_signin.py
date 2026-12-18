@@ -1,0 +1,805 @@
+"""Connecting a calendar account: begin, the worker, status, cancel (design D4).
+
+Workers run inline when the test calls `run()`, except where a test says otherwise. The
+listener is a fake unless a test uses the real loopback listener on 127.0.0.1.
+"""
+
+import http.client
+import logging
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx2
+import pytest
+
+from scribe.core.calendar_accounts import (
+    FINISHED_TTL,
+    MAX_FINISHED,
+    MAX_WAITING,
+    SECRET_MASK,
+    CalendarAccountService,
+    SignInSession,
+    SignInStatus,
+    UnknownAccount,
+    UnknownSignIn,
+)
+from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_types import AccountState, StoredTokens
+from scribe.core.ports import ChangeArea, StoreLocked
+from scribe.core.providers import MissingFields
+from scribe.core.registry import (
+    InvalidRegistration,
+    ProviderRegistry,
+    UnknownVendor,
+    VendorDeclaration,
+)
+from scribe.logs.redact import Redactor
+from scribe.providers._common.loopback import LoopbackListener, LoopbackResult, Outcome
+from scribe.providers.calendar.base import CalendarProvider
+from scribe.providers.calendar.microsoft import MICROSOFT, MicrosoftCalendar
+from scribe.secrets.account_secrets import VaultAccountSecrets, secret_names
+from scribe.secrets.vault import KeyringVault
+from scribe.storage.calendar import CalendarStore
+from scribe.storage.database import Database
+from tests.fakes.calendar_vendor import (
+    FAKE_VENDOR_TEXT,
+    FakeCalendarProvider,
+    fake_calendar_declaration,
+)
+from tests.fakes.credentials import FakeBackend
+from tests.fakes.openers import FakeUrlOpener
+from tests.storage.helpers import opened
+
+NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+FAKE = "fake-calendar"
+TWO = "fake-two"
+VALUES = {"client_id": "the-client-id"}
+WITH_SECRET = {"client_id": "the-client-id", "client_secret": "the-client-secret-value"}
+ACCESS = "access-token-value"
+REFRESH = "refresh-token-value"
+
+
+# --- Fakes. ---
+
+
+class FakeListener:
+    """A `RedirectListener` the test answers by hand. Ignores a callback with the wrong state."""
+
+    def __init__(self, timeout_s: float) -> None:
+        self.timeout_s = timeout_s
+        self.started = False
+        self.closed = False
+        self.expected: str | None = None
+        self.result: LoopbackResult | None = None
+        self._done = threading.Event()
+
+    def start(self) -> str:
+        self.started = True
+        return "http://127.0.0.1:5555/"
+
+    def expect_state(self, state: str) -> None:
+        self.expected = state
+
+    def callback(self, state: str, code: str | None = None, error: str | None = None) -> bool:
+        """What a browser request would deliver; False if it was refused."""
+        if self.result is not None or state != self.expected:
+            return False
+        if error is not None:
+            self.result = LoopbackResult(None, error, "denied")
+        elif code:
+            self.result = LoopbackResult(code, None, "code")
+        else:
+            return False
+        self._done.set()
+        return True
+
+    def end(self, outcome: Outcome) -> None:
+        if self.result is None:
+            self.result = LoopbackResult(None, None, outcome)
+        self._done.set()
+
+    def wait(self) -> LoopbackResult:
+        self._done.wait(5)
+        self.closed = True
+        return self.result or LoopbackResult(None, None, "timeout")
+
+    def cancel(self) -> None:
+        self.end("cancelled")
+
+    def close(self) -> None:
+        self.closed = True
+        self.end("cancelled")
+
+
+@dataclass
+class Vendor:
+    """What the fake vendor answers: the address that signs in, or an error."""
+
+    address: str = "person@example.com"
+    name: str = "Example Person"
+    error: tuple[int, str] | None = None
+    refresh: str | None = REFRESH
+    requests: list[httpx2.Request] = field(default_factory=lambda: [])
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(request)
+        if self.error is not None:
+            status, code = self.error
+            return httpx2.Response(
+                status, json={"error": code, "error_description": FAKE_VENDOR_TEXT}
+            )
+        if request.url.path == "/token":
+            body: dict[str, Any] = {"access_token": ACCESS, "expires_in": 3600}
+            if self.refresh:
+                body["refresh_token"] = self.refresh
+            return httpx2.Response(200, json=body)
+        if request.url.path == "/me":
+            return httpx2.Response(200, json={"address": self.address, "name": self.name})
+        return httpx2.Response(404, json={"error": "not_found"})
+
+
+class Notifier:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.areas: list[ChangeArea] = []
+        self.error = error
+
+    def notify(self, area: ChangeArea) -> None:
+        self.areas.append(area)
+        if self.error is not None:
+            raise self.error
+
+
+class LockedOn:
+    """A vault whose `save` of names ending in `suffix` raises `StoreLocked`."""
+
+    def __init__(self, vault: KeyringVault, suffix: str) -> None:
+        self._vault = vault
+        self.suffix = suffix
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._vault, name)
+
+    def save(self, name: str, secret: str) -> None:
+        if name.endswith(self.suffix):
+            raise StoreLocked("The keyring is locked.")
+        self._vault.save(name, secret)
+
+
+class Harness:
+    def __init__(self, db: Database, *, vault: Any = None) -> None:
+        self.backend = FakeBackend()
+        self.base_vault = KeyringVault(self.backend, Redactor())
+        self.vault = vault(self.base_vault) if vault else self.base_vault
+        self.secrets = VaultAccountSecrets(self.vault)
+        self.store = CalendarStore(db)
+        self.opener = FakeUrlOpener()
+        self.vendor = Vendor()
+        self.notifier = Notifier()
+        self.synced: list[str | None] = []
+        self.listeners: list[FakeListener] = []
+        self.workers: list[Callable[[], None]] = []
+        self.now = NOW
+        self.listener_factory: Callable[[float], Any] = self._fake_listener
+        self.start_worker: Callable[[Callable[[], None]], None] | None = self.workers.append
+        self.trigger_error: Exception | None = None
+
+    def _fake_listener(self, timeout_s: float) -> FakeListener:
+        listener = FakeListener(timeout_s)
+        self.listeners.append(listener)
+        return listener
+
+    def make_provider(self, vendor: VendorDeclaration) -> CalendarProvider:
+        client = httpx2.Client(transport=httpx2.MockTransport(self.vendor))
+        cls = MicrosoftCalendar if vendor.id == MICROSOFT.id else FakeCalendarProvider
+        return cls(client, self.secrets, lambda: self.now, sleep=lambda _s: None)
+
+    def trigger(self, account_id: str | None) -> None:
+        self.synced.append(account_id)
+        if self.trigger_error is not None:
+            raise self.trigger_error
+
+    def service(self) -> CalendarAccountService:
+        registry = ProviderRegistry(
+            [fake_calendar_declaration(), fake_calendar_declaration(id=TWO), MICROSOFT]
+        )
+        return CalendarAccountService(
+            registry,
+            self.store,
+            self.secrets,
+            self.vault,
+            self.opener,
+            self.make_provider,
+            self.notifier,
+            lambda: self.now,
+            self.trigger,
+            listener_factory=self.listener_factory,
+            start_worker=self.start_worker,
+        )
+
+    def run(self) -> None:
+        while self.workers:
+            self.workers.pop(0)()
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[Database]:
+    database = opened(tmp_path)
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def h(db: Database) -> Harness:
+    return Harness(db)
+
+
+def state_of(url: str) -> str:
+    return parse_qs(urlsplit(url).query)["state"][0]
+
+
+def sign_in(
+    h: Harness,
+    service: CalendarAccountService,
+    vendor_id: str = FAKE,
+    values: Mapping[str, str] = VALUES,
+) -> tuple[SignInSession, SignInStatus]:
+    session = service.begin_sign_in(vendor_id, values)
+    listener = h.listeners[-1]
+    assert listener.callback(state_of(session.url), code="the-code")
+    h.run()
+    return session, service.sign_in_status(session.id)
+
+
+def vault_is_empty(h: Harness) -> bool:
+    """No secret is stored: only the vault's own (empty) index may be left."""
+    return all(key.startswith("__index__") for key in h.backend.items)
+
+
+# --- Success. ---
+
+
+def test_success_creates_a_working_account_with_its_tokens_in_the_vault(h: Harness) -> None:
+    service = h.service()
+    session, status = sign_in(h, service)
+
+    assert status.state == "done" and status.failure is None and status.code is None
+    account = status.account
+    assert account is not None
+    assert account.state is AccountState.WORKING
+    assert account.vendor_id == FAKE and account.address == "person@example.com"
+    assert account.client_id == "the-client-id"
+    assert len(account.id) == 32 and "person" not in account.id
+    assert h.secrets.tokens(account.id) == StoredTokens(ACCESS, REFRESH, NOW + timedelta(hours=1))
+    assert h.vault.read(f"calendar/{account.id}/refresh_token") == REFRESH
+    assert h.store.list_accounts() == [account]
+    assert h.opener.urls == [session.url] and session.opened
+    assert h.notifier.areas == ["accounts"]
+    assert h.synced == [account.id]
+    assert h.listeners[-1].closed
+
+
+def test_the_client_id_is_on_the_row_and_never_in_the_vault(h: Harness) -> None:
+    _, status = sign_in(h, h.service())
+    assert status.account is not None
+    backend_values = h.backend.items.values()
+    assert not any("the-client-id" in value for value in backend_values)
+    assert h.secrets.client_secret(status.account.id) is None
+
+
+def test_a_client_secret_is_only_in_the_vault_and_shown_masked(h: Harness, db: Database) -> None:
+    service = h.service()
+    _, status = sign_in(h, service, values=WITH_SECRET)
+    account = status.account
+    assert account is not None
+    assert h.vault.read(f"calendar/{account.id}/client_secret") == "the-client-secret-value"
+    masked = service.masked_registration(account.id)
+    assert masked.client_id == "the-client-id" and masked.authority is None
+    assert masked.client_secret == SECRET_MASK
+    assert "the-client-secret-value" not in repr(masked)
+    assert db.path is not None
+    db_bytes = db.path.read_bytes()
+    assert b"the-client-secret-value" not in db_bytes
+
+
+def test_masked_registration_without_a_secret_and_for_an_unknown_account(h: Harness) -> None:
+    service = h.service()
+    _, status = sign_in(h, service)
+    assert status.account is not None
+    assert service.masked_registration(status.account.id).client_secret is None
+    with pytest.raises(UnknownAccount):
+        service.masked_registration("f" * 32)
+
+
+def test_two_accounts_of_one_vendor(h: Harness) -> None:
+    service = h.service()
+    _, first = sign_in(h, service)
+    h.vendor.address = "second@example.com"
+    _, second = sign_in(h, service)
+    assert first.account and second.account and first.account.id != second.account.id
+    assert [a.address for a in h.store.list_accounts()] == [
+        "person@example.com",
+        "second@example.com",
+    ]
+
+
+def test_the_same_address_again_keeps_one_account_and_clears_its_state(h: Harness) -> None:
+    service = h.service()
+    _, first = sign_in(h, service, values=WITH_SECRET)
+    assert first.account is not None
+    h.store.set_state(first.account.id, AccountState.NEEDS_RECONNECT, NOW)
+    h.vendor.address = "PERSON@example.com"
+    h.vendor.refresh = "refresh-2"
+    h.now = NOW + timedelta(minutes=5)
+
+    _, again = sign_in(h, service, values={"client_id": "client-2"})
+
+    assert again.state == "done" and again.account is not None
+    assert again.account.id == first.account.id
+    assert again.account.state is AccountState.WORKING
+    assert again.account.client_id == "client-2"
+    assert len(h.store.list_accounts()) == 1
+    tokens = h.secrets.tokens(first.account.id)
+    assert tokens is not None and tokens.refresh_token == "refresh-2"
+    # The new registration has no secret: the old one is not left behind.
+    assert h.secrets.client_secret(first.account.id) is None
+    assert h.synced == [first.account.id, first.account.id]
+
+
+def test_same_address_without_a_new_refresh_token_keeps_the_old_one(h: Harness) -> None:
+    service = h.service()
+    _, first = sign_in(h, service)
+    assert first.account is not None
+    h.vendor.refresh = None
+    _, again = sign_in(h, service)
+    assert again.state == "done"
+    tokens = h.secrets.tokens(first.account.id)
+    assert tokens is not None and tokens.refresh_token == REFRESH
+
+
+def test_a_new_account_without_a_refresh_token_fails_and_keeps_nothing(h: Harness) -> None:
+    h.vendor.refresh = None
+    _, status = sign_in(h, h.service())
+    assert status.state == "failed" and status.code == "sign_in_failed"
+    assert h.store.list_accounts() == []
+    assert vault_is_empty(h)
+
+
+def test_values_are_trimmed_and_blank_optional_ones_dropped(h: Harness) -> None:
+    _, status = sign_in(
+        h, h.service(), values={"client_id": "  the-client-id ", "client_secret": " "}
+    )
+    assert status.account is not None and status.account.client_id == "the-client-id"
+    assert h.secrets.client_secret(status.account.id) is None
+
+
+# --- Refused before anything starts. ---
+
+
+def test_unknown_vendor(h: Harness) -> None:
+    with pytest.raises(UnknownVendor):
+        h.service().begin_sign_in("nope", VALUES)
+    assert h.listeners == [] and h.opener.urls == []
+
+
+def test_missing_required_value_starts_nothing(h: Harness) -> None:
+    with pytest.raises(MissingFields) as raised:
+        h.service().begin_sign_in(FAKE, {"client_secret": "x"})
+    assert raised.value.fields == ["client_id"]
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
+
+
+def test_an_invalid_registration_is_refused_before_any_listener_or_vault_write(
+    h: Harness,
+) -> None:
+    with pytest.raises(InvalidRegistration):
+        h.service().begin_sign_in("microsoft", {"client_id": "c", "authority": "a/b"})
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
+    assert vault_is_empty(h)
+    assert h.vendor.requests == []
+
+
+def test_an_unusable_credential_store_is_refused_before_the_browser_opens(h: Harness) -> None:
+    h.backend.unavailable = "No keyring"
+    from scribe.core.ports import StoreUnavailable
+
+    with pytest.raises(StoreUnavailable):
+        h.service().begin_sign_in(FAKE, VALUES)
+    assert h.listeners == [] and h.opener.urls == []
+
+
+def test_the_microsoft_url_uses_the_registration(h: Harness) -> None:
+    session = h.service().begin_sign_in(
+        "microsoft", {"client_id": "ms-client", "authority": "contoso.onmicrosoft.com"}
+    )
+    parts = urlsplit(session.url)
+    assert parts.path.startswith("/contoso.onmicrosoft.com/")
+    assert parse_qs(parts.query)["client_id"] == ["ms-client"]
+    assert parse_qs(parts.query)["redirect_uri"] == ["http://127.0.0.1:5555/"]
+    h.service().close()
+
+
+# --- The browser. ---
+
+
+@pytest.mark.parametrize("error", [OSError("no browser"), ValueError("refused")])
+def test_an_opener_failure_still_returns_the_url_and_keeps_waiting(
+    h: Harness, error: Exception
+) -> None:
+    h.opener.error = error
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    assert not session.opened and session.url.startswith("https://fake.test/authorize?")
+    assert service.sign_in_status(session.id).state == "waiting"
+    assert h.listeners[-1].callback(state_of(session.url), code="c")
+    h.run()
+    assert service.sign_in_status(session.id).state == "done"
+
+
+def test_the_listener_gets_the_state_in_the_url_and_a_ten_minute_deadline(h: Harness) -> None:
+    session = h.service().begin_sign_in(FAKE, VALUES)
+    listener = h.listeners[-1]
+    assert listener.started and listener.expected == state_of(session.url)
+    assert listener.timeout_s == 600
+    query = parse_qs(urlsplit(session.url).query)
+    assert query["redirect_uri"] == ["http://127.0.0.1:5555/"]
+
+
+# --- Ends other than success. ---
+
+
+def test_a_wrong_state_is_ignored_and_the_sign_in_keeps_waiting(h: Harness) -> None:
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    listener = h.listeners[-1]
+    assert not listener.callback("not-the-state", code="evil")
+    assert not listener.callback("not-the-state", error="access_denied")
+    assert service.sign_in_status(session.id).state == "waiting"
+    assert listener.callback(state_of(session.url), code="good")
+    h.run()
+    assert service.sign_in_status(session.id).state == "done"
+
+
+def test_user_denies_means_cancelled_and_no_account(h: Harness) -> None:
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    assert h.listeners[-1].callback(state_of(session.url), error=FAKE_VENDOR_TEXT)
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert status.state == "cancelled" and status.code == "sign_in_cancelled"
+    assert status.account is None and h.store.list_accounts() == []
+    assert h.vendor.requests == [] and h.notifier.areas == [] and h.synced == []
+
+
+def test_timeout_means_failed_with_sign_in_timeout(h: Harness) -> None:
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    h.listeners[-1].end("timeout")
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert status.state == "failed" and status.code == "sign_in_timeout"
+    assert status.failure is None and h.store.list_accounts() == []
+    assert h.listeners[-1].closed
+
+
+def test_cancel_before_the_callback_closes_the_listener(h: Harness) -> None:
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    service.cancel_sign_in(session.id)
+    listener = h.listeners[-1]
+    assert listener.closed
+    assert service.sign_in_status(session.id).state == "cancelled"
+    assert not listener.callback(state_of(session.url), code="late")
+    h.run()
+    assert service.sign_in_status(session.id).state == "cancelled"
+    assert h.store.list_accounts() == [] and h.vendor.requests == []
+
+
+def test_cancel_after_the_code_arrived_keeps_nothing(h: Harness) -> None:
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    assert h.listeners[-1].callback(state_of(session.url), code="c")
+    service.cancel_sign_in(session.id)
+    h.run()
+    assert service.sign_in_status(session.id).state == "cancelled"
+    assert h.store.list_accounts() == []
+    assert vault_is_empty(h)
+
+
+def test_cancel_of_an_unknown_or_finished_sign_in(h: Harness) -> None:
+    service = h.service()
+    with pytest.raises(UnknownSignIn):
+        service.cancel_sign_in("nope")
+    session, _ = sign_in(h, service)
+    service.cancel_sign_in(session.id)
+    assert service.sign_in_status(session.id).state == "done"
+
+
+@pytest.mark.parametrize(
+    ("error", "failure", "code"),
+    [
+        ((403, "admin_consent"), AccountState.ADMIN_APPROVAL_NEEDED, "admin_approval_needed"),
+        ((403, "blocked"), AccountState.BLOCKED, "blocked_by_policy"),
+        ((400, "invalid_grant"), AccountState.NEEDS_RECONNECT, "reconnect_needed"),
+        ((503, "unavailable"), AccountState.UNREACHABLE, "vendor_unreachable"),
+        ((400, "boom"), AccountState.UNREACHABLE, "vendor_unreachable"),
+    ],
+)
+def test_vendor_problems_become_fixed_failure_states(
+    h: Harness,
+    caplog: pytest.LogCaptureFixture,
+    error: tuple[int, str],
+    failure: AccountState,
+    code: str,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h.vendor.error = error
+    service = h.service()
+    session, status = sign_in(h, service)
+    assert status == SignInStatus("failed", None, failure, code)
+    assert h.store.list_accounts() == []
+    assert vault_is_empty(h)
+    assert FAKE_VENDOR_TEXT not in repr(status) and FAKE_VENDOR_TEXT not in STATE_TEXT[failure]
+    assert_clean_logs(caplog, session)
+
+
+def test_admin_approval_text_names_the_permissions(h: Harness) -> None:
+    h.vendor.error = (403, "admin_consent")
+    _, status = sign_in(h, h.service())
+    assert status.failure is not None
+    for permission in ("Calendars.Read", "User.Read", "offline_access"):
+        assert permission in STATE_TEXT[status.failure]
+
+
+def test_unreachable_on_an_existing_account_keeps_its_tokens(h: Harness) -> None:
+    service = h.service()
+    _, first = sign_in(h, service)
+    assert first.account is not None
+    before = h.secrets.tokens(first.account.id)
+    h.vendor.error = (503, "unavailable")
+    _, again = sign_in(h, service)
+    assert again.failure is AccountState.UNREACHABLE
+    assert h.secrets.tokens(first.account.id) == before
+    assert h.store.get_account(first.account.id) == first.account
+
+
+# --- The credential store fails. ---
+
+
+@pytest.mark.parametrize("suffix", ["client_secret", "refresh_token", "access_token"])
+def test_a_vault_failure_keeps_no_row_and_no_vault_entry(
+    db: Database, caplog: pytest.LogCaptureFixture, suffix: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h = Harness(db, vault=lambda vault: LockedOn(vault, suffix))
+    service = h.service()
+    session, status = sign_in(h, service, values=WITH_SECRET)
+    assert status.state == "failed" and status.code == "store_locked"
+    assert status.account is None
+    assert h.store.list_accounts() == []
+    assert vault_is_empty(h)
+    assert h.notifier.areas == [] and h.synced == []
+    assert_clean_logs(caplog, session)
+
+
+def test_a_vault_failure_reads_none_for_all_three_names(db: Database) -> None:
+    h = Harness(db, vault=lambda vault: LockedOn(vault, "access_token"))
+    ids: list[str] = []
+    real = h.secrets.save_tokens
+
+    def spy(account_id: str, tokens: StoredTokens) -> None:
+        ids.append(account_id)
+        real(account_id, tokens)
+
+    h.secrets.save_tokens = spy  # type: ignore[method-assign]
+    sign_in(h, h.service(), values=WITH_SECRET)
+    assert len(ids) == 1
+    assert all(h.base_vault.read(name) is None for name in secret_names(ids[0]))
+
+
+def test_a_database_failure_after_the_vault_write_keeps_nothing(h: Harness) -> None:
+    from scribe.core.ports import DataUnavailable
+
+    def broken(**_: object) -> None:
+        raise DataUnavailable("The database cannot be used.")
+
+    h.store.add_account = broken  # type: ignore[method-assign]
+    _, status = sign_in(h, h.service(), values=WITH_SECRET)
+    assert status.state == "failed" and status.code == "data_unavailable"
+    assert vault_is_empty(h)
+
+
+# --- After success. ---
+
+
+def test_a_raising_notifier_or_trigger_does_not_undo_the_account(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h.notifier.error = RuntimeError(FAKE_VENDOR_TEXT)
+    h.trigger_error = RuntimeError(FAKE_VENDOR_TEXT)
+    service = h.service()
+    session, status = sign_in(h, service)
+    assert status.state == "done" and status.account is not None
+    assert h.store.get_account(status.account.id) is not None
+    assert h.secrets.tokens(status.account.id) is not None
+    assert h.notifier.areas == ["accounts"] and h.synced == [status.account.id]
+    assert_clean_logs(caplog, session)
+    assert "RuntimeError" in caplog.text
+
+
+# --- Sessions. ---
+
+
+def test_sessions_have_unguessable_ids_and_status_of_an_unknown_one_raises(h: Harness) -> None:
+    service = h.service()
+    a = service.begin_sign_in(FAKE, VALUES)
+    b = service.begin_sign_in(FAKE, VALUES)
+    assert a.id != b.id and len(a.id) >= 32
+    with pytest.raises(UnknownSignIn):
+        service.sign_in_status("nope")
+    service.close()
+
+
+def test_a_finished_session_can_be_polled_then_expires(h: Harness) -> None:
+    service = h.service()
+    session, _ = sign_in(h, service)
+    assert service.sign_in_status(session.id).state == "done"
+    assert service.sign_in_status(session.id).state == "done"
+    h.now = NOW + FINISHED_TTL + timedelta(seconds=1)
+    with pytest.raises(UnknownSignIn):
+        service.sign_in_status(session.id)
+
+
+def test_finished_sessions_are_bounded(h: Harness) -> None:
+    service = h.service()
+    ids = []
+    for _ in range(MAX_FINISHED + 5):
+        session = service.begin_sign_in(FAKE, VALUES)
+        service.cancel_sign_in(session.id)
+        ids.append(session.id)
+    h.run()
+    with pytest.raises(UnknownSignIn):
+        service.sign_in_status(ids[0])
+    assert service.sign_in_status(ids[-1]).state == "cancelled"
+    assert len(service._sessions) <= MAX_FINISHED + 1  # pyright: ignore[reportPrivateUsage]
+
+
+def test_waiting_sessions_are_bounded_by_cancelling_the_oldest(h: Harness) -> None:
+    service = h.service()
+    sessions = [service.begin_sign_in(FAKE, VALUES) for _ in range(MAX_WAITING + 1)]
+    assert service.sign_in_status(sessions[0].id).state == "cancelled"
+    assert h.listeners[0].closed
+    assert all(service.sign_in_status(s.id).state == "waiting" for s in sessions[1:])
+    service.close()
+
+
+def test_close_cancels_every_waiting_sign_in_and_closes_its_listener(h: Harness) -> None:
+    service = h.service()
+    sessions = [service.begin_sign_in(FAKE, VALUES), service.begin_sign_in(TWO, VALUES)]
+    service.close()
+    assert all(listener.closed for listener in h.listeners)
+    assert all(service.sign_in_status(s.id).state == "cancelled" for s in sessions)
+    h.run()
+    assert h.store.list_accounts() == []
+
+
+def test_a_worker_that_cannot_start_closes_its_listener(h: Harness) -> None:
+    def refuse(_: Callable[[], None]) -> None:
+        raise RuntimeError("can't start new thread")
+
+    h.start_worker = refuse
+    with pytest.raises(RuntimeError):
+        h.service().begin_sign_in(FAKE, VALUES)
+    assert h.listeners[-1].closed and h.opener.urls == []
+
+
+# --- Real threads. ---
+
+
+def wait_for(service: CalendarAccountService, session_id: str) -> SignInStatus:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = service.sign_in_status(session_id)
+        if status.state != "waiting":
+            return status
+        time.sleep(0.01)
+    raise AssertionError("the sign-in did not finish")
+
+
+def test_two_vendors_sign_in_at_once_on_real_threads(h: Harness) -> None:
+    h.start_worker = None  # the service's own daemon threads
+    service = h.service()
+    one = service.begin_sign_in(FAKE, VALUES)
+    two = service.begin_sign_in(TWO, VALUES)
+    first, second = h.listeners
+    assert first is not second
+    assert second.callback(state_of(two.url), code="code-2")
+    done_two = wait_for(service, two.id)
+    assert service.sign_in_status(one.id).state == "waiting"
+    h.vendor.address = "other@example.com"
+    assert first.callback(state_of(one.url), code="code-1")
+    done_one = wait_for(service, one.id)
+    assert done_one.account and done_two.account
+    assert {done_one.account.vendor_id, done_two.account.vendor_id} == {FAKE, TWO}
+    assert first.closed and second.closed
+
+
+def _get(redirect: str, query: str) -> int:
+    port = int(redirect.rstrip("/").rsplit(":", 1)[1])
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", f"/?{query}")
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def test_the_real_loopback_listener_ignores_a_wrong_state(h: Harness) -> None:
+    h.start_worker = None
+    h.listener_factory = lambda timeout_s: LoopbackListener(timeout_s=timeout_s)
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    redirect = parse_qs(urlsplit(session.url).query)["redirect_uri"][0]
+    assert redirect.startswith("http://127.0.0.1:")
+    assert _get(redirect, "code=evil&state=wrong") == 400
+    assert service.sign_in_status(session.id).state == "waiting"
+    assert _get(redirect, f"code=good&state={state_of(session.url)}") == 200
+    assert wait_for(service, session.id).state == "done"
+
+
+def test_the_real_loopback_listener_is_closed_by_cancel(h: Harness) -> None:
+    h.start_worker = None
+    h.listener_factory = lambda timeout_s: LoopbackListener(timeout_s=timeout_s)
+    service = h.service()
+    session = service.begin_sign_in(FAKE, VALUES)
+    redirect = parse_qs(urlsplit(session.url).query)["redirect_uri"][0]
+    service.cancel_sign_in(session.id)
+    assert service.sign_in_status(session.id).state == "cancelled"
+    with pytest.raises(OSError):
+        _get(redirect, f"code=late&state={state_of(session.url)}")
+
+
+# --- Hygiene. ---
+
+
+def assert_clean_logs(caplog: pytest.LogCaptureFixture, session: SignInSession) -> None:
+    """The app's own records (the app sets `httpx2`'s logger to WARNING, see logs/setup.py)."""
+    text = "\n".join(
+        f"{record.levelname} {record.getMessage()}"
+        for record in caplog.records
+        if record.name.startswith("scribe")
+    )
+    for secret in (
+        FAKE_VENDOR_TEXT,
+        ACCESS,
+        REFRESH,
+        "the-client-secret-value",
+        "the-client-id",
+        "person@example.com",
+        "Example Person",
+        session.url,
+        state_of(session.url),
+        "the-code",
+        "https://",
+    ):
+        assert secret not in text
+
+
+def test_repr_of_sessions_and_statuses_hold_no_url_or_address(h: Harness) -> None:
+    service = h.service()
+    session, status = sign_in(h, service)
+    assert session.url not in repr(session) and "state=" not in repr(session)
+    assert "person@example.com" not in repr(status)
+
+
+def test_success_logs_hold_nothing_secret(h: Harness, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    session, _ = sign_in(h, h.service(), values=WITH_SECRET)
+    assert_clean_logs(caplog, session)
+    assert session.id in caplog.text

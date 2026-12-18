@@ -40,6 +40,7 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.registry import (
     CredentialField,
+    InvalidRegistration,
     OAuthSignIn,
     ProviderKind,
     Registration,
@@ -84,7 +85,7 @@ _RESPONSES = {
 }
 
 
-class InvalidAuthority(ValueError):
+class InvalidAuthority(InvalidRegistration):
     """The authority is not `common`, `organizations`, `consumers`, a tenant GUID or a domain."""
 
     def __init__(self) -> None:

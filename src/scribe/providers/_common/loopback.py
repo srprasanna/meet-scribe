@@ -54,12 +54,14 @@ class LoopbackResult:
 
 
 class LoopbackListener:
-    """Lifecycle: ``start()`` once; ``close()`` before ``start()`` is a no-op but makes a later
+    """``expected_state`` may instead be given later, once, with ``expect_state()``.
+
+    Lifecycle: ``start()`` once; ``close()`` before ``start()`` is a no-op but makes a later
     ``start()`` raise. The ``timeout_s`` deadline counts from ``start()`` and is enforced by a
     daemon timer, whether or not ``wait()`` is running. ``close()`` ends a blocked ``wait()``
     with ``cancelled`` unless an outcome was already recorded (the first outcome wins)."""
 
-    def __init__(self, expected_state: str, timeout_s: float = 600.0) -> None:
+    def __init__(self, expected_state: str | None = None, timeout_s: float = 600.0) -> None:
         self._state = expected_state
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
@@ -71,6 +73,19 @@ class LoopbackListener:
         self._timer: threading.Timer | None = None
         self._deadline = 0.0
         self._closed = False
+
+    def expect_state(self, state: str) -> None:
+        """Set the ``state`` to accept, once, when it was not given to the constructor.
+
+        For a caller that needs the redirect address (from ``start()``) before it has a state:
+        until this is called, every request is refused as one with a wrong state.
+        """
+        if not state:
+            raise ValueError("the state must not be empty")
+        with self._lock:
+            if self._state is not None:
+                raise RuntimeError("the state is already set")
+            self._state = state
 
     @property
     def address(self) -> tuple[str, int]:
@@ -141,8 +156,11 @@ class LoopbackListener:
                     return
                 query = parse_qs(parts.query, keep_blank_values=True)
                 states = query.get("state", [])
-                if len(states) != 1 or not hmac.compare_digest(
-                    states[0].encode("utf-8"), listener._state.encode("utf-8")
+                expected = listener._state
+                if (
+                    expected is None
+                    or len(states) != 1
+                    or not hmac.compare_digest(states[0].encode("utf-8"), expected.encode("utf-8"))
                 ):
                     self._reply(400, _REFUSED_PAGE)
                     return

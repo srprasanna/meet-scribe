@@ -1,0 +1,56 @@
+"""Fixed states and texts for calendar sign-in and token failures."""
+
+import pytest
+
+from scribe.core.calendar_states import FAILURE_CODE, STATE_TEXT, state_for
+from scribe.core.calendar_types import AccountState, VendorProblem
+
+
+@pytest.mark.parametrize("problem", list(VendorProblem))
+def test_every_vendor_problem_has_a_state(problem: VendorProblem) -> None:
+    assert isinstance(state_for(problem), AccountState)
+
+
+def test_the_named_problems_map_to_their_states() -> None:
+    assert state_for(VendorProblem.ADMIN_CONSENT_REQUIRED) is AccountState.ADMIN_APPROVAL_NEEDED
+    assert state_for(VendorProblem.BLOCKED_BY_POLICY) is AccountState.BLOCKED
+    assert state_for(VendorProblem.ACCESS_REVOKED) is AccountState.NEEDS_RECONNECT
+    assert state_for(VendorProblem.UNREACHABLE) is AccountState.UNREACHABLE
+    assert state_for(VendorProblem.RATE_LIMITED) is AccountState.UNREACHABLE
+
+
+def test_no_problem_means_working() -> None:
+    assert all(state_for(problem) is not AccountState.WORKING for problem in VendorProblem)
+
+
+def test_every_state_has_a_text_and_every_failure_a_code() -> None:
+    assert set(STATE_TEXT) == set(AccountState)
+    assert set(FAILURE_CODE) == set(AccountState) - {AccountState.WORKING}
+
+
+def test_admin_text_names_the_permissions() -> None:
+    text = STATE_TEXT[AccountState.ADMIN_APPROVAL_NEEDED]
+    assert "administrator" in text.lower()
+    for permission in ("Calendars.Read", "User.Read", "offline_access"):
+        assert permission in text
+
+
+def test_reconnect_text_names_revoked_access_and_testing_mode() -> None:
+    text = STATE_TEXT[AccountState.NEEDS_RECONNECT]
+    assert "revoked" in text and "Testing" in text and "7 days" in text
+
+
+def test_blocked_text_names_conditional_access() -> None:
+    assert "Conditional Access" in STATE_TEXT[AccountState.BLOCKED]
+
+
+def test_unreachable_text_is_distinct_from_rejected_access() -> None:
+    text = STATE_TEXT[AccountState.UNREACHABLE]
+    assert "reach" in text and "revoked" not in text
+
+
+def test_codes_are_the_api_codes() -> None:
+    assert FAILURE_CODE[AccountState.ADMIN_APPROVAL_NEEDED] == "admin_approval_needed"
+    assert FAILURE_CODE[AccountState.BLOCKED] == "blocked_by_policy"
+    assert FAILURE_CODE[AccountState.NEEDS_RECONNECT] == "reconnect_needed"
+    assert FAILURE_CODE[AccountState.UNREACHABLE] == "vendor_unreachable"

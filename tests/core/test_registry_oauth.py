@@ -148,3 +148,17 @@ def test_saving_a_key_vendor_twice_keeps_one_record(
     assert vault.read("provider/fake-llm/api_key") == "second"
     assert service.status("fake-llm").configured
     assert list(settings.items) == ["providers.fake-llm"]
+
+
+def test_a_registration_repr_holds_no_value() -> None:
+    from scribe.core.registry import Registration
+
+    registration = Registration({"client_id": "the-client-id", "client_secret": "the-secret"})
+    for text in (repr(registration), str(registration)):
+        assert "the-secret" not in text and "the-client-id" not in text
+
+
+def test_invalid_registration_is_a_value_error() -> None:
+    from scribe.core.registry import InvalidRegistration
+
+    assert issubclass(InvalidRegistration, ValueError)
