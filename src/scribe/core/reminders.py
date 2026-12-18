@@ -63,6 +63,7 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 CATEGORY = "reminders"
+AGENDA_PAGE = "/agenda"  # an app path only: no meeting id, title or URL
 MAX_SLEEP_S = 60.0
 MIN_SLEEP_S = 1.0
 RETRY_S = 5.0
@@ -288,6 +289,7 @@ class ReminderScheduler:
             plain_title(meeting.title),
             self._body(due),
             actions,
+            page=AGENDA_PAGE,
             key=nid,
             handlers=handlers,
         )

@@ -18,6 +18,7 @@ from scribe.core.calendar_types import MeetingRecord, RemindState, RuleAction, R
 from scribe.core.ports import MAX_NOTIFICATION_ACTIONS, Notification, SendResult
 from scribe.core.reminder_settings import ReminderSettings
 from scribe.core.reminders import (
+    AGENDA_PAGE,
     MAX_SLEEP_S,
     MIN_SLEEP_S,
     RETRY_S,
@@ -51,8 +52,9 @@ class Harness:
         self.sender = sender or FakeNotifier()
         self.settings = FakeSettings()
         self.events: list[Any] = []
+        self.shown: list[str | None] = []
         self.notifications = NotificationService(
-            self.sender, self.settings, BUILTIN_CATEGORIES, self.events.append, lambda _: None
+            self.sender, self.settings, BUILTIN_CATEGORIES, self.events.append, self.shown.append
         )
         self.rules = RuleService(world.store, world.meetings, world.notifier, world.clock)
         self.lead = ReminderSettings(self.settings, world.notifier)
@@ -112,6 +114,45 @@ def test_reminder_shown_at_lead_time_and_only_once(h: Harness) -> None:
     stored = h.world.get(meeting.id)
     assert stored.remind_state is RemindState.SHOWN
     assert stored.reminded_for_start_utc == START
+
+
+# --- The body opens the agenda. ---
+
+
+def test_native_body_click_shows_the_agenda_and_nothing_else(h: Harness) -> None:
+    h.world.put(title=SECRET_TITLE)
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (sent,) = h.sender.sent
+    h.sender.activate(sent.id, None)
+    assert h.shown == ["/agenda"]
+    assert AGENDA_PAGE == "/agenda"  # no id, title, URL or digit in it
+
+
+def test_in_app_reminder_notice_carries_the_agenda_page(mw: World) -> None:
+    h = Harness(mw, FakeNotifier(available=False))
+    h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    (notice,) = h.notifications.notices()
+    assert notice.page == "/agenda"
+
+
+def test_shell_gets_a_show_line_for_the_agenda(mw: World) -> None:
+    from scribe.core.shell_link import LineWriter, ShellLink
+
+    lines: list[str] = []
+    link = ShellLink(LineWriter(lines.append).write)
+    h = Harness(mw)
+    h.notifications = NotificationService(
+        h.sender, h.settings, BUILTIN_CATEGORIES, h.events.append, link.show
+    )
+    h.scheduler = h.build()
+    h.world.put()
+    h.at(START - 2 * MIN)
+    assert h.scheduler.run_once() == 1
+    h.sender.activate(h.sender.sent[0].id, None)
+    assert lines == ['SHOW {"page": "/agenda"}']
 
 
 def test_not_shown_again_by_a_new_scheduler_over_the_same_store(h: Harness) -> None:
