@@ -159,7 +159,7 @@ describe('agenda page', () => {
     const title = '<b>Bold</b> <img src=x onerror=alert(1)>\n[link](http://x.test)'
     items = [meeting({ title })]
     const { container } = renderIt()
-    const shown = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === title)
+    const shown = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === title.replace('\n', ' '))
     expect(shown).toBeInTheDocument()
     expect(container.querySelector('b, img, a')).toBeNull()
   })
@@ -204,11 +204,85 @@ describe('agenda page', () => {
     expect(core.POST).not.toHaveBeenCalledWith('/calendar/rules', expect.anything())
   })
 
-  it('opens the rules from the Rule action', async () => {
+  it('shows the same words on the Mark and Skip buttons as their labels say', async () => {
+    items = [
+      meeting({ id: 'a', title: 'Planning' }),
+      meeting({ id: 'b', title: 'Review', marked_for_recording: true, skipped: true }),
+    ]
+    renderIt()
+    await screen.findByText('Planning')
+    const plain = screen.getByRole('listitem', { name: 'Planning' })
+    expect(within(plain).getByRole('button', { name: 'Mark Planning for recording' })).toHaveTextContent(/^Mark$/)
+    expect(within(plain).getByRole('button', { name: 'Skip Planning' })).toHaveTextContent(/^Skip$/)
+    const done = screen.getByRole('listitem', { name: 'Review' })
+    expect(within(done).getByRole('button', { name: 'Unmark Review' })).toHaveTextContent(/^Unmark$/)
+    expect(within(done).getByRole('button', { name: 'Unskip Review' })).toHaveTextContent(/^Unskip$/)
+  })
+
+  it('names the settings button for what it opens, not a rule', async () => {
     const { onNavigate } = renderIt()
     await screen.findByText('Planning')
-    fireEvent.click(screen.getByRole('button', { name: 'Rule for Planning' }))
+    expect(screen.queryByRole('button', { name: /^Rule/ })).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Calendar settings for Planning' })
+    expect(button).toHaveTextContent(/^Calendar settings$/)
+    fireEvent.click(button)
     expect(onNavigate).toHaveBeenCalledWith('/settings/calendars')
+  })
+
+  describe.each([
+    ['Join', 'Join Planning', 'POST', '/calendar/meetings/{meeting_id}/join'],
+    ['Mark', 'Mark Planning for recording', 'PUT', '/calendar/meetings/{meeting_id}/mark'],
+    ['Skip', 'Skip Planning', 'PUT', '/calendar/meetings/{meeting_id}/skip'],
+  ] as const)('%s while its request is pending', (_, name, method, path) => {
+    it('is disabled and a second click sends nothing', async () => {
+      let finish: (value: unknown) => void = () => {}
+      core[method].mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+      renderIt()
+      await screen.findByText('Planning')
+      const button = screen.getByRole('button', { name })
+      fireEvent.click(button)
+      await waitFor(() => expect(button).toBeDisabled())
+      fireEvent.click(button)
+      expect(core[method].mock.calls.filter((c) => c[0] === path)).toHaveLength(1)
+      await act(async () => finish(ok()))
+      await waitFor(() => expect(button).toBeEnabled())
+    })
+  })
+
+  it('rolls over at local midnight, and stops its timer when it goes away', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-18T23:59:00Z'))
+    items = [meeting({ start: '2026-12-19T09:00:00Z', end: '2026-12-19T09:30:00Z' })]
+    const { unmount } = renderIt()
+    // The query settles on real microtasks: let them run without moving the clock.
+    await act(async () => {
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(screen.getAllByRole('heading', { level: 3 }).length).toBe(1))
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Tomorrow, Saturday 19 December')
+    await act(async () => {
+      vi.setSystemTime(new Date('2026-12-19T00:00:30Z'))
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('Today, Saturday 19 December')
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the list on screen while another day loads', async () => {
+    const { rerender } = renderIt('/agenda')
+    await screen.findByText('Planning')
+    let finish: (value: unknown) => void = () => {}
+    core.GET.mockImplementation((path: string) =>
+      path === '/calendar/agenda' ? new Promise((resolve) => (finish = resolve)) : Promise.resolve(ok({ accounts })),
+    )
+    rerender(<AgendaPage page="/agenda?day=2026-12-25" onNavigate={vi.fn()} zone="Europe/London" />)
+    await waitFor(() => expect(agendaCalls().some((c) => c[1].params.query.from.startsWith('2026-12-25'))).toBe(true))
+    expect(screen.getByText('Planning')).toBeInTheDocument()
+    expect(screen.queryByText('Loading the agenda…')).not.toBeInTheDocument()
+    await act(async () => finish(ok({ items: [meeting({ id: 'n', title: 'Next week' })] })))
+    expect(await screen.findByText('Next week')).toBeInTheDocument()
+    expect(screen.queryByText('Planning')).not.toBeInTheDocument()
   })
 
   it('tells the user when an action fails', async () => {

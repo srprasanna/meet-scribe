@@ -89,6 +89,15 @@ describe('daySearchSchema and parseDay', () => {
     },
   )
 
+  it.each(['0001-01-01', '1999-12-31', '2101-01-01', '9999-12-31'])('falls back to today for the year of %s', (bad) => {
+    expect(parseDay(`/agenda?day=${bad}`, today)).toBe(today)
+  })
+
+  it('accepts the first and last day of the years allowed', () => {
+    expect(parseDay('/agenda?day=2000-01-01', today)).toBe('2000-01-01')
+    expect(parseDay('/agenda?day=2100-12-31', today)).toBe('2100-12-31')
+  })
+
   it('falls back to today without a day, or without a query', () => {
     expect(parseDay('/agenda', today)).toBe(today)
     expect(parseDay('/agenda?other=1', today)).toBe(today)

@@ -9,7 +9,9 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 const isDay = (text: string) => {
   if (!DAY.test(text)) return false
   const date = new Date(`${text}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text)
+  const year = date.getUTCFullYear()
+  // Years far from now only give nonsense windows.
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text) && year >= 2000 && year <= 2100
 }
 
 /** `?day=YYYY-MM-DD` of the agenda page; a day that is missing or not real parses as `undefined`. */

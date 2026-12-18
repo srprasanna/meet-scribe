@@ -55,12 +55,12 @@ function Meeting({
   item,
   zone,
   onProblem,
-  onRule,
+  onSettings,
 }: {
   item: AgendaItem
   zone: string
   onProblem: (text: string | null) => void
-  onRule: () => void
+  onSettings: () => void
 }) {
   const badge = useRecipe({ recipe: platformBadgeRecipe })
   const join = useJoinMeeting()
@@ -69,6 +69,8 @@ function Meeting({
   // Titles come from a vendor and have no length limit in the API. They are text, never markup.
   const title = boundedText(item.title)
   const label = boundedText(item.title, 60)
+  const markWord = item.marked_for_recording ? 'Unmark' : 'Mark'
+  const skipWord = item.skipped ? 'Unskip' : 'Skip'
   const run = (task: Promise<unknown>) => {
     onProblem(null)
     task.catch((error: unknown) => onProblem(messageOf(error)))
@@ -112,23 +114,29 @@ function Meeting({
             size="sm"
             variant="outline"
             disabled={mark.isPending}
-            aria-label={item.marked_for_recording ? `Unmark ${label}` : `Mark ${label} for recording`}
+            aria-label={`${markWord} ${label}${item.marked_for_recording ? '' : ' for recording'}`}
             onClick={() => run(mark.mutateAsync({ meetingId: item.id, value: !item.marked_for_recording }))}
           >
-            {item.marked_for_recording ? 'Unmark' : 'Mark'}
+            {markWord}
           </Button>
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={skip.isPending}
-            aria-label={item.skipped ? `Unskip ${label}` : `Skip ${label}`}
+            aria-label={`${skipWord} ${label}`}
             onClick={() => run(skip.mutateAsync({ meetingId: item.id, value: !item.skipped }))}
           >
-            {item.skipped ? 'Unskip' : 'Skip'}
+            {skipWord}
           </Button>
-          <Button type="button" size="sm" variant="outline" aria-label={`Rule for ${label}`} onClick={onRule}>
-            Rule
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            aria-label={`Calendar settings for ${label}`}
+            onClick={onSettings}
+          >
+            Calendar settings
           </Button>
         </HStack>
       </Card.Body>
@@ -235,7 +243,7 @@ export default function AgendaPage({
                 item={item}
                 zone={zone}
                 onProblem={setProblem}
-                onRule={() => onNavigate(CALENDARS_PAGE)}
+                onSettings={() => onNavigate(CALENDARS_PAGE)}
               />
             ))}
           </Stack>

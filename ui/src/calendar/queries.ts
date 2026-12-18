@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useCore } from '../api/client'
 import { orThrow } from '../api/query-client'
@@ -54,6 +54,8 @@ export function useAgenda(range: AgendaRange) {
   const core = useCore()
   return useQuery({
     queryKey: [...AGENDA, range],
+    // Another day keeps the list on screen until its own answer arrives.
+    placeholderData: keepPreviousData,
     queryFn: async () => orThrow(await core.GET('/calendar/agenda', { params: { query: range } })),
   })
 }
