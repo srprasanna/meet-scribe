@@ -13,7 +13,7 @@ import pytest
 
 import scribe
 from scribe.core.calendar_types import MarkedBy, RemindState, RuleAction, RuleScope
-from scribe.core.meetings import AgendaItem, MeetingNotFound, MeetingService
+from scribe.core.meetings import AgendaItem, MeetingNotFound, MeetingService, NoJoinUrl
 from tests.core.meeting_helpers import (
     NOW,
     SECRET_ORGANISER,
@@ -37,6 +37,41 @@ def test_mark_and_clear(mw: World) -> None:
     mw.meetings.mark(meeting.id, False)
     assert mw.get(meeting.id).marked_for_recording is False
     assert mw.notifier.areas == ["agenda", "agenda"]
+
+
+def test_clearing_a_meeting_that_is_not_marked_changes_nothing_and_tells_no_one(
+    mw: World,
+) -> None:
+    meeting = mw.put()
+    before = mw.get(meeting.id)
+
+    mw.meetings.mark(meeting.id, False)
+
+    assert mw.get(meeting.id) == before
+    assert before.marked_by is not MarkedBy.CLEARED
+    assert mw.notifier.areas == []
+    assert mw.store.mark_by_rule(meeting.id) is True  # no clear was recorded
+
+
+def test_clearing_a_missing_meeting_is_refused(mw: World) -> None:
+    with pytest.raises(MeetingNotFound):
+        mw.meetings.mark("nope", False)
+
+
+def test_join_url_is_read_from_the_store_each_time(mw: World) -> None:
+    meeting = mw.put(join_url=SECRET_URL)
+    assert mw.meetings.join_url(meeting.id) == SECRET_URL
+
+    mw.put(join_url=SECRET_URL + "-2")
+    assert mw.meetings.join_url(meeting.id) == SECRET_URL + "-2"
+
+
+def test_join_url_of_a_meeting_without_one_or_a_missing_meeting(mw: World) -> None:
+    meeting = mw.put()
+    with pytest.raises(NoJoinUrl):
+        mw.meetings.join_url(meeting.id)
+    with pytest.raises(MeetingNotFound):
+        mw.meetings.join_url("nope")
 
 
 def test_a_user_mark_replaces_a_rule_mark(mw: World) -> None:
@@ -91,6 +126,13 @@ def test_the_agenda_lists_meetings_in_time_order_with_their_accounts(mw: World) 
     assert items[0].account_addresses == ("a1@example.com", "a2@example.com")
     assert items[1].account_addresses == ("a1@example.com",)
     assert all(isinstance(i, AgendaItem) and i.rule is None for i in items)
+
+
+def test_the_agenda_orders_by_start_then_id(mw: World) -> None:
+    ids = sorted(mw.put(key, start=START).id for key in ("c", "a", "b"))
+    later = mw.put("later", start=START + timedelta(hours=1))
+
+    assert [i.meeting.id for i in mw.meetings.agenda(*DAY)] == [*ids, later.id]
 
 
 def test_a_never_remind_rule_keeps_the_meeting_in_the_agenda(mw: World) -> None:

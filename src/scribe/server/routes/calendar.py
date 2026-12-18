@@ -1,4 +1,5 @@
-"""Calendar vendors, accounts, sign-ins, the choice of calendars, and the setup guide (D8).
+"""Calendar vendors, accounts, sign-ins, the choice of calendars, the setup guide, the agenda,
+meetings, rules and the reminder lead time (D8).
 
 A thin layer over `scribe.core.calendar_accounts`. Reading or writing a secret can wait for the
 user to unlock the keyring, and listing calendars asks the vendor, so every route is a plain
@@ -6,14 +7,17 @@ function, which FastAPI runs in a thread. Every route is a `CodedRoute`: core er
 answered with the codes of design D8.
 
 No response holds a token, a client secret (it is shown masked), a delta position or vendor
-text, and no error repeats anything from a request. Nothing here logs: the core logs ids and
-code names only.
+text, and no error repeats anything from a request. The agenda says whether a meeting has a link
+to join, never the link: the join route reads it from the store when it is called and opens it,
+and answers nothing. Who set a mark stays in the core (a clear is not a mark, and is not told).
+Nothing here logs: the core logs ids and code names only.
 """
 
+from datetime import date, datetime, time, timedelta
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
-from pydantic import AwareDatetime, BaseModel, Field, SecretStr
+from fastapi import APIRouter, Depends, Query
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr, StrictBool, StrictInt
 
 from scribe.core.calendar_accounts import (
     AccountView,
@@ -24,13 +28,29 @@ from scribe.core.calendar_accounts import (
 )
 from scribe.core.calendar_links import SETUP_GUIDE_URL
 from scribe.core.calendar_states import STATE_TEXT
-from scribe.core.calendar_types import AccountState, WatchedCalendar
+from scribe.core.calendar_sync import WINDOW_DAYS
+from scribe.core.calendar_types import (
+    AccountState,
+    Platform,
+    RuleAction,
+    RuleRecord,
+    RuleScope,
+    WatchedCalendar,
+)
+from scribe.core.meetings import AgendaItem, MeetingService
 from scribe.core.registry import ProviderKind, VendorDeclaration
+from scribe.core.reminder_settings import ReminderSettings
+from scribe.core.rules import RuleService
 from scribe.server.errors import (
+    CODED_OR_INVALID,
     ApiError,
     CodedRoute,
+    InvalidRange,
     OpenFailed,
     require_calendar_accounts,
+    require_meetings,
+    require_reminder_settings,
+    require_rules,
     require_services,
 )
 from scribe.server.routes.providers import FieldInfo, field_infos, hide_keys
@@ -39,15 +59,22 @@ from scribe.server.services import Services
 _ERRORS: dict[int | str, dict[str, Any]] = {
     status: {"model": ApiError} for status in (404, 409, 503)
 }
-# A coded 422 (`missing_registration`, `invalid_registration`) only where a registration is
-# checked; elsewhere 422 keeps FastAPI's `HTTPValidationError`. On `startCalendarSignIn` a body
-# that does not match its model still answers in that shape, which the schema cannot also say.
-_REGISTRATION_ERRORS: dict[int | str, dict[str, Any]] = {422: {"model": ApiError}}
+# A coded 422 (`missing_registration`, `invalid_registration`, `invalid_range`, ...) only where
+# a value is checked by the core; a request that does not match its model answers in FastAPI's
+# `HTTPValidationError` shape, so such a route says both (`CODED_OR_INVALID`).
 
 router = APIRouter(prefix="/calendar", route_class=CodedRoute, responses=_ERRORS)
+settings_router = APIRouter(prefix="/settings", route_class=CodedRoute, responses=_ERRORS)
 
 Running = Annotated[Services, Depends(require_services)]
 Accounts = Annotated[CalendarAccountService, Depends(require_calendar_accounts)]
+Meetings = Annotated[MeetingService, Depends(require_meetings)]
+Rules = Annotated[RuleService, Depends(require_rules)]
+ReminderLead = Annotated[ReminderSettings, Depends(require_reminder_settings)]
+
+MAX_AGENDA_DAYS = 31
+_BAD_RANGE = "The agenda range must end after it starts and cover at most 31 days."
+_JOIN_FAILED = "The meeting link did not open. Open the meeting from your calendar instead."
 
 # What the user is told about a sign-in that ended without an account. A failure that is an
 # account state is told with that state's text (`STATE_TEXT`). Fixed texts: never vendor text.
@@ -152,6 +179,63 @@ class CalendarChoice(BaseModel):
     """The ids of the calendars to watch; every other one of the account is not watched."""
 
 
+class AgendaItemInfo(BaseModel):
+    id: str
+    title: str
+    """Plain text from the calendar: show it as text, never as markup."""
+    start: AwareDatetime
+    end: AwareDatetime
+    platform: Platform
+    join_available: bool
+    """The meeting has a link the join route opens. The link itself is never sent."""
+    account_addresses: list[str]
+    """The accounts the meeting came through."""
+    marked_for_recording: bool
+    skipped: bool
+    rule: RuleAction | None
+    """The action of the rule that applies (a series rule before an organiser's), or None."""
+
+
+class AgendaList(BaseModel):
+    items: list[AgendaItemInfo]
+    """Ordered by start, then id."""
+
+
+class MeetingChoice(BaseModel):
+    value: StrictBool
+
+
+class RuleInfo(BaseModel):
+    id: str
+    scope: RuleScope
+    key: str
+    """A series' key, or an organiser's address in lower case."""
+    action: RuleAction
+    created_at: AwareDatetime
+
+
+class RuleList(BaseModel):
+    rules: list[RuleInfo]
+    """Oldest first."""
+
+
+class RuleCreate(BaseModel):
+    scope: RuleScope
+    key: str
+    """1 to 512 characters, with no control or invisible character."""
+    action: RuleAction
+
+
+class ReminderSettingsInfo(BaseModel):
+    lead_minutes: int
+    """Whole minutes from 0 to 60 before a meeting that its reminder is shown; 2 by default."""
+
+
+class ReminderSettingsChange(BaseModel):
+    lead_minutes: StrictInt
+    """A whole number of minutes from 0 to 60; anything else is refused."""
+
+
 def calendar_vendors(services: Services) -> list[VendorDeclaration]:
     """The vendors whose accounts sign in, in the registry's order."""
     return [v for v in services.registry.vendors(ProviderKind.CALENDAR) if v.sign_in is not None]
@@ -208,6 +292,42 @@ def _status(status: SignInStatus) -> SignInStatusInfo:
     )
 
 
+def _agenda_item(item: AgendaItem) -> AgendaItemInfo:
+    meeting = item.meeting
+    return AgendaItemInfo(
+        id=meeting.id,
+        title=meeting.title,
+        start=meeting.start_utc,
+        end=meeting.end_utc,
+        platform=meeting.platform,
+        join_available=bool(meeting.join_url),
+        account_addresses=list(item.account_addresses),
+        marked_for_recording=meeting.marked_for_recording,
+        skipped=meeting.skipped,
+        rule=item.rule,
+    )
+
+
+def _rule(rule: RuleRecord) -> RuleInfo:
+    return RuleInfo(
+        id=rule.id,
+        scope=rule.scope,
+        key=rule.key,
+        action=rule.action,
+        created_at=rule.created_at,
+    )
+
+
+def _local_midnight(day: date) -> datetime:
+    return datetime.combine(day, time.min).astimezone()
+
+
+def _default_window(now: datetime) -> tuple[datetime, datetime]:
+    """The start of today in the user's time zone, and 14 days (WINDOW_DAYS) later."""
+    today = now.astimezone().date()
+    return _local_midnight(today), _local_midnight(today + timedelta(days=WINDOW_DAYS))
+
+
 def _calendar(calendar: WatchedCalendar) -> CalendarInfo:
     return CalendarInfo(
         id=calendar.calendar_id,
@@ -232,7 +352,7 @@ def list_accounts(service: Accounts) -> AccountList:
     )
 
 
-@router.post("/sign-ins", operation_id="startCalendarSignIn", responses=_REGISTRATION_ERRORS)
+@router.post("/sign-ins", operation_id="startCalendarSignIn", responses=CODED_OR_INVALID)
 def start_sign_in(body: SignInStart, service: Accounts) -> SignInStarted:
     values = {key: value.get_secret_value() for key, value in body.values.items()}
     return _started(service.begin_sign_in(body.vendor_id, values))
@@ -251,7 +371,7 @@ def cancel_sign_in(sign_in_id: str, service: Accounts) -> None:
 @router.post(
     "/accounts/{account_id}/reconnect",
     operation_id="reconnectCalendarAccount",
-    responses=_REGISTRATION_ERRORS,
+    responses=CODED_OR_INVALID,
 )
 def reconnect(account_id: str, service: Accounts) -> SignInStarted:
     return _started(service.reconnect(account_id))
@@ -280,3 +400,79 @@ def open_setup_guide(services: Running) -> None:
         services.url_opener.open(SETUP_GUIDE_URL)
     except OSError, ValueError:
         raise OpenFailed from None
+
+
+@router.get("/agenda", operation_id="calendarAgenda", responses=CODED_OR_INVALID)
+def agenda(
+    meetings: Meetings,
+    services: Running,
+    start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
+) -> AgendaList:
+    """The meetings overlapping [from, to), each time with its offset. Without them the window
+    is today (from the start of the user's day) and the 14 days after it. A window that is
+    empty or longer than 31 days is `invalid_range`."""
+    first, last = _default_window(services.clock())
+    if start is not None:
+        first = start
+        last = end if end is not None else start + timedelta(days=WINDOW_DAYS)
+    elif end is not None:
+        last = end
+    if last <= first or last - first > timedelta(days=MAX_AGENDA_DAYS):
+        raise InvalidRange(_BAD_RANGE)
+    return AgendaList(items=[_agenda_item(item) for item in meetings.agenda(first, last)])
+
+
+@router.put("/meetings/{meeting_id}/mark", operation_id="markMeeting", status_code=204)
+def mark_meeting(meeting_id: str, choice: MeetingChoice, meetings: Meetings) -> None:
+    """Marks the meeting for recording, or clears the mark. Nothing is recorded. Clearing a
+    meeting that is not marked changes nothing."""
+    meetings.mark(meeting_id, choice.value)
+
+
+@router.put("/meetings/{meeting_id}/skip", operation_id="skipMeeting", status_code=204)
+def skip_meeting(meeting_id: str, choice: MeetingChoice, meetings: Meetings) -> None:
+    meetings.skip(meeting_id, choice.value)
+
+
+@router.post("/meetings/{meeting_id}/join", operation_id="joinMeeting", status_code=204)
+def join_meeting(meeting_id: str, meetings: Meetings, services: Running) -> None:
+    """Opens the meeting's link in the system browser. It takes no address, and does not mark
+    the meeting. Answers `no_join_url` for a meeting without a link."""
+    url = meetings.join_url(meeting_id)
+    try:
+        services.url_opener.open(url)
+    except OSError, ValueError:
+        raise OpenFailed(_JOIN_FAILED) from None
+
+
+@router.get("/rules", operation_id="calendarRules")
+def list_rules(rules: Rules) -> RuleList:
+    return RuleList(rules=[_rule(rule) for rule in rules.list()])
+
+
+@router.post(
+    "/rules", operation_id="createCalendarRule", status_code=201, responses=CODED_OR_INVALID
+)
+def create_rule(body: RuleCreate, rules: Rules) -> RuleInfo:
+    """The one way a rule is made, including auto-record. A rule for a scope and key that has
+    one replaces it."""
+    return _rule(rules.create(body.scope, body.key, body.action))
+
+
+@router.delete("/rules/{rule_id}", operation_id="deleteCalendarRule", status_code=204)
+def delete_rule(rule_id: str, rules: Rules) -> None:
+    rules.delete(rule_id)
+
+
+@settings_router.get("/reminders", operation_id="reminderSettings")
+def get_reminder_settings(settings: ReminderLead) -> ReminderSettingsInfo:
+    return ReminderSettingsInfo(lead_minutes=settings.lead_minutes())
+
+
+@settings_router.put("/reminders", operation_id="saveReminderSettings", responses=CODED_OR_INVALID)
+def save_reminder_settings(
+    change: ReminderSettingsChange, settings: ReminderLead
+) -> ReminderSettingsInfo:
+    settings.set_lead_minutes(change.lead_minutes)
+    return ReminderSettingsInfo(lead_minutes=settings.lead_minutes())

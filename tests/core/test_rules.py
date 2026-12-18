@@ -9,7 +9,7 @@ import pytest
 from scribe.core.calendar_sync import CalendarSyncService
 from scribe.core.calendar_types import MarkedBy, RuleAction, RuleRecord, RuleScope
 from scribe.core.registry import ProviderRegistry
-from scribe.core.rules import RuleNotFound, RuleService
+from scribe.core.rules import InvalidRule, RuleNotFound, RuleService
 from scribe.storage.calendar import CalendarStore
 from tests.core.calendar_helpers import Script, ev, full
 from tests.core.meeting_helpers import NOW, SECRET_ORGANISER, SECRET_TITLE, START, World
@@ -24,6 +24,24 @@ def rules(mw: World) -> RuleService:
 def state(mw: World, meeting_id: str) -> tuple[bool, MarkedBy]:
     meeting = mw.get(meeting_id)
     return meeting.marked_for_recording, meeting.marked_by
+
+
+@pytest.mark.parametrize(
+    "key", ["", "  ", "x" * 513, "a\nb", "a\u202eb", "a\u200bb", "a\x00b", "a\u2028b"]
+)
+@pytest.mark.parametrize("scope", [RuleScope.SERIES, RuleScope.ORGANISER])
+def test_a_key_that_is_blank_too_long_or_hidden_is_refused(
+    mw: World, rules: RuleService, scope: RuleScope, key: str
+) -> None:
+    with pytest.raises(InvalidRule) as raised:
+        rules.create(scope, key, RuleAction.AUTO_RECORD)
+
+    assert key.strip() not in str(raised.value) or not key.strip()
+    assert rules.list() == [] and mw.notifier.areas == []
+
+
+def test_a_key_of_512_characters_is_accepted(rules: RuleService) -> None:
+    assert rules.create(RuleScope.SERIES, "k" * 512, RuleAction.NEVER).key == "k" * 512
 
 
 def test_create_list_and_delete(mw: World, rules: RuleService) -> None:
@@ -305,6 +323,7 @@ def test_a_cleared_meeting_is_left_alone_by_a_new_unrelated_rule(
     mw: World, rules: RuleService
 ) -> None:
     meeting = mw.put(series="s", organiser="boss@example.com")
+    mw.meetings.mark(meeting.id, True)
     mw.meetings.mark(meeting.id, False)
 
     rules.create(RuleScope.ORGANISER, "boss@example.com", RuleAction.AUTO_RECORD)

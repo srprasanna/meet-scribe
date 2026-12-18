@@ -231,7 +231,7 @@ def test_every_route_needs_the_token(w: World, method: str, path: str) -> None:
 def test_routes_run_in_threads_and_answer_coded_errors() -> None:
     # The credential store can wait for the user; the vendor can be slow.
     routes = [route for route in calendar.router.routes if isinstance(route, APIRoute)]
-    assert len(routes) == 10
+    assert len(routes) == 17
     assert not any(iscoroutinefunction(route.endpoint) for route in routes)
     assert all(isinstance(route, CodedRoute) for route in routes)
 
@@ -263,6 +263,19 @@ def test_body_validation_failures_keep_their_own_shape_in_the_schema(w: World) -
     paths: dict[str, Any] = cast(FastAPI, w.client.app).openapi()["paths"]
     choice = paths["/calendar/accounts/{account_id}/calendars"]["put"]["responses"]["422"]
     assert choice["content"]["application/json"]["schema"]["$ref"].endswith("/HTTPValidationError")
+
+
+def test_a_422_that_can_be_coded_says_both_shapes_in_the_schema(w: World) -> None:
+    paths: dict[str, Any] = cast(FastAPI, w.client.app).openapi()["paths"]
+    for path, method in (
+        ("/calendar/sign-ins", "post"),
+        ("/calendar/accounts/{account_id}/reconnect", "post"),
+    ):
+        schema = paths[path][method]["responses"]["422"]["content"]["application/json"]["schema"]
+        refs = sorted(option["$ref"].rsplit("/", 1)[-1] for option in schema["anyOf"])
+        assert refs == ["ApiError", "HTTPValidationError"], path
+    components: dict[str, Any] = cast(FastAPI, w.client.app).openapi()["components"]["schemas"]
+    assert set(components["HTTPValidationError"]["properties"]) == {"detail"}
 
 
 def test_without_the_account_service_the_routes_answer_services_unavailable(

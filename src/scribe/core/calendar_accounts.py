@@ -30,7 +30,6 @@ secret, an address, a URL or vendor text.
 
 import logging
 import threading
-import unicodedata
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -95,6 +94,7 @@ from scribe.core.registry import (
     VendorDeclaration,
     registration_for,
 )
+from scribe.core.text_checks import has_hidden_characters as _hidden
 
 __all__ = [
     "FINISHED_TTL",
@@ -128,16 +128,8 @@ _SHOWN_FROM = 12
 MAX_REGISTRATION_VALUES = 16
 MAX_REGISTRATION_KEY = 64
 MAX_REGISTRATION_VALUE = 2048
-# Controls (newlines included), format characters (bidi overrides, zero-width), line and
-# paragraph separators, and code points with no character: never part of a registration value.
-_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
 _TOO_MANY = "Too many app registration values were sent."
 _UNUSABLE = "An app registration value is too long or holds characters that cannot be used."
-
-
-def _hidden(text: str) -> bool:
-    """Whether `text` holds a character that is invisible, reorders text, or is a control."""
-    return any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
 
 
 def mask_client_secret(secret: str) -> str:

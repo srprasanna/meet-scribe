@@ -26,6 +26,7 @@ __all__ = [
     "MeetingNotFound",
     "MeetingService",
     "MeetingStore",
+    "NoJoinUrl",
     "effective_action",
 ]
 
@@ -34,6 +35,10 @@ _log = logging.getLogger(__name__)
 
 class MeetingNotFound(LookupError):
     """The meeting is gone (a sync removed it, or the id is wrong)."""
+
+
+class NoJoinUrl(LookupError):
+    """The meeting has no join URL."""
 
 
 class MeetingStore(Protocol):
@@ -93,8 +98,9 @@ class MeetingService:
         return self._store.get_meeting(meeting_id)
 
     def agenda(self, start: datetime, end: datetime) -> list[AgendaItem]:
-        """The meetings overlapping [start, end) in time order, each with its rule and accounts."""
-        meetings = self._store.list_meetings(start, end)
+        """The meetings overlapping [start, end) ordered by start, then id, each with its rule and
+        accounts."""
+        meetings = sorted(self._store.list_meetings(start, end), key=lambda m: (m.start_utc, m.id))
         rules = self._store.list_rules()
         addresses: dict[str, str] = {}
         items: list[AgendaItem] = []
@@ -111,8 +117,27 @@ class MeetingService:
             )
         return items
 
+    def join_url(self, meeting_id: str) -> str:
+        """The meeting's join URL as it is now. Raises `MeetingNotFound`, or `NoJoinUrl` for a
+        meeting without one. The caller opens it and never shows or logs it."""
+        meeting = self._store.get_meeting(meeting_id)
+        if meeting is None:
+            raise MeetingNotFound(meeting_id)
+        if not meeting.join_url:
+            raise NoJoinUrl(meeting_id)
+        return meeting.join_url
+
     def mark(self, meeting_id: str, marked: bool) -> None:
-        """The user marks the meeting for recording, or clears the mark. Nothing is recorded."""
+        """The user marks the meeting for recording, or clears the mark. Nothing is recorded.
+
+        Clearing clears a mark: for a meeting that is not marked it changes nothing (no clear is
+        recorded, so a rule made later may still mark it) and tells no one."""
+        if not marked:
+            meeting = self._store.get_meeting(meeting_id)
+            if meeting is None:
+                raise MeetingNotFound(meeting_id)
+            if not meeting.marked_for_recording:
+                return
         by = MarkedBy.USER if marked else None
         if not self._store.set_mark(meeting_id, marked, by):
             raise MeetingNotFound(meeting_id)

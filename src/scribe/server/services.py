@@ -16,6 +16,7 @@ import httpx2
 import scribe
 from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.datadir import DataPaths, InstallType
+from scribe.core.meetings import MeetingService
 from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
     CredentialBackend,
@@ -31,6 +32,8 @@ from scribe.core.ports import (
 )
 from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.core.reminder_settings import ReminderSettings
+from scribe.core.rules import RuleService
 from scribe.core.shell_link import LineWriter, ShellLink
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import AvailableUpdate, UpdateService, utc_now
@@ -141,6 +144,13 @@ class Services:
     calendar_accounts: CalendarAccountService | None = None
     """None until the app wires the calendar services (Task 34): calendar account routes then
     answer `services_unavailable`. Tests give one built over these services."""
+    meetings: MeetingService | None = None
+    """None until the app wires the calendar services (Task 34): the agenda and meeting routes
+    then answer `services_unavailable`. Tests give one over a store."""
+    rules: RuleService | None = None
+    """As `meetings`. The app makes one `RuleService`, which the sync uses too."""
+    reminder_settings: ReminderSettings | None = None
+    """As `meetings`: the reminder lead time routes."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
     job_store: JobStore = field(init=False)

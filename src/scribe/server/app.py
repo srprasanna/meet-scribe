@@ -87,5 +87,6 @@ def create_app(
     app.include_router(notifications.router)
     app.include_router(events.router)
     app.include_router(calendar.router)
+    app.include_router(calendar.settings_router)
 
     return app

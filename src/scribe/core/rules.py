@@ -25,12 +25,22 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.meetings import effective_action
 from scribe.core.ports import ChangeArea, ChangeNotifier
+from scribe.core.text_checks import has_hidden_characters
 
-__all__ = ["MeetingReader", "RuleNotFound", "RuleService", "RuleStore"]
+__all__ = ["MAX_KEY", "InvalidRule", "MeetingReader", "RuleNotFound", "RuleService", "RuleStore"]
 
 _log = logging.getLogger(__name__)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+MAX_KEY = 512
+"""The longest key (a series key or an organiser's address) a rule takes, in characters."""
+_BAD_KEY = "A rule's key must be 1 to 512 characters, with no control or invisible characters."
+
+
+class InvalidRule(ValueError):
+    """The rule's key is empty, too long, or holds a control, bidi or other invisible character.
+    The message is fixed: it never repeats the key."""
 
 
 class RuleNotFound(LookupError):
@@ -84,8 +94,12 @@ class RuleService:
 
     def create(self, scope: RuleScope, key: str, action: RuleAction) -> RuleRecord:
         """Makes the rule (replacing the one for this scope and key). The only way a rule is
-        made. Raises ValueError for an empty key. An `auto_record` rule marks the upcoming
-        meetings it matches; replacing one with another action clears the marks it set."""
+        made. An `auto_record` rule marks the upcoming meetings it matches; replacing one with
+        another action clears the marks it set. Raises `InvalidRule` (nothing changes) for a key
+        that is blank, over 512 characters or holds a control, bidi or other invisible
+        character."""
+        if not key.strip() or len(key) > MAX_KEY or has_hidden_characters(key):
+            raise InvalidRule(_BAD_KEY)
         with self._lock:
             rule = self._store.add_rule(scope, key, action, self._clock())
             marked = self._reconcile(scope, rule.key)

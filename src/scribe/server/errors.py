@@ -25,7 +25,7 @@ from scribe.core.calendar_accounts import (
     UnknownAccount,
     UnknownSignIn,
 )
-from scribe.core.meetings import MeetingNotFound
+from scribe.core.meetings import MeetingNotFound, MeetingService, NoJoinUrl
 from scribe.core.onboarding import UnknownStep
 from scribe.core.ports import (
     DataBeingReplaced,
@@ -40,7 +40,8 @@ from scribe.core.providers import (
     UnknownVendor,
 )
 from scribe.core.registry import InvalidRegistration
-from scribe.core.rules import RuleNotFound
+from scribe.core.reminder_settings import InvalidLeadTime, ReminderSettings
+from scribe.core.rules import InvalidRule, RuleNotFound, RuleService
 from scribe.jobs.runner import JobFinished, JobNotFound
 from scribe.notifications.service import UnknownAction, UnknownCategory, UnknownNotice
 from scribe.secrets.vault import SecretRejected
@@ -64,6 +65,24 @@ class ApiError(BaseModel):
     missing: list[str] = []
 
 
+class ValidationIssue(BaseModel):
+    """One thing wrong with a request, as in FastAPI's own 422: it never repeats a value."""
+
+    loc: list[str | int]
+    msg: str
+    type: str
+
+
+class HTTPValidationError(BaseModel):
+    """A request that does not match its model (`_invalid_request`); the name is FastAPI's."""
+
+    detail: list[ValidationIssue]
+
+
+CODED_OR_INVALID: dict[int | str, dict[str, Any]] = {422: {"model": ApiError | HTTPValidationError}}
+"""For a route that answers a coded 422 (`invalid_range`, `missing_registration`, ...) and, for
+a request that does not match its model, the `HTTPValidationError` shape."""
+
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     409: {"model": ApiError},
     503: {"model": ApiError},
@@ -72,10 +91,18 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 
 
 class OpenFailed(Exception):
-    """The system browser could not open a fixed address (the UI shows it to copy instead)."""
+    """The system browser could not open an address. The message is fixed and never holds it:
+    for the setup guide the UI shows the (public) address to copy instead."""
 
-    def __init__(self) -> None:
-        super().__init__("The browser could not be opened. Copy the address and open it by hand.")
+    def __init__(
+        self,
+        message: str = "The browser could not be opened. Copy the address and open it by hand.",
+    ) -> None:
+        super().__init__(message)
+
+
+class InvalidRange(ValueError):
+    """The agenda's range is not a forward range of at most 31 days. The message is fixed."""
 
 
 class ServicesUnavailable(Exception):
@@ -96,6 +123,31 @@ def require_calendar_accounts(
     if services.calendar_accounts is None:
         raise ServicesUnavailable("Calendar accounts are not available yet.")
     return services.calendar_accounts
+
+
+def _require[T](service: T | None, what: str) -> T:
+    if service is None:
+        raise ServicesUnavailable(f"{what} are not available yet.")
+    return service
+
+
+def require_meetings(
+    services: Annotated[Services, Depends(require_services)],
+) -> MeetingService:
+    """The agenda and meeting service; `services_unavailable` until the app is wired with one."""
+    return _require(services.meetings, "Meetings")
+
+
+def require_rules(services: Annotated[Services, Depends(require_services)]) -> RuleService:
+    """The rule service; `services_unavailable` until the app is wired with one."""
+    return _require(services.rules, "Rules")
+
+
+def require_reminder_settings(
+    services: Annotated[Services, Depends(require_services)],
+) -> ReminderSettings:
+    """The reminder settings; `services_unavailable` until the app is wired with them."""
+    return _require(services.reminder_settings, "Reminder settings")
 
 
 def require_files(services: Annotated[Services, Depends(require_services)]) -> FileStore:
@@ -190,7 +242,11 @@ _CODED: tuple[tuple[type[Exception], int, str, str | None], ...] = (
     (UnknownAccount, 404, "unknown_account", None),
     (UnknownSignIn, 404, "unknown_sign_in", None),
     (MeetingNotFound, 404, "unknown_meeting", "This meeting is no longer in the agenda."),
+    (NoJoinUrl, 404, "no_join_url", "This meeting has no link to join."),
     (RuleNotFound, 404, "unknown_rule", "This rule no longer exists."),
+    (InvalidRule, 422, "invalid_rule", None),
+    (InvalidLeadTime, 422, "invalid_lead_time", None),
+    (InvalidRange, 422, "invalid_range", None),
     (InvalidRegistration, 422, "invalid_registration", None),
     (DataBeingReplaced, 409, "data_busy", None),
     (StoreLocked, 503, "store_locked", None),
