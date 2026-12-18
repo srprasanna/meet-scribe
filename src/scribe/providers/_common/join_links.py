@@ -18,7 +18,9 @@ _PLATFORM_HOSTS: tuple[tuple[str, Platform], ...] = (
     ("webex.com", Platform.WEBEX),
 )
 
-# Other known meeting hosts (kept short on purpose).
+# Other known meeting hosts (kept short on purpose). A host matches when it equals one or is a
+# subdomain of one; there is no host-name pattern, since free text (anyone can send an invite)
+# would then name its own host. A self-hosted service is found only in structured data.
 _OTHER_HOSTS: tuple[str, ...] = (
     "whereby.com",
     "gotomeeting.com",
@@ -27,7 +29,6 @@ _OTHER_HOSTS: tuple[str, ...] = (
     "around.co",
     "meet.jit.si",
 )
-_OTHER_HOST_PREFIXES: tuple[str, ...] = ("jitsi.", "meet.jitsi.")
 
 _URL_RE = re.compile(r"""https?://[^\s"'<>)\]}]+""", re.IGNORECASE)
 _UNSAFE_CHARS_RE = re.compile(r"[\x00-\x20\x7f\\]")
@@ -79,9 +80,7 @@ def _platform_of(host: str) -> Platform | None:
 
 
 def _is_other(host: str) -> bool:
-    return any(_host_matches(host, h) for h in _OTHER_HOSTS) or host.startswith(
-        _OTHER_HOST_PREFIXES
-    )
+    return any(_host_matches(host, h) for h in _OTHER_HOSTS)
 
 
 def _urls_in(text: str | None) -> list[str]:

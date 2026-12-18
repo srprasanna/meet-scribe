@@ -51,6 +51,16 @@ ZOOM = "https://us02web.zoom.us/j/123?pwd=x"
         # look-alike hosts are not matched
         (None, "https://notzoom.us/j/1", None, Platform.NONE, None),
         (None, "https://zoom.us.evil.example/j/1", None, Platform.NONE, None),
+        # "other" hosts are a fixed list: no host-name pattern lets free text name its own
+        (None, "https://jitsi.attacker.example/room", None, Platform.NONE, None),
+        (None, None, "https://meet.jitsi.attacker.example/room", Platform.NONE, None),
+        (
+            None,
+            "https://team.meet.jit.si/Room",
+            None,
+            Platform.OTHER,
+            "https://team.meet.jit.si/Room",
+        ),
         (None, "https://evil.example/?u=https://zoom.us/j/1", None, Platform.NONE, None),
     ],
 )
