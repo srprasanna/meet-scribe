@@ -68,7 +68,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 - [x] 8.4 Agenda page at `/agenda` with day grouping, platform and mark badges, join, mark, skip, rule actions, empty and no-account states, refetch on event. Satisfies: The agenda screen shows today and the next days. Verify: tests for each scenario including an event-driven refetch.
 - [x] 8.5 Reminder settings and rules list (lead time with zod, auto-record created only by a button that explains it only marks for now). Satisfies: A reminder is shown before each meeting; Auto-record only marks. Verify: tests for limits and for no implicit rule creation.
 - [x] 8.6 Onboarding steps `calendar-accounts`, `calendar-choose`, `reminder-lead-time`, skippable, not complete when skipped, upgrade notice. Satisfies: Calendar setup steps. Verify: `steps.calendar.test.tsx` and `OnboardingFlow.calendar.test.tsx` cover connect, choose, skipped, sign-in failure, and an existing user after upgrade.
-- [ ] 8.7 Use the new Chakra stack only; confirm no new `.css`, inline `style`, or raw controls. Verify: oxlint and `pnpm check` pass.
+- [x] 8.7 Use the new Chakra stack only; confirm no new `.css`, inline `style`, or raw controls. Verify: oxlint and `pnpm check` pass.
 
 ## 9. Documentation and integration checks
 
