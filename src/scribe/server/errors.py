@@ -41,7 +41,7 @@ from scribe.core.providers import (
 )
 from scribe.core.registry import InvalidRegistration
 from scribe.core.reminder_settings import InvalidLeadTime, ReminderSettings
-from scribe.core.rules import InvalidRule, RuleNotFound, RuleService
+from scribe.core.rules import NO_KEY, InvalidRule, NoRuleKey, RuleNotFound, RuleService
 from scribe.jobs.runner import JobFinished, JobNotFound
 from scribe.notifications.service import UnknownAction, UnknownCategory, UnknownNotice
 from scribe.secrets.vault import SecretRejected
@@ -240,6 +240,7 @@ _CODED: tuple[tuple[type[Exception], int, str, str | None], ...] = (
     (NoJoinUrl, 404, "no_join_url", "This meeting has no link to join."),
     (RuleNotFound, 404, "unknown_rule", "This rule no longer exists."),
     (InvalidRule, 422, "invalid_rule", None),
+    (NoRuleKey, 422, "no_rule_key", NO_KEY),
     (InvalidLeadTime, 422, "invalid_lead_time", None),
     (InvalidRange, 422, "invalid_range", None),
     (InvalidRegistration, 422, "invalid_registration", None),

@@ -7,12 +7,13 @@ import or a suggestion. A rule's marks are `marked_by == "rule"`; a mark the use
 overwritten by a rule and never cleared by one, and a mark the user cleared is not set again
 (`MarkedBy.CLEARED`) until the meeting moves or the user marks it again.
 
-Logs hold rule and meeting ids and counts: never a key (a series key or an organiser's address).
+Logs hold rule and meeting ids and counts: never a key (a series key or an organiser's address)
+and never a title.
 """
 
 import logging
 import threading
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -23,11 +24,19 @@ from scribe.core.calendar_types import (
     RuleRecord,
     RuleScope,
 )
-from scribe.core.meetings import effective_action
+from scribe.core.meetings import MeetingNotFound, effective_action
 from scribe.core.ports import ChangeArea, ChangeNotifier
 from scribe.core.text_checks import has_hidden_characters
 
-__all__ = ["MAX_KEY", "InvalidRule", "MeetingReader", "RuleNotFound", "RuleService", "RuleStore"]
+__all__ = [
+    "MAX_KEY",
+    "InvalidRule",
+    "MeetingReader",
+    "NoRuleKey",
+    "RuleNotFound",
+    "RuleService",
+    "RuleStore",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -35,12 +44,19 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 MAX_KEY = 512
 """The longest key (a series key or an organiser's address) a rule takes, in characters."""
+NO_KEY = "This meeting has no series or organiser address to make a rule from."
 _BAD_KEY = "A rule's key must be 1 to 512 characters, with no control or invisible characters."
 
 
 class InvalidRule(ValueError):
     """The rule's key is empty, too long, or holds a control, bidi or other invisible character.
     The message is fixed: it never repeats the key."""
+
+
+class NoRuleKey(ValueError):
+    """The meeting has nothing to make the rule from: no series key (series scope) or no
+    organiser address (organiser scope). The message is fixed: it names neither the meeting, its
+    title nor an address."""
 
 
 class RuleNotFound(LookupError):
@@ -59,6 +75,8 @@ class RuleStore(Protocol):
     def delete_rule(self, rule_id: str) -> RuleRecord | None: ...
 
     def meetings_matching(self, scope: RuleScope, key: str, start_from: datetime) -> list[str]: ...
+
+    def series_titles(self) -> dict[str, str]: ...
 
     def mark_by_rule(self, meeting_id: str) -> bool: ...
 
@@ -107,6 +125,37 @@ class RuleService:
         self._tell("rules")
         self._tell("agenda")
         return rule
+
+    def create_for_meeting(
+        self, meeting_id: str, scope: RuleScope, action: RuleAction
+    ) -> RuleRecord:
+        """Makes the rule for the meeting's series (its series key) or its organiser (its address,
+        lower-cased), exactly as `create` does: the same checks, lock, marks and announcement, and
+        the rule for this scope and key it replaces. A skipped meeting or one that has ended is
+        fine. Raises `MeetingNotFound`, or `NoRuleKey` (nothing changes) for a meeting without a
+        series key or without an organiser address. The key never leaves the core."""
+        meeting = self._meetings.get(meeting_id)
+        if meeting is None:
+            raise MeetingNotFound(meeting_id)
+        key = (
+            meeting.series_key
+            if scope is RuleScope.SERIES
+            else meeting.organiser_address.strip().lower()
+        )
+        if key is None or not key.strip():
+            raise NoRuleKey(NO_KEY)
+        return self.create(scope, key, action)
+
+    def labels(self, rules: Sequence[RuleRecord]) -> dict[str, str | None]:
+        """A readable name for each of the rules, by rule id: an organiser rule's address; a
+        series rule's the title of its latest meeting still stored, else None. One query, however
+        many rules. Titles are the user's data: callers bound them and show them as text, and
+        nothing logs them. Never stored with the rule."""
+        titles = self._store.series_titles() if rules else {}
+        return {
+            rule.id: rule.key if rule.scope is RuleScope.ORGANISER else titles.get(rule.key)
+            for rule in rules
+        }
 
     def delete(self, rule_id: str) -> None:
         """Deletes the rule and clears the marks it set; a mark the user set stays."""

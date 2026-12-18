@@ -231,7 +231,7 @@ def test_every_route_needs_the_token(w: World, method: str, path: str) -> None:
 def test_routes_run_in_threads_and_answer_coded_errors() -> None:
     # The credential store can wait for the user; the vendor can be slow.
     routes = [route for route in calendar.router.routes if isinstance(route, APIRoute)]
-    assert len(routes) == 17
+    assert len(routes) == 18
     assert not any(iscoroutinefunction(route.endpoint) for route in routes)
     assert all(isinstance(route, CodedRoute) for route in routes)
 

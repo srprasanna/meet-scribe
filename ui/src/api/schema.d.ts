@@ -700,6 +700,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/calendar/meetings/{meeting_id}/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Meeting Rule
+         * @description Makes a rule for the meeting's series or organiser; the core takes the key from the
+         *     meeting, so none is sent. A rule for that scope and key that has one replaces it. A meeting
+         *     with no series key or no organiser address is `no_rule_key`, a meeting that is gone
+         *     `unknown_meeting`.
+         */
+        post: operations["createMeetingRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/calendar/rules/{rule_id}": {
         parameters: {
             query?: never;
@@ -1073,6 +1096,14 @@ export interface components {
             /** Value */
             value: boolean;
         };
+        /**
+         * MeetingRuleCreate
+         * @description The rule's key is the meeting's own, resolved by the core: it is not sent.
+         */
+        MeetingRuleCreate: {
+            scope: components["schemas"]["RuleScope"];
+            action: components["schemas"]["RuleAction"];
+        };
         /** NoticeActionInfo */
         NoticeActionInfo: {
             /** Id */
@@ -1197,6 +1228,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Label */
+            label: string | null;
         };
         /** RuleList */
         RuleList: {
@@ -3491,6 +3524,68 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RuleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleInfo"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Unprocessable Content */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"] | components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    createMeetingRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                meeting_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeetingRuleCreate"];
             };
         };
         responses: {

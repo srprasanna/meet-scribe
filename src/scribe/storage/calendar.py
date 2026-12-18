@@ -907,3 +907,32 @@ class CalendarStore:
         if scope is RuleScope.SERIES:
             return [row.id for row in found]
         return [row.id for row in found if row.organiser_address.strip().lower() == wanted]
+
+    def series_titles(self) -> dict[str, str]:
+        """The title of the latest-starting meeting (ties: the larger id) of each series that has a
+        series rule, keyed by the series key. A series with no meeting stored is left out. One
+        query, however many rules and meetings. Titles are the user's data: never log them."""
+        latest = (
+            func.row_number()
+            .over(
+                partition_by=MeetingRow.series_key,
+                order_by=(MeetingRow.start_utc.desc(), MeetingRow.id.desc()),
+            )
+            .label("latest")
+        )
+        ranked = (
+            select(
+                MeetingRow.series_key.label("series_key"), MeetingRow.title.label("title"), latest
+            )
+            .where(
+                MeetingRow.series_key.in_(
+                    select(RuleRow.key).where(RuleRow.scope == RuleScope.SERIES.value)
+                )
+            )
+            .subquery()
+        )
+        with self._db.session() as session:
+            found = session.execute(
+                select(ranked.c.series_key, ranked.c.title).where(ranked.c.latest == 1)
+            ).all()
+        return {row.series_key: row.title for row in found}

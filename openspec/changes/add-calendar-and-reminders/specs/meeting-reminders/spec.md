@@ -160,6 +160,10 @@ The system SHALL let the user create a rule for a meeting series or an organiser
 - **WHEN** the user opens the rules
 - **THEN** each rule is listed with what it matches, and can be changed or removed
 
+#### Scenario: Rule created from a meeting
+- **WHEN** the user makes a rule for a series or an organiser from a meeting in the agenda
+- **THEN** the rule is made for that meeting's series or organiser, and a meeting with neither is refused
+
 #### Scenario: Series matched across accounts
 - **WHEN** the same series arrives through two accounts
 - **THEN** one rule applies to both

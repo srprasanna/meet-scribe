@@ -158,6 +158,7 @@ def test_the_new_routes_are_the_ones_expected() -> None:
             ("PUT", "/calendar/meetings/" + "m" * 32 + "/mark"),
             ("PUT", "/calendar/meetings/" + "m" * 32 + "/skip"),
             ("POST", "/calendar/meetings/" + "m" * 32 + "/join"),
+            ("POST", "/calendar/meetings/" + "m" * 32 + "/rules"),
             ("GET", "/calendar/rules"),
             ("POST", "/calendar/rules"),
             ("DELETE", "/calendar/rules/" + "r" * 32),
@@ -169,7 +170,7 @@ def test_the_new_routes_are_the_ones_expected() -> None:
 
 def test_the_new_routes_run_in_threads_and_answer_coded_errors() -> None:
     routes = _routes()
-    assert len(routes) == 9
+    assert len(routes) == 10
     assert not any(iscoroutinefunction(route.endpoint) for route in routes)
     assert all(isinstance(route, CodedRoute) for route in routes)
 
@@ -196,6 +197,7 @@ def test_without_the_services_the_routes_answer_services_unavailable(
         ("put", "/calendar/meetings/x/mark", {"value": True}),
         ("put", "/calendar/meetings/x/skip", {"value": True}),
         ("post", "/calendar/meetings/x/join", None),
+        ("post", "/calendar/meetings/x/rules", {"scope": "series", "action": "never"}),
         ("get", "/calendar/rules", None),
         ("post", "/calendar/rules", {"scope": "series", "key": "k", "action": "never"}),
         ("delete", "/calendar/rules/x", None),
@@ -652,7 +654,8 @@ def test_rules_are_created_listed_and_deleted(a: Agenda) -> None:
 
     assert created.status_code == 201
     rule = created.json()
-    assert set(rule) == {"id", "scope", "key", "action", "created_at"}
+    assert set(rule) == {"id", "scope", "key", "action", "created_at", "label"}
+    assert rule["label"] is None  # no meeting of the series is stored
     assert isinstance(rule["id"], str) and rule["id"]
     assert (rule["scope"], rule["key"], rule["action"]) == ("series", "series-1", "never")
     assert datetime.fromisoformat(rule["created_at"]) == NOW
@@ -792,6 +795,211 @@ def test_a_rule_key_is_never_logged(a: Agenda, caplog: pytest.LogCaptureFixture)
     assert SECRET_KEY not in caplog.text
 
 
+# --- Rules made from a meeting (Task 38b): the server resolves the key. ---
+
+
+NO_KEY_DETAIL = "This meeting has no series or organiser address to make a rule from."
+
+
+def _from_meeting(a: Agenda, meeting_id: str, **body: Any) -> httpx2.Response:
+    return a.client.post(
+        f"/calendar/meetings/{meeting_id}/rules",
+        json={"scope": "series", "action": "never", **body},
+    )
+
+
+def test_a_series_rule_is_made_from_a_meeting(a: Agenda) -> None:
+    meeting = a.put(series="series-1", title="Standup")
+
+    response = _from_meeting(a, meeting, scope="series", action="always")
+
+    assert response.status_code == 201
+    rule = response.json()
+    assert set(rule) == {"id", "scope", "key", "action", "created_at", "label"}
+    assert (rule["scope"], rule["key"], rule["action"]) == ("series", "series-1", "always")
+    assert rule["label"] == "Standup"
+    assert datetime.fromisoformat(rule["created_at"]) == NOW
+    assert a.rules() == [rule]
+
+
+def test_an_organiser_rule_is_made_from_a_meeting_with_the_address_as_its_label(
+    a: Agenda,
+) -> None:
+    meeting = a.put(organiser="Boss@Example.COM", title="Standup")
+
+    response = _from_meeting(a, meeting, scope="organiser", action="never")
+
+    assert response.status_code == 201
+    rule = response.json()
+    assert (rule["scope"], rule["key"], rule["label"]) == (
+        "organiser",
+        "boss@example.com",
+        "boss@example.com",
+    )
+    assert a.rules() == [rule]
+
+
+def test_a_series_rules_label_is_the_latest_titled_meeting_of_the_series(a: Agenda) -> None:
+    first = a.put("a", series="s", title="Old name")
+    a.put("b", series="s", title="New name", start=START + DAY)
+
+    rule = _from_meeting(a, first, scope="series").json()
+
+    assert rule["label"] == "New name"
+    assert [r["label"] for r in a.rules()] == ["New name"]
+
+
+def test_the_label_of_each_listed_rule_is_its_own(a: Agenda) -> None:
+    one = a.put("a", series="s1", title="One", organiser="one@example.com")
+    two = a.put("b", series="s2", title="Two", organiser="two@example.com")
+    _from_meeting(a, one, scope="series")
+    _from_meeting(a, two, scope="organiser")
+    a.client.post("/calendar/rules", json={"scope": "series", "key": "gone", "action": "never"})
+
+    # Rules made in the same instant are ordered by id: compare without the order.
+    assert {r["key"]: r["label"] for r in a.rules()} == {
+        "s1": "One",
+        "two@example.com": "two@example.com",
+        "gone": None,
+    }
+
+
+def test_the_rule_made_by_key_answers_with_its_label_too(a: Agenda) -> None:
+    a.put(series="series-1", title="Standup")
+
+    response = a.client.post(
+        "/calendar/rules", json={"scope": "series", "key": "series-1", "action": "never"}
+    )
+
+    assert response.json()["label"] == "Standup"
+
+
+def test_a_second_rule_from_the_meeting_replaces_the_first(a: Agenda) -> None:
+    meeting = a.put(series="s")
+    _from_meeting(a, meeting, action="never")
+
+    second = _from_meeting(a, meeting, action="always")
+
+    assert second.status_code == 201
+    assert [(r["id"], r["action"]) for r in a.rules()] == [(second.json()["id"], "always")]
+
+
+def test_a_rule_from_a_meeting_shows_on_the_agenda_and_deleting_it_removes_it(a: Agenda) -> None:
+    meeting = a.put(series="s")
+
+    rule = _from_meeting(a, meeting, action="never").json()
+
+    assert [item["rule"] for item in a.agenda()] == ["never"]
+    assert a.client.delete(f"/calendar/rules/{rule['id']}").status_code == 204
+    assert a.agenda()[0]["rule"] is None and a.rules() == []
+
+
+def test_auto_record_from_a_meeting_marks_it(a: Agenda) -> None:
+    meeting = a.put(series="s")
+
+    _from_meeting(a, meeting, action="auto_record")
+
+    assert a.stored(meeting).marked_by is MarkedBy.RULE
+
+
+def test_a_skipped_or_ended_meeting_can_make_a_rule(a: Agenda) -> None:
+    skipped = a.put("a", series="s1")
+    ended = a.put("b", series="s2", start=NOW - 3 * DAY)
+    a.client.put(f"/calendar/meetings/{skipped}/skip", json={"value": True})
+
+    assert _from_meeting(a, skipped).status_code == 201
+    assert _from_meeting(a, ended).status_code == 201
+    assert a.stored(skipped).skipped is True
+
+
+def test_a_rule_from_an_unknown_meeting_is_the_same_404_as_the_other_meeting_routes(
+    a: Agenda,
+) -> None:
+    others = [
+        a.client.put("/calendar/meetings/nope/mark", json={"value": True}),
+        a.client.put("/calendar/meetings/nope/skip", json={"value": True}),
+    ]
+
+    response = _from_meeting(a, "nope")
+
+    assert response.status_code == 404
+    assert response.json() == others[0].json() == others[1].json()
+    assert response.json()["code"] == "unknown_meeting" and response.json()["missing"] == []
+    assert a.rules() == []
+
+
+@pytest.mark.parametrize(
+    ("scope", "put"),
+    [
+        ("series", {"series": None}),
+        ("series", {"series": "  "}),
+        ("organiser", {"organiser": None}),
+        ("organiser", {"organiser": "  "}),
+    ],
+)
+def test_a_meeting_without_the_key_answers_no_rule_key(
+    a: Agenda, scope: str, put: dict[str, Any]
+) -> None:
+    meeting = a.put(title=SECRET_TITLE, **{"series": "s", "organiser": SECRET_ORGANISER, **put})
+
+    response = _from_meeting(a, meeting, scope=scope)
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "no_rule_key" and body["missing"] == []
+    assert body["detail"] == NO_KEY_DETAIL
+    assert SECRET_TITLE not in response.text and SECRET_ORGANISER not in response.text
+    assert a.rules() == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"scope": "series"},
+        {"action": "never"},
+        {"scope": "everyone", "action": "never"},
+        {"scope": "series", "action": "record"},
+        {"scope": None, "action": "never"},
+        {"scope": "series", "action": 5},
+        [],
+    ],
+)
+def test_a_malformed_rule_from_a_meeting_is_refused(a: Agenda, body: object) -> None:
+    meeting = a.put(series="s")
+
+    response = a.client.post(f"/calendar/meetings/{meeting}/rules", json=body)
+
+    assert response.status_code == 422
+    assert a.rules() == []
+
+
+def test_a_key_in_the_body_is_ignored(a: Agenda) -> None:
+    meeting = a.put(series="s")
+
+    response = _from_meeting(a, meeting, key="other-key")
+
+    assert response.status_code == 201
+    assert [r["key"] for r in a.rules()] == ["s"]
+
+
+def test_what_a_rule_from_a_meeting_does_is_never_logged(
+    a: Agenda, caplog: pytest.LogCaptureFixture
+) -> None:
+    meeting = a.put(series=SECRET_KEY, title=SECRET_TITLE, organiser=SECRET_ORGANISER)
+    bare = a.put("bare", series=None, organiser=None, title=SECRET_TITLE)
+
+    for scope in ("series", "organiser"):
+        rule = _from_meeting(a, meeting, scope=scope, action="auto_record").json()
+        _from_meeting(a, bare, scope=scope)
+        a.client.delete(f"/calendar/rules/{rule['id']}")
+    _from_meeting(a, "nope")
+    a.rules()
+
+    for private in (SECRET_KEY, SECRET_TITLE, SECRET_ORGANISER):
+        assert private not in caplog.text
+
+
 # --- The reminder lead time. ---
 
 
@@ -905,7 +1113,7 @@ def _responses(a: Agenda) -> dict[str, Any]:
 
 def test_no_sensitive_fields(a: Agenda) -> None:
     responses = _responses(a)
-    assert len(responses) == 9
+    assert len(responses) == 10
     for route, found in responses.items():
         text = str(found).lower()
         for word in ("token", "join_url", "secret"):
@@ -917,6 +1125,14 @@ def test_ids_are_opaque_strings(a: Agenda) -> None:
     schemas: dict[str, Any] = _schema(a)["components"]["schemas"]
     for name in ("AgendaItemInfo", "RuleInfo"):
         assert schemas[name]["properties"]["id"] == {"type": "string", "title": "Id"}
+
+
+def test_the_rule_label_is_optional_text_and_the_meeting_rule_body_has_no_key(a: Agenda) -> None:
+    schemas: dict[str, Any] = _schema(a)["components"]["schemas"]
+    label = schemas["RuleInfo"]["properties"]["label"]
+    assert sorted(option["type"] for option in label["anyOf"]) == ["null", "string"]
+    assert "label" in schemas["RuleInfo"]["required"]
+    assert set(schemas["MeetingRuleCreate"]["properties"]) == {"scope", "action"}
 
 
 def test_the_agenda_item_says_whether_there_is_a_link_and_nothing_more(a: Agenda) -> None:
@@ -936,6 +1152,7 @@ def test_a_422_can_be_a_coded_error_or_a_malformed_request(a: Agenda) -> None:
     for path, method in (
         ("/calendar/agenda", "get"),
         ("/calendar/rules", "post"),
+        ("/calendar/meetings/{meeting_id}/rules", "post"),
         ("/settings/reminders", "put"),
     ):
         schema = paths[path][method]["responses"]["422"]["content"]["application/json"]["schema"]

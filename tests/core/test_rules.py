@@ -1,5 +1,6 @@
 """RuleService: rules per series and organiser, and auto-record that only marks."""
 
+import contextlib
 import logging
 import threading
 from datetime import datetime, timedelta
@@ -8,8 +9,9 @@ import pytest
 
 from scribe.core.calendar_sync import CalendarSyncService
 from scribe.core.calendar_types import MarkedBy, RuleAction, RuleRecord, RuleScope
+from scribe.core.meetings import MeetingNotFound
 from scribe.core.registry import ProviderRegistry
-from scribe.core.rules import InvalidRule, RuleNotFound, RuleService
+from scribe.core.rules import InvalidRule, NoRuleKey, RuleNotFound, RuleService
 from scribe.storage.calendar import CalendarStore
 from tests.core.calendar_helpers import Script, ev, full
 from tests.core.meeting_helpers import NOW, SECRET_ORGANISER, SECRET_TITLE, START, World
@@ -432,3 +434,301 @@ def test_a_rule_deleted_during_auto_record_leaves_no_orphan_mark(mw: World) -> N
 
     assert not apply.is_alive() and not delete.is_alive()
     assert state(mw, meeting.id) == (False, MarkedBy.USER)
+
+
+# --- A rule made from a meeting: the core resolves the key (Task 38b, R43). ---
+
+
+def test_a_series_rule_from_a_meeting_takes_the_meetings_series_key(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="series-1", organiser="Boss@Example.com")
+
+    rule = rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+    assert (rule.scope, rule.key, rule.action) == (RuleScope.SERIES, "series-1", RuleAction.NEVER)
+    assert rules.list() == [rule]
+    assert mw.notifier.areas == ["rules", "agenda"]
+
+
+def test_an_organiser_rule_from_a_meeting_takes_the_address_in_lower_case(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="series-1", organiser="Boss@Example.COM")
+
+    rule = rules.create_for_meeting(meeting.id, RuleScope.ORGANISER, RuleAction.ALWAYS)
+
+    assert (rule.scope, rule.key, rule.action) == (
+        RuleScope.ORGANISER,
+        "boss@example.com",
+        RuleAction.ALWAYS,
+    )
+    assert rules.effective(meeting) is RuleAction.ALWAYS
+
+
+def test_an_unknown_meeting_is_refused_and_nothing_changes(mw: World, rules: RuleService) -> None:
+    for scope in RuleScope:
+        with pytest.raises(MeetingNotFound):
+            rules.create_for_meeting("nope", scope, RuleAction.NEVER)
+
+    assert rules.list() == [] and mw.notifier.areas == []
+
+
+def test_a_meeting_without_a_series_key_gets_no_series_rule(mw: World, rules: RuleService) -> None:
+    meeting = mw.put(series=None, title=SECRET_TITLE, organiser=SECRET_ORGANISER)
+
+    with pytest.raises(NoRuleKey) as raised:
+        rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+    assert SECRET_TITLE not in str(raised.value) and SECRET_ORGANISER not in str(raised.value)
+    assert rules.list() == [] and mw.notifier.areas == []
+    # The organiser rule is still possible for the same meeting.
+    rules.create_for_meeting(meeting.id, RuleScope.ORGANISER, RuleAction.NEVER)
+
+
+@pytest.mark.parametrize("organiser", [None, "", "   "])
+def test_a_meeting_without_an_organiser_gets_no_organiser_rule(
+    mw: World, rules: RuleService, organiser: str | None
+) -> None:
+    meeting = mw.put(series="series-1", organiser=organiser, title=SECRET_TITLE)
+
+    with pytest.raises(NoRuleKey) as raised:
+        rules.create_for_meeting(meeting.id, RuleScope.ORGANISER, RuleAction.NEVER)
+
+    assert SECRET_TITLE not in str(raised.value)
+    assert rules.list() == [] and mw.notifier.areas == []
+    rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+
+def test_a_blank_series_key_gets_no_series_rule(mw: World, rules: RuleService) -> None:
+    meeting = mw.put(series="  ")
+
+    with pytest.raises(NoRuleKey):
+        rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+    assert rules.list() == []
+
+
+def test_a_rule_from_a_meeting_replaces_the_rule_for_the_same_scope_and_key(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="series-1")
+    first = rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+    second = rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.ALWAYS)
+
+    assert rules.list() == [second]
+    assert second.id != first.id and second.action is RuleAction.ALWAYS
+
+
+def test_a_rule_from_a_meeting_and_one_by_key_are_the_same_rule(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="series-1")
+    by_key = rules.create(RuleScope.SERIES, "series-1", RuleAction.NEVER)
+
+    by_meeting = rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.ALWAYS)
+
+    assert rules.list() == [by_meeting] and by_meeting.id != by_key.id
+
+
+def test_auto_record_from_a_meeting_marks_the_upcoming_meetings_of_the_series(
+    mw: World, rules: RuleService
+) -> None:
+    first = mw.put("a", series="s")
+    later = mw.put("b", series="s", start=START + timedelta(days=7))
+    other = mw.put("c", series="other")
+
+    rules.create_for_meeting(first.id, RuleScope.SERIES, RuleAction.AUTO_RECORD)
+
+    assert state(mw, first.id) == (True, MarkedBy.RULE)
+    assert state(mw, later.id) == (True, MarkedBy.RULE)
+    assert state(mw, other.id)[0] is False
+
+
+def test_auto_record_from_a_meeting_by_organiser_marks_that_organisers_meetings(
+    mw: World, rules: RuleService
+) -> None:
+    mine = mw.put("a", organiser="Boss@Example.com")
+    theirs = mw.put("b", organiser="other@example.com")
+
+    rules.create_for_meeting(mine.id, RuleScope.ORGANISER, RuleAction.AUTO_RECORD)
+
+    assert state(mw, mine.id) == (True, MarkedBy.RULE)
+    assert state(mw, theirs.id)[0] is False
+
+
+@pytest.mark.parametrize("action", [RuleAction.NEVER, RuleAction.ALWAYS])
+def test_never_and_always_from_a_meeting_mark_nothing(
+    mw: World, rules: RuleService, action: RuleAction
+) -> None:
+    meeting = mw.put(series="s")
+
+    rules.create_for_meeting(meeting.id, RuleScope.SERIES, action)
+
+    assert state(mw, meeting.id)[0] is False
+
+
+def test_replacing_auto_record_from_a_meeting_clears_its_rule_marks(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="s")
+    rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.AUTO_RECORD)
+
+    rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+
+    assert state(mw, meeting.id)[0] is False
+
+
+def test_a_skipped_meeting_can_make_a_rule_and_stays_skipped(mw: World, rules: RuleService) -> None:
+    meeting = mw.put(series="s")
+    mw.meetings.skip(meeting.id, True)
+
+    rule = rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.AUTO_RECORD)
+
+    assert rules.list() == [rule]
+    assert mw.get(meeting.id).skipped is True
+
+
+def test_an_ended_meeting_can_make_a_rule_and_is_not_marked(mw: World, rules: RuleService) -> None:
+    ended = mw.put("old", series="s", start=NOW - timedelta(days=2))
+    upcoming = mw.put("new", series="s")
+
+    rule = rules.create_for_meeting(ended.id, RuleScope.SERIES, RuleAction.AUTO_RECORD)
+
+    assert rules.list() == [rule]
+    assert state(mw, ended.id)[0] is False
+    assert state(mw, upcoming.id) == (True, MarkedBy.RULE)
+
+
+def test_a_rule_from_a_meeting_does_not_overwrite_a_users_clear(
+    mw: World, rules: RuleService
+) -> None:
+    meeting = mw.put(series="s")
+    mw.meetings.mark(meeting.id, True)
+    mw.meetings.mark(meeting.id, False)
+
+    rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.AUTO_RECORD)
+
+    assert state(mw, meeting.id)[0] is False
+
+
+def test_a_rule_from_a_meeting_waits_for_an_auto_record_that_holds_the_lock(
+    mw: World,
+) -> None:
+    store = _SnapshotStore(mw.store)
+    rules = RuleService(store, mw.meetings, mw.notifier, mw.clock)  # type: ignore[arg-type]
+    meeting = mw.put(series="s")
+    store.pause_next = True
+    apply = threading.Thread(target=rules.apply_auto_record, args=([meeting.id],))
+    apply.start()
+    assert store.snapshot_taken.wait(5)
+    created: list[RuleRecord] = []
+
+    create = threading.Thread(
+        target=lambda: created.append(
+            rules.create_for_meeting(meeting.id, RuleScope.SERIES, RuleAction.NEVER)
+        )
+    )
+    create.start()
+    create.join(0.5)  # unlocked it finishes now; locked it waits for the apply
+    waiting = create.is_alive()
+    store.release.set()
+    apply.join(5)
+    create.join(5)
+
+    assert waiting
+    assert not apply.is_alive() and not create.is_alive()
+    assert mw.store.list_rules() == created
+
+
+def test_a_rule_from_a_meeting_and_a_delete_do_not_deadlock(mw: World, rules: RuleService) -> None:
+    meeting = mw.put(series="s")
+    errors: list[BaseException] = []
+
+    def churn() -> None:
+        try:
+            for _ in range(25):
+                rule = rules.create_for_meeting(
+                    meeting.id, RuleScope.SERIES, RuleAction.AUTO_RECORD
+                )
+                with contextlib.suppress(RuleNotFound):
+                    rules.delete(rule.id)
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=churn) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+
+    assert not any(thread.is_alive() for thread in threads) and errors == []
+    for remaining in rules.list():
+        rules.delete(remaining.id)
+    assert state(mw, meeting.id)[0] is False  # no rule: no orphan rule mark
+
+
+def test_nothing_the_user_owns_is_logged_by_a_rule_from_a_meeting(
+    mw: World, rules: RuleService, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    meeting = mw.put(title=SECRET_TITLE, organiser=SECRET_ORGANISER, series="secret-series")
+    bare = mw.put("bare", title=SECRET_TITLE, organiser=None, series=None)
+
+    for scope in RuleScope:
+        rules.create_for_meeting(meeting.id, scope, RuleAction.AUTO_RECORD)
+        with pytest.raises(NoRuleKey):
+            rules.create_for_meeting(bare.id, scope, RuleAction.AUTO_RECORD)
+    with pytest.raises(MeetingNotFound):
+        rules.create_for_meeting("nope", RuleScope.SERIES, RuleAction.NEVER)
+    rules.labels(rules.list())
+
+    for secret in (SECRET_TITLE, SECRET_ORGANISER, "secret-series"):
+        assert secret not in caplog.text
+
+
+# --- The readable label of a rule. ---
+
+
+def test_an_organiser_rules_label_is_its_address(mw: World, rules: RuleService) -> None:
+    rule = rules.create(RuleScope.ORGANISER, "Boss@Example.com", RuleAction.NEVER)
+
+    assert rules.labels([rule]) == {rule.id: "boss@example.com"}
+
+
+def test_a_series_rules_label_is_the_title_of_its_latest_meeting(
+    mw: World, rules: RuleService
+) -> None:
+    mw.put("a", series="s", title="Old name", start=START)
+    mw.put("b", series="s", title="New name", start=START + timedelta(days=7))
+    mw.put("c", series="other", title="Other")
+    rule = rules.create(RuleScope.SERIES, "s", RuleAction.NEVER)
+
+    assert rules.labels([rule]) == {rule.id: "New name"}
+
+
+def test_a_series_rule_with_no_meeting_stored_has_no_label(mw: World, rules: RuleService) -> None:
+    rule = rules.create(RuleScope.SERIES, "gone", RuleAction.NEVER)
+
+    assert rules.labels([rule]) == {rule.id: None}
+
+
+def test_labels_cover_every_rule_given_and_only_those(mw: World, rules: RuleService) -> None:
+    mw.put("a", series="s", title="Standup")
+    series = rules.create(RuleScope.SERIES, "s", RuleAction.NEVER)
+    organiser = rules.create(RuleScope.ORGANISER, "org@example.com", RuleAction.ALWAYS)
+    rules.create(RuleScope.SERIES, "other", RuleAction.NEVER)
+
+    assert rules.labels([series, organiser]) == {
+        series.id: "Standup",
+        organiser.id: "org@example.com",
+    }
+    assert rules.labels([]) == {}
+
+
+def test_a_label_is_not_stored_with_the_rule(mw: World, rules: RuleService) -> None:
+    mw.put("a", series="s", title="Standup")
+    rule = rules.create(RuleScope.SERIES, "s", RuleAction.NEVER)
+
+    assert "label" not in type(rule).model_fields

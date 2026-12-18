@@ -1,11 +1,12 @@
 """The calendar store's reminder rules against a real database."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from scribe.core.calendar_types import CalendarInfo, Platform, RuleAction, RuleScope, SourceEvent
 from scribe.storage.calendar import CalendarStore
@@ -15,6 +16,7 @@ from tests.storage.helpers import opened
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 START = datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+HOUR = timedelta(hours=1)
 
 
 @pytest.fixture
@@ -185,3 +187,82 @@ def test_series_matching_is_exact(store: CalendarStore) -> None:
     _put(store, _event("a", key="Abc", series="Abc"))
     assert store.meetings_matching(RuleScope.SERIES, "abc", START) == []
     assert len(store.meetings_matching(RuleScope.SERIES, "Abc", START)) == 1
+
+
+# --- The title that names a series rule. ---
+
+
+def _statements(db: Database) -> list[str]:
+    seen: list[str] = []
+    engine = db._engine  # pyright: ignore[reportPrivateUsage]
+    assert engine is not None
+
+    def record(conn: object, cursor: object, statement: str, *rest: object) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            seen.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    return seen
+
+
+def test_series_titles_names_each_series_that_has_a_rule_by_its_latest_meeting(
+    store: CalendarStore,
+) -> None:
+    def titled(event_id: str, series: str, start: datetime, title: str) -> SourceEvent:
+        return replace(_event(event_id, key=event_id, start=start, series=series), title=title)
+
+    _put(
+        store,
+        titled("e1", "s1", START, "Old name"),
+        titled("e2", "s1", START + timedelta(days=7), "New name"),
+        titled("e3", "s1", START + timedelta(days=3), "Middle name"),
+        titled("e4", "s2", START, "Other series"),
+        titled("e5", "s3", START, "No rule for this"),
+    )
+    store.add_rule(RuleScope.SERIES, "s1", RuleAction.NEVER, NOW)
+    store.add_rule(RuleScope.SERIES, "s2", RuleAction.ALWAYS, NOW)
+    store.add_rule(RuleScope.SERIES, "s-gone", RuleAction.ALWAYS, NOW)
+    store.add_rule(RuleScope.ORGANISER, "s3", RuleAction.NEVER, NOW)  # not a series rule
+
+    assert store.series_titles() == {"s1": "New name", "s2": "Other series"}
+
+
+def test_series_titles_is_empty_without_series_rules(store: CalendarStore) -> None:
+    _put(store, _event("e1", series="s1"))
+    assert store.series_titles() == {}
+    store.add_rule(RuleScope.ORGANISER, "org@example.com", RuleAction.NEVER, NOW)
+    assert store.series_titles() == {}
+
+
+def test_series_titles_breaks_a_tie_on_start_by_the_larger_meeting_id(store: CalendarStore) -> None:
+    _put(
+        store,
+        replace(_event("e1", key="k1", series="s1"), title="One"),
+        replace(_event("e2", key="k2", series="s1"), title="Two"),
+    )
+    store.add_rule(RuleScope.SERIES, "s1", RuleAction.NEVER, NOW)
+    ids = {m.title: m.id for m in store.list_meetings(START - timedelta(days=1), START + HOUR)}
+    expected = max(ids, key=lambda title: ids[title])
+
+    assert store.series_titles() == {"s1": expected}
+
+
+def test_series_titles_is_one_query_however_many_rules_and_meetings(
+    store: CalendarStore, db: Database
+) -> None:
+    for n in range(40):
+        _put(store, _event(f"e{n}", key=f"k{n}", series=f"s{n}"))
+        store.add_rule(RuleScope.SERIES, f"s{n}", RuleAction.NEVER, NOW)
+    seen = _statements(db)
+
+    titles = store.series_titles()
+
+    assert len(titles) == 40
+    assert len(seen) == 1, seen
+
+
+def test_series_titles_matches_a_key_exactly(store: CalendarStore) -> None:
+    _put(store, _event("e1", series="Series-A"))
+    store.add_rule(RuleScope.SERIES, "series-a", RuleAction.NEVER, NOW)
+
+    assert store.series_titles() == {}

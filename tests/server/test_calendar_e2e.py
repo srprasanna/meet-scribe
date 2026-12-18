@@ -360,6 +360,47 @@ def test_two_accounts_one_meeting_one_reminder_join_record_wake_remove_delete_al
     _assert_private_logs(caplog)
 
 
+# --- A rule made from an agenda item (Task 38b): the server resolves the key. ---
+
+
+def test_a_rule_made_from_a_synced_meeting_is_listed_labelled_shown_on_the_agenda_and_deleted(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    with _guard():
+        world.connect("alice")
+        world.sync()
+        (item,) = world.agenda()
+        assert item["rule"] is None
+        assert "series_key" not in item and "organiser_address" not in item
+
+        created = world.client.post(
+            f"/calendar/meetings/{item['id']}/rules", json={"scope": "series", "action": "never"}
+        )
+        assert created.status_code == 201, created.text
+        rule = created.json()
+        assert (rule["scope"], rule["key"], rule["action"]) == ("series", UID, "never")
+        assert rule["label"] == TITLE
+
+        listed = world.client.get("/calendar/rules").json()["rules"]
+        assert listed == [rule]
+        assert [i["rule"] for i in world.agenda()] == ["never"]
+
+        organiser = world.client.post(
+            f"/calendar/meetings/{item['id']}/rules",
+            json={"scope": "organiser", "action": "always"},
+        ).json()
+        assert organiser["key"] == organiser["label"] == "secret-organiser@example.com"
+        assert [i["rule"] for i in world.agenda()] == ["never"]  # the series rule comes first
+
+        assert world.client.delete(f"/calendar/rules/{rule['id']}").status_code == 204
+        assert [i["rule"] for i in world.agenda()] == ["always"]
+        assert world.client.delete(f"/calendar/rules/{organiser['id']}").status_code == 204
+        assert world.client.get("/calendar/rules").json() == {"rules": []}
+        assert world.agenda()[0]["rule"] is None
+    _assert_private_logs(caplog)
+
+
 # --- Reminders move when the lead time changes (7.7). ---
 
 

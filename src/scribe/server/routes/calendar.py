@@ -215,11 +215,23 @@ class RuleInfo(BaseModel):
     """A series' key, or an organiser's address in lower case."""
     action: RuleAction
     created_at: AwareDatetime
+    label: str | None
+    """A readable name, worked out when the rule is listed or made and never stored: an organiser
+    rule's address; a series rule's the title of the latest meeting of that series still stored,
+    or None when none is. A title is the user's own text of any length: the UI must bound it and
+    render it as text, never as markup."""
 
 
 class RuleList(BaseModel):
     rules: list[RuleInfo]
     """Oldest first."""
+
+
+class MeetingRuleCreate(BaseModel):
+    """The rule's key is the meeting's own, resolved by the core: it is not sent."""
+
+    scope: RuleScope
+    action: RuleAction
 
 
 class RuleCreate(BaseModel):
@@ -311,14 +323,20 @@ def _agenda_item(item: AgendaItem) -> AgendaItemInfo:
     )
 
 
-def _rule(rule: RuleRecord) -> RuleInfo:
+def _rule(rule: RuleRecord, label: str | None) -> RuleInfo:
     return RuleInfo(
         id=rule.id,
         scope=rule.scope,
         key=rule.key,
         action=rule.action,
         created_at=rule.created_at,
+        label=label,
     )
+
+
+def _rules(service: RuleService, found: list[RuleRecord]) -> list[RuleInfo]:
+    labels = service.labels(found)
+    return [_rule(rule, labels.get(rule.id)) for rule in found]
 
 
 def _instant(moment: datetime) -> datetime:
@@ -463,7 +481,7 @@ def join_meeting(meeting_id: str, meetings: Meetings, services: Running) -> None
 
 @router.get("/rules", operation_id="calendarRules")
 def list_rules(rules: Rules) -> RuleList:
-    return RuleList(rules=[_rule(rule) for rule in rules.list()])
+    return RuleList(rules=_rules(rules, rules.list()))
 
 
 @router.post(
@@ -472,7 +490,21 @@ def list_rules(rules: Rules) -> RuleList:
 def create_rule(body: RuleCreate, rules: Rules) -> RuleInfo:
     """The one way a rule is made, including auto-record. A rule for a scope and key that has
     one replaces it."""
-    return _rule(rules.create(body.scope, body.key, body.action))
+    return _rules(rules, [rules.create(body.scope, body.key, body.action)])[0]
+
+
+@router.post(
+    "/meetings/{meeting_id}/rules",
+    operation_id="createMeetingRule",
+    status_code=201,
+    responses=CODED_OR_INVALID,
+)
+def create_meeting_rule(meeting_id: str, body: MeetingRuleCreate, rules: Rules) -> RuleInfo:
+    """Makes a rule for the meeting's series or organiser; the core takes the key from the
+    meeting, so none is sent. A rule for that scope and key that has one replaces it. A meeting
+    with no series key or no organiser address is `no_rule_key`, a meeting that is gone
+    `unknown_meeting`."""
+    return _rules(rules, [rules.create_for_meeting(meeting_id, body.scope, body.action)])[0]
 
 
 @router.delete("/rules/{rule_id}", operation_id="deleteCalendarRule", status_code=204)
