@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
@@ -18,20 +19,34 @@ _STARTFILE: Callable[[str], object] | None = getattr(os, "startfile", None)
 
 # Control characters, whitespace (raw spaces are rejected, not split), DEL and backslashes.
 _UNSAFE_RE = re.compile(r"[\x00-\x20\x7f-\x9f\\]")
+# Invisible or look-alike characters: control, format (bidi, zero-width, BOM), separators.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
 _NETLOC_RE = re.compile(r"[A-Za-z0-9.-]+(:[0-9]{1,5})?")
+_MAX_LENGTH = 8192
 _REFUSED = "Only https URLs can be opened"
 
 
-def _checked(url: str) -> str:
+def _unsafe(url: str) -> bool:
+    if len(url) > _MAX_LENGTH or _UNSAFE_RE.search(url):
+        return True
+    return any(ch.isspace() or unicodedata.category(ch) in _UNSAFE_CATEGORIES for ch in url)
+
+
+def checked_url(url: str) -> str:
     """The URL with a lower-cased scheme, or `ValueError` (without the URL in the message)."""
-    if not isinstance(url, str) or _UNSAFE_RE.search(url):  # pyright: ignore[reportUnnecessaryIsInstance]
+    if not isinstance(url, str) or _unsafe(url):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise ValueError(_REFUSED)
     try:
         parts = urlsplit(url)
         host = parts.hostname
+        port = parts.port
     except ValueError:
         raise ValueError(_REFUSED) from None
     if parts.scheme.lower() != "https" or not host or _NETLOC_RE.fullmatch(parts.netloc) is None:
+        raise ValueError(_REFUSED)
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError(_REFUSED)
+    if host.startswith("-") or any(not label for label in host.split(".")):
         raise ValueError(_REFUSED)
     return "https" + url[len("https") :]
 
@@ -50,7 +65,7 @@ class SystemUrlOpener:
         self._env = env
 
     def open(self, url: str) -> None:
-        url = _checked(url)
+        url = checked_url(url)
         if self._platform == "win32":
             if self._startfile is None:
                 raise OSError("Opening links is not available")

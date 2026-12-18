@@ -22,7 +22,7 @@ def test_windows_uses_startfile_and_runs_nothing() -> None:
 
 
 def test_windows_without_startfile_fails() -> None:
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match=r"^Opening links is not available$"):
         SystemUrlOpener("win32", startfile=None).open(URL)
 
 
@@ -83,6 +83,20 @@ def test_scheme_is_normalised_to_lower_case() -> None:
         "https://",
         "https://exa mple.com/",
         "https://exämple.com/",
+        "https://example.com/a\u00a0b",
+        "https://example.com/a\u2028b",
+        "https://example.com/a\u2029b",
+        "https://example.com/a\u200bb",
+        "https://example.com/a\u3000b",
+        "https://example.com/a\u202eb",
+        "https://example.com/a\ufeffb",
+        "https://example.com/" + "a" * 10_000,
+        "https://x:99999/",
+        "https://x:0/",
+        "https://x:abc/",
+        "https://-bad/",
+        "https://x..y/",
+        "https://.x/",
     ],
 )
 @pytest.mark.parametrize("platform", ["linux", "win32"])
@@ -103,6 +117,7 @@ def test_refused_urls_raise_value_error_and_run_nothing(url: str, platform: str)
         subprocess.CalledProcessError(3, ["xdg-open", URL]),
         subprocess.TimeoutExpired(["xdg-open", URL], 10),
         FileNotFoundError(f"xdg-open {URL}"),
+        PermissionError(f"xdg-open {URL}"),
     ],
 )
 def test_linux_failures_are_fixed_oserrors(error: Exception) -> None:
@@ -147,3 +162,11 @@ def test_fake_records_and_raises() -> None:
     with pytest.raises(OSError):
         failing.open(URL)
     assert failing.urls == [URL]
+
+
+@pytest.mark.parametrize("url", ["http://example.com/", "https://x:99999/", "https://a b/", ""])
+def test_fake_refuses_what_the_real_opener_refuses(url: str) -> None:
+    fake = FakeUrlOpener()
+    with pytest.raises(ValueError):
+        fake.open(url)
+    assert fake.urls == []
