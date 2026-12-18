@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
-from typing import get_args
+from typing import cast, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -278,3 +278,16 @@ def test_the_services_container_exposes_a_notifier_over_its_bus(tmp_path: Path) 
         assert asyncio.run(run()) == [CalendarAgendaChanged()]
     finally:
         services.db.close()
+
+
+def test_listeners_run_after_the_event_is_published() -> None:
+    order: list[str] = []
+
+    class RecordingBus:
+        def publish(self, event: CoreEvent) -> None:
+            order.append(f"published {event.type}")
+
+    notifier = BusNotifier(cast(EventBus, RecordingBus()))
+    notifier.listen(lambda area: order.append(f"heard {area}"))
+    notifier.notify("agenda")
+    assert order == [f"published {CalendarAgendaChanged().type}", "heard agenda"]

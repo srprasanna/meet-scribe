@@ -6,6 +6,7 @@ vault entry reappears. Sign-in workers run inline when the test calls `h.run()`.
 
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -434,12 +435,18 @@ class SignallingLock:
         self.lock = threading.Lock()
         self.waiting = threading.Event()
 
-    def __enter__(self) -> None:
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         self.waiting.set()
-        self.lock.acquire()
+        return self.lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self.lock.release()
+
+    def __enter__(self) -> None:
+        self.acquire()
 
     def __exit__(self, *_: object) -> None:
-        self.lock.release()
+        self.release()
 
 
 def test_a_removal_that_waited_while_a_pause_came_and_went_is_refused(h: Harness) -> None:
@@ -463,6 +470,69 @@ def test_a_removal_that_waited_while_a_pause_came_and_went_is_refused(h: Harness
     remover.join(5)
     assert len(errors) == 1 and isinstance(errors[0], DataBeingReplaced)
     assert h.store.get_account(account_id) is not None
+
+
+def _record_state(service: CalendarAccountService, account_id: str, h: Harness) -> bool:
+    account = h.store.get_account(account_id)
+    assert account is not None
+    return service.record_sync_state(account_id, AccountState.UNREACHABLE, account.state_changed_at)
+
+
+def test_a_write_asked_for_while_a_pause_waits_for_the_gate_is_refused_at_once(
+    h: Harness,
+) -> None:
+    """A pause asked for while an account operation holds the gate: a sync recording a state
+    meanwhile is refused at once, instead of queueing behind the pause (which waits for jobs
+    to stop, and would wait for that sync until it timed out)."""
+    service = h.service()
+    account_id = connect(h, service)
+    gate = SignallingLock()
+    service._gate = gate  # type: ignore[assignment]  # pyright: ignore[reportPrivateUsage]
+    gate.lock.acquire()  # an account operation under way
+    pause_done = threading.Event()
+
+    def pause() -> None:
+        with service.paused():
+            pause_done.set()
+
+    pauser = start(pause)
+    deadline = time.monotonic() + 5
+    while service._pauses % 2 == 0 and time.monotonic() < deadline:  # pyright: ignore[reportPrivateUsage]
+        time.sleep(0.001)
+    began = time.monotonic()
+    assert _record_state(service, account_id, h) is False
+    assert time.monotonic() - began < 1.0
+    assert not pause_done.is_set()  # the gate is still held: the pause still waits
+    gate.lock.release()
+    pauser.join(5)
+    assert pause_done.is_set()
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+
+def test_a_write_waiting_for_the_gate_gives_way_to_a_pause_asked_for_meanwhile(
+    h: Harness,
+) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    gate = SignallingLock()
+    service._gate = gate  # type: ignore[assignment]  # pyright: ignore[reportPrivateUsage]
+    gate.lock.acquire()  # an account operation under way
+    results: list[bool] = []
+    syncing = start(lambda: results.append(_record_state(service, account_id, h)))
+    assert gate.waiting.wait(5)  # the sync waits for the gate
+    pause_done = threading.Event()
+
+    def pause() -> None:
+        with service.paused():
+            pause_done.set()
+
+    pauser = start(pause)
+    syncing.join(1.0)
+    assert not syncing.is_alive() and results == [False]  # it did not wait for the pause
+    gate.lock.release()
+    pauser.join(5)
+    assert pause_done.is_set()
 
 
 # --- Remove. ---
@@ -1038,7 +1108,27 @@ def test_restored_drops_the_vault_entries_of_accounts_the_backup_does_not_hold(h
     assert ACCOUNT_LOCKS.is_retired(gone)
     assert vault_names(h, kept)[1] is not None  # its refresh token stays
     assert not ACCOUNT_LOCKS.is_retired(kept)
-    assert h.notifier.areas == ["accounts", "agenda"]
+    assert h.notifier.areas == []  # restore tells every area once, itself
+
+
+def test_restored_drops_a_stale_unreachable_note(h: Harness) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    vendor(h).calendar_error = (503, "unavailable")
+    service.calendars(account_id)
+    assert service.accounts()[0].calendars_unreachable
+    with service.paused():
+        service.restored([account_id])
+    assert not service.accounts()[0].calendars_unreachable
+
+
+def test_remove_all_leaves_telling_the_ui_to_its_caller(h: Harness) -> None:
+    service = h.service()
+    connect(h, service)
+    h.notifier.areas.clear()
+    with service.paused():
+        service.remove_all()
+    assert h.store.list_accounts() == [] and h.notifier.areas == []
 
 
 def test_restored_brings_back_an_account_removed_earlier_in_this_run(h: Harness) -> None:

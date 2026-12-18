@@ -166,6 +166,8 @@ def checked_registration_values(values: Mapping[str, str]) -> dict[str, str]:
 
 # Used only to check a registration before a listener is started; never opened.
 _PROBE_REDIRECT = "http://127.0.0.1/"
+_GATE_POLL_S = 0.05
+"""How often a write waiting for the gate looks whether a pause was asked for meanwhile."""
 
 
 @dataclass(frozen=True)
@@ -280,8 +282,11 @@ class CalendarAccountService:
         self._writer = AccountWriter(store, secrets, clock)
         # Held by `paused` for its whole block, and by every write that `paused` keeps out.
         self._gate = threading.Lock()
-        # Raised on entering and on leaving `paused`, so odd while inside it.
+        # Raised (under `_count_lock`) when `paused` is asked for, before it waits for the
+        # gate, and again when it ends: odd while a pause is waiting or in force. Pauses never
+        # overlap (`ProviderService.paused`, taken first, serialises them).
         self._pauses = 0
+        self._count_lock = threading.Lock()
         self._notes_lock = threading.Lock()
         self._notes: dict[str, _Notes] = {}
         self._sign_ins = SignIns(
@@ -457,17 +462,15 @@ class CalendarAccountService:
 
     def remove_all(self) -> None:
         """Remove every account, its vault entries and its rows (delete-all). Call it inside
-        `paused`. Tries each account, then raises the first error.
+        `paused`. Tries each account, then raises the first error. Does not tell the UI:
+        delete-all tells every area once, when everything is gone.
         """
         first: Exception | None = None
-        removed = False
         for account in self._store.list_accounts():
             try:
-                removed = self._remove(account.id) or removed
+                self._remove(account.id)
             except Exception as error:
                 first = first or error
-        if removed:
-            self._tell("accounts", "agenda")
         if first is not None:
             raise first
 
@@ -478,8 +481,9 @@ class CalendarAccountService:
         their vault entries, and are retired first so that no refresh saves a token of them
         again. Accounts it holds that were removed earlier in this run are reinstated: their
         tokens may be saved again (they need a reconnect if their vault entries are gone). What
-        is kept in memory about accounts is dropped, and the UI is told. Never raises: what
-        fails is logged by type, and the next restore or delete-all tries again.
+        is kept in memory about accounts (stale "unreachable" and missing-calendar notes) is
+        dropped. Does not tell the UI: restore tells every area once. Never raises: what fails
+        is logged by type, and the next restore or delete-all tries again.
         """
         try:
             now_held = {account.id for account in self._store.list_accounts()}
@@ -504,7 +508,6 @@ class CalendarAccountService:
                     )
         with self._notes_lock:
             self._notes.clear()
-        self._tell("accounts", "agenda")
 
     @contextmanager
     def paused(self) -> Generator[None]:
@@ -514,13 +517,17 @@ class CalendarAccountService:
         `remove_all` (delete-all) and `restored` (restore) are for use inside it.
 
         Lock order: `ProviderService.paused` (see there), then this, then `JobRunner.paused`;
-        within it an account's lock, then the database.
+        within it an account's lock, then the database. The pause is announced before it waits
+        for the gate, so that from then on a write (a sync recording an account state, say) is
+        refused at once instead of queueing behind the pause and keeping a job from stopping.
         """
-        with self._gate:
+        with self._count_lock:
             self._pauses += 1
-            try:
+        try:
+            with self._gate:
                 yield
-            finally:
+        finally:
+            with self._count_lock:
                 self._pauses += 1
 
     def record_sync_state(self, account_id: str, state: AccountState, since: datetime) -> bool:
@@ -663,15 +670,21 @@ class CalendarAccountService:
 
     @contextmanager
     def _unpaused(self) -> Generator[None]:
-        """The gate of writes `paused` keeps out. Raises `DataBeingReplaced` inside a pause, or
-        if one began and ended while this waited."""
+        """The gate of writes `paused` keeps out. Raises `DataBeingReplaced` inside a pause or
+        while one waits for the gate, including one asked for while this waits (the wait is
+        polled, so it never queues behind a pause), and if one began and ended meanwhile."""
         pauses = self._pauses
         if pauses % 2:
             raise DataBeingReplaced
-        with self._gate:
+        while not self._gate.acquire(timeout=_GATE_POLL_S):
+            if pauses != self._pauses:
+                raise DataBeingReplaced
+        try:
             if pauses != self._pauses:
                 raise DataBeingReplaced
             yield
+        finally:
+            self._gate.release()
 
     def _remove(self, account_id: str) -> bool:
         """Under the gate (or inside `paused`). False if the account was gone already."""
