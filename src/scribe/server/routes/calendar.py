@@ -37,8 +37,12 @@ from scribe.server.routes.providers import FieldInfo, field_infos, hide_keys
 from scribe.server.services import Services
 
 _ERRORS: dict[int | str, dict[str, Any]] = {
-    status: {"model": ApiError} for status in (404, 409, 422, 503)
+    status: {"model": ApiError} for status in (404, 409, 503)
 }
+# A coded 422 (`missing_registration`, `invalid_registration`) only where a registration is
+# checked; elsewhere 422 keeps FastAPI's `HTTPValidationError`. On `startCalendarSignIn` a body
+# that does not match its model still answers in that shape, which the schema cannot also say.
+_REGISTRATION_ERRORS: dict[int | str, dict[str, Any]] = {422: {"model": ApiError}}
 
 router = APIRouter(prefix="/calendar", route_class=CodedRoute, responses=_ERRORS)
 
@@ -228,7 +232,7 @@ def list_accounts(service: Accounts) -> AccountList:
     )
 
 
-@router.post("/sign-ins", operation_id="startCalendarSignIn")
+@router.post("/sign-ins", operation_id="startCalendarSignIn", responses=_REGISTRATION_ERRORS)
 def start_sign_in(body: SignInStart, service: Accounts) -> SignInStarted:
     values = {key: value.get_secret_value() for key, value in body.values.items()}
     return _started(service.begin_sign_in(body.vendor_id, values))
@@ -244,7 +248,11 @@ def cancel_sign_in(sign_in_id: str, service: Accounts) -> None:
     service.cancel_sign_in(sign_in_id)
 
 
-@router.post("/accounts/{account_id}/reconnect", operation_id="reconnectCalendarAccount")
+@router.post(
+    "/accounts/{account_id}/reconnect",
+    operation_id="reconnectCalendarAccount",
+    responses=_REGISTRATION_ERRORS,
+)
 def reconnect(account_id: str, service: Accounts) -> SignInStarted:
     return _started(service.reconnect(account_id))
 

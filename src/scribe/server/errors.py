@@ -19,7 +19,12 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 
-from scribe.core.calendar_accounts import CalendarAccountService, UnknownAccount, UnknownSignIn
+from scribe.core.calendar_accounts import (
+    CalendarAccountService,
+    SignInUnavailable,
+    UnknownAccount,
+    UnknownSignIn,
+)
 from scribe.core.meetings import MeetingNotFound
 from scribe.core.onboarding import UnknownStep
 from scribe.core.ports import (
@@ -120,14 +125,17 @@ def _invalid_request(request: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=422)
 
 
-def _data_unavailable(request: Request, error: Exception) -> JSONResponse:
-    # The error carries the technical reason, which is for the log and not for the user.
+def _data_detail(request: Request, error: Exception) -> str:
+    """What the user is told about unusable data. The error carries the technical reason,
+    which is for the log and not for the user."""
     log.warning("%s", error)
     services: Services | None = request.app.state.services
     problem = data_problem(services) if services else None
-    return _response(
-        409, "data-unavailable", problem or "Your data cannot be used at the moment. Try again."
-    )
+    return problem or "Your data cannot be used at the moment. Try again."
+
+
+def _data_unavailable(request: Request, error: Exception) -> JSONResponse:
+    return _response(409, "data-unavailable", _data_detail(request, error))
 
 
 def _store_failed(request: Request, error: Exception) -> JSONResponse:
@@ -190,6 +198,7 @@ _CODED: tuple[tuple[type[Exception], int, str, str | None], ...] = (
     (StoreError, 503, "store_failed", None),
     (ServicesUnavailable, 503, "services_unavailable", None),
     (OpenFailed, 503, "open_failed", None),
+    (SignInUnavailable, 503, "sign_in_unavailable", None),
 )
 _CODED_FALLBACK = "This could not be done. Try again."
 
@@ -199,14 +208,7 @@ def coded_response(request: Request, error: Exception) -> JSONResponse | None:
     if isinstance(error, MissingFields):
         return _response(422, "missing_registration", str(error), error.fields)
     if isinstance(error, DataUnavailable):
-        log.warning("%s", error)
-        services: Services | None = request.app.state.services
-        problem = data_problem(services) if services else None
-        return _response(
-            409,
-            "data_unavailable",
-            problem or "Your data cannot be used at the moment. Try again.",
-        )
+        return _response(409, "data_unavailable", _data_detail(request, error))
     for kind, status, code, detail in _CODED:
         if isinstance(error, kind):
             return _response(status, code, detail or str(error) or _CODED_FALLBACK)

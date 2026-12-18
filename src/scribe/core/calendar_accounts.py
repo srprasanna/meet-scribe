@@ -30,6 +30,7 @@ secret, an address, a URL or vendor text.
 
 import logging
 import threading
+import unicodedata
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -86,6 +87,7 @@ from scribe.core.ports import (
 )
 from scribe.core.providers import MissingFields
 from scribe.core.registry import (
+    InvalidRegistration,
     MissingRegistration,
     ProviderKind,
     ProviderRegistry,
@@ -110,6 +112,7 @@ __all__ = [
     "SignInSession",
     "SignInState",
     "SignInStatus",
+    "SignInUnavailable",
     "UnknownAccount",
     "UnknownSignIn",
     "mask_client_secret",
@@ -119,16 +122,54 @@ _log = logging.getLogger(__name__)
 
 SECRET_MASK = "•" * 8
 """What `masked_registration` shows for a stored client secret too short to show any of."""
-_SHOWN_FROM = 8
-"""A client secret at least this long shows its last 4 characters."""
+_SHOWN_FROM = 12
+"""A client secret at least this long shows its last 4 characters (as the vault's mask)."""
+
+MAX_REGISTRATION_VALUES = 16
+MAX_REGISTRATION_KEY = 64
+MAX_REGISTRATION_VALUE = 2048
+# Controls (newlines included), format characters (bidi overrides, zero-width), line and
+# paragraph separators, and code points with no character: never part of a registration value.
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+_TOO_MANY = "Too many app registration values were sent."
+_UNUSABLE = "An app registration value is too long or holds characters that cannot be used."
+
+
+def _hidden(text: str) -> bool:
+    """Whether `text` holds a character that is invisible, reorders text, or is a control."""
+    return any(unicodedata.category(char) in _HIDDEN_CATEGORIES for char in text)
 
 
 def mask_client_secret(secret: str) -> str:
     """A client secret as it may be shown: `••••` and its last 4 characters, or `SECRET_MASK`
-    when it is shorter than 8 (so that a short secret is never shown in large part)."""
-    if len(secret) >= _SHOWN_FROM:
-        return "•" * 4 + secret[-4:]
+    when it is shorter than 12 (so that a short secret is never shown in large part) or its
+    last 4 hold a character that is invisible or reorders text."""
+    tail = secret[-4:]
+    if len(secret) >= _SHOWN_FROM and not _hidden(tail):
+        return "•" * 4 + tail
     return SECRET_MASK
+
+
+def checked_registration_values(values: Mapping[str, str]) -> dict[str, str]:
+    """The values with surrounding whitespace removed and blank ones dropped. Raises
+    `InvalidRegistration` (a fixed message, never a value) for more than 16 values, a key over
+    64 or a value over 2048 characters, or one holding a control, format or separator
+    character (a newline, a bidi override, a zero-width space)."""
+    if len(values) > MAX_REGISTRATION_VALUES:
+        raise InvalidRegistration(_TOO_MANY)
+    cleaned: dict[str, str] = {}
+    for key, raw in values.items():
+        value = raw.strip()
+        if (
+            len(key) > MAX_REGISTRATION_KEY
+            or len(value) > MAX_REGISTRATION_VALUE
+            or _hidden(key)
+            or _hidden(value)
+        ):
+            raise InvalidRegistration(_UNUSABLE)
+        if value:
+            cleaned[key] = value
+    return cleaned
 
 
 # Used only to check a registration before a listener is started; never opened.
@@ -144,6 +185,15 @@ class MaskedRegistration:
     client_id: str
     authority: str | None
     client_secret: str | None
+
+
+class SignInUnavailable(Exception):
+    """A sign-in could not be started on this computer (its loopback address could not be
+    opened, or the vendor's address could not be built). Nothing was started or opened. The
+    message is fixed and safe to show."""
+
+    def __init__(self) -> None:
+        super().__init__("Sign-in could not be started. Try again.")
 
 
 class UnknownAccount(Exception):
@@ -266,13 +316,14 @@ class CalendarAccountService:
     def begin_sign_in(self, vendor_id: str, values: Mapping[str, str]) -> SignInSession:
         """Start a sign-in and ask the browser to open the vendor's page.
 
-        Raises `UnknownVendor`, `MissingFields`, `InvalidRegistration` (a value the vendor
-        refuses) or `StoreError` (no usable credential store), each before anything is
-        started. A browser that does not open is not an error: `opened` is then False.
+        Raises `UnknownVendor`, `MissingFields`, `InvalidRegistration` (a value out of
+        bounds, see `checked_registration_values`, or one the vendor refuses), `StoreError` (no
+        usable credential store) or `SignInUnavailable` (the loopback address or the vendor's
+        address could not be made), each with nothing started or opened. A browser that does
+        not open is not an error: `opened` is then False.
         """
         vendor = self._calendar_vendor(vendor_id)
-        cleaned = {key: value.strip() for key, value in values.items() if value.strip()}
-        return self._begin(vendor, cleaned, None)
+        return self._begin(vendor, checked_registration_values(values), None)
 
     def reconnect(self, account_id: str) -> SignInSession:
         """Sign in to a connected account again, with its own registration.
@@ -567,12 +618,20 @@ class CalendarAccountService:
         if problem is not None:
             raise StoreUnavailable(problem)
         provider = self._make_provider(vendor)
-        # The vendor checks the registration while building its address: done once here, so
-        # that a value it refuses is reported before a port is opened.
-        provider.sign_in_request(registration, _PROBE_REDIRECT)
-        session_id, request = self._sign_ins.start(
-            vendor, source, registration, provider, account_id
-        )
+        try:
+            # The vendor checks the registration while building its address: done once here,
+            # so that a value it refuses is reported before a port is opened.
+            provider.sign_in_request(registration, _PROBE_REDIRECT)
+            session_id, request = self._sign_ins.start(
+                vendor, source, registration, provider, account_id
+            )
+        except InvalidRegistration:
+            raise
+        except Exception as error:
+            # `start` has closed the listener. The error's text (an errno message, say) is not
+            # for the user, nor for the log.
+            _log.warning("A calendar sign-in could not be started: %s.", type(error).__name__)
+            raise SignInUnavailable from None
         return SignInSession(id=session_id, url=request.url, opened=self._open(request.url))
 
     @contextmanager

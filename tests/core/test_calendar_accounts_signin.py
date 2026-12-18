@@ -26,8 +26,10 @@ from scribe.core.calendar_accounts import (
     CalendarAccountService,
     SignInSession,
     SignInStatus,
+    SignInUnavailable,
     UnknownAccount,
     UnknownSignIn,
+    mask_client_secret,
 )
 from scribe.core.calendar_states import STATE_TEXT
 from scribe.core.calendar_types import AccountState, StoredTokens
@@ -315,8 +317,9 @@ def test_a_client_secret_is_only_in_the_vault_and_shown_masked(h: Harness, db: D
 @pytest.mark.parametrize(
     ("secret", "shown"),
     [
-        ("12345678", "••••5678"),
-        ("1234567", SECRET_MASK),
+        ("123456789012", "••••9012"),
+        ("12345678901", SECRET_MASK),
+        ("12345678", SECRET_MASK),
         ("x", SECRET_MASK),
         ("GOCSPX-abcdefghijklmnop-wxyz", "••••wxyz"),
     ],
@@ -328,6 +331,20 @@ def test_a_client_secret_shows_its_last_four_only_when_long_enough(
     _, status = sign_in(h, service, values={"client_id": "the-client-id", "client_secret": secret})
     assert status.account is not None
     assert service.masked_registration(status.account.id).client_secret == shown
+
+
+@pytest.mark.parametrize(
+    "secret",
+    # Stored before values were bounded, or by another way in: an odd tail is never shown.
+    ["0123456789ab\u202ecd", "0123456789abc\u200bd", "0123456789abc\x07d", "0123456789abc\nd"],
+)
+def test_mask_client_secret_hides_an_odd_tail(secret: str) -> None:
+    assert mask_client_secret(secret) == SECRET_MASK
+
+
+def test_mask_client_secret_shows_a_plain_tail_from_12() -> None:
+    assert mask_client_secret("abcdefghijkl") == "••••ijkl"
+    assert mask_client_secret("abcdefghijk") == SECRET_MASK
 
 
 def test_masked_registration_without_a_secret_and_for_an_unknown_account(h: Harness) -> None:
@@ -450,6 +467,75 @@ def test_an_invalid_registration_is_refused_before_any_listener_or_vault_write(
     assert h.listeners == [] and h.opener.urls == [] and h.workers == []
     assert vault_is_empty(h)
     assert h.vendor.requests == []
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"client_id": "c" * 2049}, id="too-long"),
+        pytest.param({"client_id": "c", **{f"k{i}": "v" for i in range(16)}}, id="too-many"),
+        pytest.param({"client_id": "c", "k" * 65: "v"}, id="key-too-long"),
+        pytest.param({"client_id": "abc\ndef"}, id="newline"),
+        pytest.param({"client_id": "abc\x00def"}, id="nul"),
+        pytest.param({"client_id": "abc\u202edef"}, id="bidi-override"),
+        pytest.param({"client_id": "abc\u200bdef"}, id="zero-width"),
+        pytest.param({"client_id": "c", "client_secret": "s\u2028t"}, id="line-separator"),
+    ],
+)
+def test_registration_values_out_of_bounds_are_refused_before_anything(
+    h: Harness, values: dict[str, str]
+) -> None:
+    with pytest.raises(InvalidRegistration) as raised:
+        h.service().begin_sign_in(FAKE, values)
+    assert "c" * 20 not in str(raised.value) and "def" not in str(raised.value)
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
+    assert vault_is_empty(h)
+
+
+def test_registration_values_within_bounds_and_a_trailing_newline_pass(h: Harness) -> None:
+    values = {"client_id": "c" * 2048 + "\n", **{f"k{i}": "v" for i in range(15)}}
+    h.service().begin_sign_in(FAKE, values)
+    assert len(h.listeners) == 1
+
+
+def test_a_listener_that_cannot_start_leaves_nothing_behind(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    class Unstartable(FakeListener):
+        def start(self) -> str:
+            raise OSError(98, "SECRET-errno-text")
+
+    made: list[Unstartable] = []
+
+    def factory(timeout_s: float) -> Unstartable:
+        made.append(Unstartable(timeout_s))
+        return made[-1]
+
+    h.listener_factory = factory
+    service = h.service()
+    with pytest.raises(SignInUnavailable) as raised:
+        service.begin_sign_in(FAKE, VALUES)
+    assert str(raised.value) == "Sign-in could not be started. Try again."
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+    assert made[0].closed
+    assert service._sessions == {}  # pyright: ignore[reportPrivateUsage]
+    assert h.opener.urls == [] and h.workers == []
+    assert "SECRET-errno-text" not in caplog.text
+
+
+def test_a_vendor_address_without_what_it_needs_is_sign_in_unavailable(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_state(*_args: object) -> str:
+        return "https://fake.test/authorize"
+
+    monkeypatch.setattr(FakeCalendarProvider, "_authorize_url", no_state)
+    service = h.service()
+    with pytest.raises(SignInUnavailable):
+        service.begin_sign_in(FAKE, VALUES)
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
 
 
 def test_an_unusable_credential_store_is_refused_before_the_browser_opens(h: Harness) -> None:
@@ -837,9 +923,11 @@ def test_a_worker_that_cannot_start_closes_its_listener(h: Harness) -> None:
         raise RuntimeError("can't start new thread")
 
     h.start_worker = refuse
-    with pytest.raises(RuntimeError):
-        h.service().begin_sign_in(FAKE, VALUES)
+    service = h.service()
+    with pytest.raises(SignInUnavailable):
+        service.begin_sign_in(FAKE, VALUES)
     assert h.listeners[-1].closed and h.opener.urls == []
+    assert service._sessions == {}  # pyright: ignore[reportPrivateUsage]
 
 
 # --- Real threads. ---

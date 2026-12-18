@@ -34,6 +34,7 @@ from scribe.secrets.account_secrets import VaultAccountSecrets, secret_names
 from scribe.server.errors import CodedRoute
 from scribe.server.routes import calendar
 from scribe.server.services import Services
+from scribe.server.wording import data_problem
 from scribe.storage.calendar import CalendarStore
 from tests.core.test_calendar_accounts_signin import NOW, FakeListener
 from tests.fakes.calendar_vendor import (
@@ -109,6 +110,7 @@ class World:
         self.listeners: list[FakeListener] = []
         self.workers: list[Callable[[], None]] = []
         self.ran: set[int] = set()
+        self.listener_class: type[FakeListener] = FakeListener
         self.synced: list[str | None] = []
         self.responses: list[httpx2.Response] = []
 
@@ -122,7 +124,7 @@ class World:
             return cls(client, secrets, lambda: NOW, sleep=lambda _s: None)
 
         def listener(timeout_s: float) -> FakeListener:
-            made = FakeListener(timeout_s)
+            made = self.listener_class(timeout_s)
             self.listeners.append(made)
             return made
 
@@ -186,9 +188,11 @@ def w(client_with: ClientWith, tmp_path: Path, caplog: pytest.LogCaptureFixture)
     for response in world.responses:
         response.read()
         assert not any(secret in response.text for secret in SECRETS), response.text
+    # In teardown `caplog.records` holds only teardown's records: read the test's own.
+    records = [*caplog.get_records("setup"), *caplog.get_records("call")]
     shown = [
         record.getMessage()
-        for record in caplog.records
+        for record in records
         if record.levelno >= logging.INFO and record.name.startswith("scribe")
     ]
     for message in shown:
@@ -232,11 +236,33 @@ def test_routes_run_in_threads_and_answer_coded_errors() -> None:
     assert all(isinstance(route, CodedRoute) for route in routes)
 
 
+def _enums(schema: object) -> list[object]:
+    """Every `enum` anywhere inside a schema."""
+    if isinstance(schema, dict):
+        items = cast(dict[str, object], schema)
+        found = [items["enum"]] if "enum" in items else []
+        return found + [e for value in items.values() for e in _enums(value)]
+    if isinstance(schema, list):
+        return [e for value in cast(list[object], schema) for e in _enums(value)]
+    return []
+
+
 def test_an_error_code_is_an_open_string_in_the_schema(w: World) -> None:
     app = cast(FastAPI, w.client.app)
-    code = app.openapi()["components"]["schemas"]["ApiError"]["properties"]["code"]
-    assert code["type"] == "string" and "enum" not in code
+    schemas: dict[str, Any] = app.openapi()["components"]["schemas"]
+    code = schemas["ApiError"]["properties"]["code"]
+    assert code["type"] == "string"
     assert "does not know" in code["description"]
+    with_code = [name for name, s in schemas.items() if "code" in s.get("properties", {})]
+    assert {"ApiError", "SignInStatusInfo"} <= set(with_code)
+    for name in with_code:
+        assert _enums(schemas[name]["properties"]["code"]) == [], name
+
+
+def test_body_validation_failures_keep_their_own_shape_in_the_schema(w: World) -> None:
+    paths: dict[str, Any] = cast(FastAPI, w.client.app).openapi()["paths"]
+    choice = paths["/calendar/accounts/{account_id}/calendars"]["put"]["responses"]["422"]
+    assert choice["content"]["application/json"]["schema"]["$ref"].endswith("/HTTPValidationError")
 
 
 def test_without_the_account_service_the_routes_answer_services_unavailable(
@@ -280,6 +306,12 @@ def _providers(w: World) -> dict[str, dict[str, Any]]:
     response = w.client.get("/providers")
     assert response.status_code == 200
     return {v["id"]: v for kind in response.json()["kinds"] for v in kind["vendors"]}
+
+
+def test_an_account_being_removed_does_not_make_its_vendor_configured(w: World) -> None:
+    account_id = w.connect()
+    w.store.set_removing(account_id)
+    assert _providers(w)[FAKE]["configured"] is False
 
 
 def test_the_providers_listing_tells_sign_in_vendors_from_key_vendors(w: World) -> None:
@@ -433,6 +465,80 @@ def test_a_malformed_sign_in_repeats_nothing(w: World, body: object) -> None:
     response = w.client.post("/calendar/sign-ins", json=body)
     assert response.status_code == 422
     assert SECRET_CLIENT not in response.text
+    assert w.listeners == []
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"client_id": "c" * 2049}, id="too-long"),
+        pytest.param({"client_id": "c", **{f"k{i}": "v" for i in range(16)}}, id="too-many"),
+        pytest.param({"client_id": "abc\ndef"}, id="newline"),
+        pytest.param({"client_id": "abc\x00def"}, id="control"),
+        pytest.param({"client_id": "abc\u202edef"}, id="bidi-override"),
+        pytest.param({"client_id": "abc\u200bdef"}, id="zero-width"),
+        pytest.param({"client_id": "c", "client_secret": SECRET_CLIENT + "\u2066"}, id="isolate"),
+    ],
+)
+def test_registration_values_out_of_bounds_are_invalid_registration(
+    w: World, values: dict[str, str]
+) -> None:
+    response = w.client.post("/calendar/sign-ins", json={"vendor_id": FAKE, "values": values})
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "invalid_registration" and body["missing"] == []
+    assert "abc" not in body["detail"] and "ccc" not in body["detail"]
+    assert w.listeners == [] and w.opener.urls == [] and not w.backend.items
+
+
+def test_undeclared_registration_values_are_dropped(w: World) -> None:
+    extra = "SECRET-client-secret-undeclared"
+    started = w.start({**VALUES, "tenant_hint": extra})
+    assert extra not in started["url"]
+    assert w.finish(started)["state"] == "done"
+    assert not any(extra in value for value in w.backend.items.values())
+
+
+class _Unstartable(FakeListener):
+    def start(self) -> str:
+        raise OSError(98, "SECRET-errno-address-in-use")
+
+
+def _assert_sign_in_unavailable(w: World, response: httpx2.Response) -> None:
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "sign_in_unavailable",
+        "detail": "Sign-in could not be started. Try again.",
+        "missing": [],
+    }
+    assert "SECRET-errno" not in response.text
+    assert w.opener.urls == [] and w.workers == [] and account_ids(w) == []
+    assert all(listener.closed for listener in w.listeners)
+
+
+def test_a_loopback_address_that_cannot_be_opened(w: World) -> None:
+    w.listener_class = _Unstartable
+    response = w.client.post("/calendar/sign-ins", json={"vendor_id": FAKE, "values": VALUES})
+    _assert_sign_in_unavailable(w, response)
+    assert len(w.listeners) == 1
+
+
+def test_a_reconnect_whose_loopback_address_cannot_be_opened(w: World) -> None:
+    account_id = w.connect()
+    w.listener_class = _Unstartable
+    response = w.client.post(f"/calendar/accounts/{account_id}/reconnect")
+    assert response.status_code == 503
+    assert response.json()["code"] == "sign_in_unavailable"
+    assert account_ids(w) == [account_id]
+
+
+def test_a_vendor_address_that_cannot_be_built(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_state(*_args: object) -> str:
+        return "https://fake.test/authorize"
+
+    monkeypatch.setattr(FakeCalendarProvider, "_authorize_url", no_state)
+    response = w.client.post("/calendar/sign-ins", json={"vendor_id": FAKE, "values": VALUES})
+    _assert_sign_in_unavailable(w, response)
     assert w.listeners == []
 
 
@@ -594,6 +700,19 @@ def test_remove_an_account_then_again(w: World) -> None:
     assert w.client.delete(f"/calendar/accounts/{'f' * 32}").status_code == 404
 
 
+def test_an_account_removed_while_it_reconnects_is_not_brought_back(w: World) -> None:
+    account_id = w.connect()
+    started = w.client.post(f"/calendar/accounts/{account_id}/reconnect").json()
+    assert w.client.delete(f"/calendar/accounts/{account_id}").status_code == 204
+
+    status = w.finish(started)
+
+    assert (status["state"], status["code"]) == ("failed", "sign_in_failed")
+    assert account_ids(w) == []
+    assert not any(f"calendar/{account_id}" in key for key in w.backend.items)
+    assert all(w.services.vault.read(name) is None for name in secret_names(account_id))
+
+
 def test_a_removal_the_credential_store_refuses_keeps_the_account(w: World) -> None:
     account_id = w.connect()
     w.backend.error = StoreLocked("The keyring is locked.")
@@ -608,11 +727,13 @@ def test_a_removal_the_credential_store_refuses_keeps_the_account(w: World) -> N
 
 
 def test_unusable_data(w: World) -> None:
-    w.services.db.mark_damaged("The database is damaged.")
+    technical = "SECRET-technical-reason-c0de"
+    w.services.db.mark_damaged(technical)
     response = w.client.get("/calendar/accounts")
     assert response.status_code == 409
     assert response.json()["code"] == "data_unavailable"
-    assert response.json()["detail"]
+    assert response.json()["detail"] == data_problem(w.services)
+    assert technical not in response.text
 
 
 # --- Calendars. ---
