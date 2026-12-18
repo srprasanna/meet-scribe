@@ -81,8 +81,10 @@ Modules: `providers/calendar/microsoft.py` and `google.py`, each a subclass plus
 @dataclass(frozen=True)
 class OAuthSignIn:
     scopes: tuple[str, ...]
-    registration: tuple[CredentialField, ...]       # client_id, authority, client_secret: each secret or not
+    # client_id, authority, client_secret: each secret or not
+    registration: tuple[CredentialField, ...]
     default_registration: Registration | None = None  # built in later; None for now
+
 
 @dataclass(frozen=True)
 class VendorDeclaration:
@@ -131,7 +133,7 @@ Storage functions take and return pydantic types (`Meeting`, `Account`, `Rule`).
 
 ### D6. Sync
 
-One job kind, `calendar.sync` (`jobs/kinds/calendar_sync.py`), `JobSettings(concurrency=1, max_attempts=3, timeout 120s)`, scheduled every 5 minutes with the existing recurring support (which already runs once, not once per missed slot). Its payload may name one account (after connect or reconnect or a calendar choice); otherwise it syncs all. The job loops over accounts and watched calendars, catching each failure into that account's state (D2), and raises `JobCannotSucceed` only if nothing could even start. A second request while one is queued or running is dropped by checking for an active job of the kind.
+One job kind, `calendar.sync` (`jobs/kinds/calendar_sync.py`), `JobSettings(concurrency=1, max_attempts=3, timeout 120s)`, scheduled every 5 minutes with the existing recurring support (which already runs once, not once per missed slot). Its payload may name one account (after connect or reconnect or a calendar choice); otherwise it syncs all. The job loops over accounts and watched calendars, catching each failure into that account's state (D2), and raises `JobCannotSucceed` only when every account it tried is waiting for the user (reconnect, administrator approval, blocked). At most one job of the kind waits to run and none runs beside another (concurrency 1): a request that a pending job already covers is taken by it, and a request for every account (wake, network) while a sync runs is dropped.
 
 Account-specific triggers (connect, reconnect, watched-calendar change) queue at most one follow-up behind a running sync, because the running sync may have read its accounts or watched calendars before the change; the follow-up starts only after it ends. Wake and network triggers while a sync runs are dropped: the running sync already read fresh data, and the 5-minute schedule catches up.
 
@@ -179,7 +181,7 @@ New event types in `events/models.py`: `calendar.accounts.changed`, `calendar.ag
 
 Feature folder `ui/src/calendar/`.
 
-- Pages: `AgendaPage` (route `/agenda`, the page reminder clicks open), `CalendarAccounts` section inside Settings, `ReminderSettings` (lead time and the "reminders" category switch, joining the existing `NotificationSettings`), `RulesList`.
+- Pages: `AgendaPage` (route `/agenda`, the page reminder clicks open), `CalendarAccounts` section inside Settings, `ReminderSettings` (the lead time), `RulesList`. The "reminders" category switch is not in `ReminderSettings`: it is one more category in the existing `NotificationSettings`, which lists every notification category.
 - Chakra: `Stack`, `Heading`, `Text`, `Badge` (platform, state, recording mark), `Button`, `Card`, `Field` + `Input` + `NativeSelect` (registration form), `Checkbox` (calendar choice, from `components/ui/checkbox`), `Dialog` (sign-in progress and rule editing, from `components/ui/dialog`), `Alert` (account state and the admin-approval text, from `components/ui/alert`), `Switch`, `Skeleton`, `EmptyState`. Snippets that are missing (`switch`, `empty-state`, `native-select` as needed) are added with the Chakra CLI, not hand-written. Platform badges use `colorPalette` through a recipe `platformBadge` and the account state through `stateAlert`, both added to `theme/system.ts` with semantic tokens; no fixed colours.
 - Queries in `calendar/queries.ts`: `useVendors` `['calendar','vendors']`; `useAccounts` `['calendar','accounts']`; `useAccountCalendars(id)` `['calendar','accounts',id,'calendars']`; `useAgenda(range)` `['calendar','agenda', range]`; `useRules` `['calendar','rules']`; `useReminderSettings` `['settings','reminders']`; `useSignInStatus(sessionId)` `['calendar','sign-ins',sessionId]` polled every second while the dialog is open. Mutations: `useStartSignIn` (invalidates nothing until done), `useCancelSignIn`, `useReconnect`, `useRemoveAccount`, `useWatchCalendars` (each invalidates `['calendar','accounts']` and `['calendar','agenda']`), `useMarkMeeting` and `useSkipMeeting` (`['calendar','agenda']`), `useCreateRule` and `useDeleteRule` (`['calendar','rules']` and `['calendar','agenda']`), `useSaveReminderSettings` (`['settings','reminders']`). All unwrap with `orThrow`.
 - `invalidation.ts` maps `calendar.accounts.changed` to `[['calendar','accounts']]`, `calendar.agenda.changed` to `[['calendar','agenda']]`, `calendar.rules.changed` to `[['calendar','rules'],['calendar','agenda']]`, and `settings.changed` area `reminders` to `[['settings','reminders']]`.
