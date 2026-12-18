@@ -28,5 +28,9 @@ def default_watchers(platform: str = sys.platform) -> tuple[PowerWatcher, Networ
         from scribe.system.events.windows import WindowsNetworkWatcher, WindowsPowerWatcher
 
         return WindowsPowerWatcher(), WindowsNetworkWatcher()
-    # Linux gets its real watchers in a later change; until then it is unavailable too.
+    if platform == "linux":
+        from scribe.system.events.linux import JeepneyBus, LinuxNetworkWatcher, LinuxPowerWatcher
+
+        # One bus (connection and thread) per watcher, so each starts and stops on its own.
+        return LinuxPowerWatcher(JeepneyBus()), LinuxNetworkWatcher(JeepneyBus())
     return UnavailableWatcher(), UnavailableWatcher()

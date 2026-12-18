@@ -463,7 +463,7 @@ def test_default_watchers_choose_by_platform() -> None:
     assert type(network).__name__ == "WindowsNetworkWatcher"
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin", "freebsd"])
+@pytest.mark.parametrize("platform", ["darwin", "freebsd"])
 def test_other_platforms_get_watchers_that_are_unavailable(platform: str) -> None:
     power, network = default_watchers(platform=platform)
     for watcher in (power, network):
