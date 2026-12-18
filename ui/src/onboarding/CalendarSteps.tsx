@@ -17,7 +17,7 @@ import type { StepProps } from './steps'
 /** Connect accounts. Continue is offered once one is connected; a failed sign-in leaves the step open. */
 export function CalendarAccountsStep({ done }: StepProps) {
   const accounts = useAccounts()
-  const connected = (accounts.data?.accounts ?? []).some((account) => !account.removing)
+  const connected = (accounts.data?.accounts ?? []).some((account) => account.state === 'working' && !account.removing)
   return (
     <Stack as="section" gap="3" aria-label="Calendar accounts">
       <Heading as="h3" size="md">
@@ -28,7 +28,7 @@ export function CalendarAccountsStep({ done }: StepProps) {
         does not record anything. Each account uses your own app registration. You can skip this and do it later in
         Settings.
       </Text>
-      <CalendarConnect choices={false} />
+      <CalendarConnect choices={false} headingAs="h4" />
       {!connected && <Text>Connect an account to continue, or skip this step.</Text>}
       <Button type="button" alignSelf="flex-start" disabled={!connected} onClick={done}>
         Continue
@@ -41,6 +41,11 @@ export function CalendarAccountsStep({ done }: StepProps) {
 export function CalendarChooseStep({ done }: StepProps) {
   const accounts = useAccounts()
   const working = (accounts.data?.accounts ?? []).filter((account) => account.state === 'working' && !account.removing)
+  // Accounts whose ticks are not saved yet.
+  const [unsaved, setUnsaved] = useState<Record<string, boolean>>({})
+  const track = (id: string) => (dirty: boolean) =>
+    setUnsaved((prev) => (prev[id] === dirty ? prev : { ...prev, [id]: dirty }))
+  const dirty = Object.values(unsaved).some(Boolean)
   return (
     <Stack as="section" gap="3" aria-label="Calendars to watch">
       <Heading as="h3" size="md">
@@ -63,13 +68,16 @@ export function CalendarChooseStep({ done }: StepProps) {
           <Heading as="h4" size="sm">
             {boundedText(account.address)}
           </Heading>
-          <CalendarChoice accountId={account.id} />
+          <CalendarChoice accountId={account.id} onDirtyChange={track(account.id)} />
         </Stack>
       ))}
       {working.length > 0 && (
-        <Button type="button" alignSelf="flex-start" onClick={done}>
-          Continue
-        </Button>
+        <>
+          {dirty && <Text role="status">Save the calendars first, or your choice is lost.</Text>}
+          <Button type="button" alignSelf="flex-start" disabled={dirty} onClick={done}>
+            Continue
+          </Button>
+        </>
       )}
     </Stack>
   )

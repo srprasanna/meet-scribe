@@ -18,7 +18,14 @@ import { messageOf } from './text'
  * while its dialog is open, and a sign-in this copy started is ended if it goes away first.
  * `choices` is whether each working account also offers its choice of calendars.
  */
-export default function CalendarConnect({ choices = true }: { choices?: boolean }) {
+export default function CalendarConnect({
+  choices = true,
+  headingAs = 'h5',
+}: {
+  choices?: boolean
+  /** The level of the headings inside, one below the heading it sits under. */
+  headingAs?: 'h4' | 'h5'
+}) {
   const vendors = useVendors()
   const start = useStartSignIn()
   const reconnect = useReconnect()
@@ -72,10 +79,10 @@ export default function CalendarConnect({ choices = true }: { choices?: boolean 
   return (
     <Stack gap="4">
       <SetupGuideButton />
-      <AccountList choices={choices} onReconnect={(id) => reconnect.mutateAsync(id).then(began)} reconnecting={reconnect.isPending} />
+      <AccountList choices={choices} headingAs={headingAs} onReconnect={(id) => reconnect.mutateAsync(id).then(began)} reconnecting={reconnect.isPending} />
       <Card.Root variant="outline">
         <Card.Body gap="3">
-          <Heading as="h5" size="sm">
+          <Heading as={headingAs} size="sm">
             Add an account
           </Heading>
           {vendors.error && (

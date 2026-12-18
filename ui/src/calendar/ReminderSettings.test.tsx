@@ -78,3 +78,15 @@ describe('lead time', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 })
+
+describe('unsaved time', () => {
+  it('is told while a typed time differs, and cleared when the form goes away', () => {
+    const told = vi.fn()
+    const view = renderWithProviders(<ReminderSettings onDirtyChange={told} />)
+    expect(told).toHaveBeenLastCalledWith(false)
+    type('9')
+    expect(told).toHaveBeenLastCalledWith(true)
+    view.unmount()
+    expect(told).toHaveBeenLastCalledWith(false)
+  })
+})

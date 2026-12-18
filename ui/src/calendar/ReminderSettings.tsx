@@ -18,6 +18,7 @@ export default function ReminderSettings({ onDirtyChange }: { onDirtyChange?: (d
   // Whether a typed time is not saved yet (for a caller that must not go on until it is).
   const dirty = draft !== null
   useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
 
   if (!settings.data) {
     return settings.error ? (

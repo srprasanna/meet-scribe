@@ -82,3 +82,14 @@ it('says when the calendars cannot be listed', () => {
   renderWithProviders(<CalendarChoice accountId="a1" />)
   expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the vendor.')
 })
+
+it('tells whether the ticks differ from what is saved, and that nothing is unsaved once it goes away', async () => {
+  calendars(cal('c1', 'Work', true, true), cal('c2', 'Holidays'))
+  const told = vi.fn()
+  const view = renderWithProviders(<CalendarChoice accountId="a1" onDirtyChange={told} />)
+  expect(told).toHaveBeenLastCalledWith(false)
+  await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Holidays' })))
+  expect(told).toHaveBeenLastCalledWith(true)
+  view.unmount()
+  expect(told).toHaveBeenLastCalledWith(false)
+})

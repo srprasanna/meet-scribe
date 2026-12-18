@@ -94,6 +94,24 @@ describe('calendar accounts step', () => {
     expect(screen.getByRole('button', { name: 'Sign in with Microsoft 365' })).toBeEnabled()
   })
 
+  test('an account that needs to reconnect is not connected: Continue stays off, and Reconnect is offered', async () => {
+    const core = fakeCalendarCore()
+    core.connect({ state: 'needsReconnect' })
+    const { done } = show('calendar-accounts', core)
+    expect(await screen.findByText('ana@example.com')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reconnect ana@example.com' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(done).not.toHaveBeenCalled()
+  })
+
+  test('its headings do not skip a level under the step heading', async () => {
+    const core = fakeCalendarCore()
+    core.connect()
+    show('calendar-accounts', core)
+    await screen.findByText('ana@example.com')
+    expect(screen.getAllByRole('heading').map((h) => h.tagName)).toEqual(['H3', 'H4', 'H4'])
+  })
+
   test('a sign-in that cannot start says why', async () => {
     const core = fakeCalendarCore()
     core.startFails = true
@@ -189,11 +207,14 @@ describe('calendar accounts step', () => {
     let release = () => {}
     core.guideGate = new Promise<void>((resolve) => (release = resolve))
     show('calendar-accounts', core)
-    const [guide] = await screen.findAllByRole('button', { name: 'How to set up an app registration' })
-    await act(async () => void fireEvent.click(guide!))
+    // Once the vendors and accounts are in: the button is replaced as they arrive.
+    await screen.findByLabelText('Calendar service')
+    await screen.findByText('No calendar accounts are connected yet.')
+    const guide = () => screen.getAllByRole('button', { name: 'How to set up an app registration' })[0]!
+    await act(async () => void fireEvent.click(guide()))
     // Asked, and not again until the answer comes.
-    expect(guide).toBeDisabled()
-    await act(async () => void fireEvent.click(guide!))
+    await waitFor(() => expect(guide()).toBeDisabled())
+    await act(async () => void fireEvent.click(guide()))
     await act(async () => release())
     expect(await screen.findByText(/Copy this address into your browser/)).toBeInTheDocument()
     expect(core.made('POST', '/calendar/setup-guide/open')).toHaveLength(1)
@@ -246,6 +267,24 @@ describe('calendar choice step', () => {
     expect(await screen.findByRole('checkbox', { name: 'Calendar' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Team' })).not.toBeChecked()
     expect(screen.getByRole('button', { name: 'Save calendars' })).toBeDisabled()
+  })
+
+  test('ticks that are not saved keep Continue off, with a hint, until they are saved', async () => {
+    const core = fakeCalendarCore()
+    core.connect()
+    core.calendars = core.calendars.map((c) => ({ ...c, watched: c.primary }))
+    const { done } = show('calendar-choose', core)
+    await screen.findByRole('checkbox', { name: 'Team' })
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+    await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Team' })))
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.getByText(/Save the calendars first/)).toBeInTheDocument()
+    await click('Save calendars')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled())
+    expect(screen.queryByText(/Save the calendars first/)).not.toBeInTheDocument()
+    expect(done).not.toHaveBeenCalled()
+    await click('Continue')
+    expect(done).toHaveBeenCalledTimes(1)
   })
 
   test('names each account whose calendars are offered', async () => {

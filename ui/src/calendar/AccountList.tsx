@@ -25,12 +25,14 @@ export default function AccountList({
   onReconnect,
   reconnecting,
   choices = true,
+  headingAs = 'h5',
 }: {
   /** Starts a sign-in for the account (and shows it); rejects with the core's error. */
   onReconnect: (accountId: string) => Promise<unknown>
   reconnecting: boolean
   /** Whether a working account also offers its choice of calendars (the setup has a step of its own). */
   choices?: boolean
+  headingAs?: 'h4' | 'h5'
 }) {
   const accounts = useAccounts()
   const vendors = useVendors()
@@ -72,7 +74,7 @@ export default function AccountList({
             <Card.Body gap="3">
               <HStack justifyContent="space-between" alignItems="flex-start" flexWrap="wrap">
                 <Stack gap="0">
-                  <Heading as="h5" size="sm">
+                  <Heading as={headingAs} size="sm">
                     {boundedText(account.display_name)}
                   </Heading>
                   <Text color="fg.muted">{boundedText(account.address)}</Text>

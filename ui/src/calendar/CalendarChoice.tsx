@@ -1,16 +1,36 @@
 import { Button, Fieldset, Text } from '@chakra-ui/react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Banner } from '../components/Banner'
 import { useAccountCalendars, useWatchCalendars } from './queries'
 import { boundedText, messageOf } from './text'
 
 /** The calendars of one account to watch. Until a choice was saved, the primary calendar is ticked. */
-export default function CalendarChoice({ accountId }: { accountId: string }) {
+export default function CalendarChoice({
+  accountId,
+  onDirtyChange,
+}: {
+  accountId: string
+  /** Told whether the ticks differ from what is saved (false again when this goes away). */
+  onDirtyChange?: (dirty: boolean) => void
+}) {
   const calendars = useAccountCalendars(accountId)
   const watch = useWatchCalendars()
   const [draft, setDraft] = useState<string[] | null>(null)
   const [outcome, setOutcome] = useState<{ ok: true } | { ok: false; text: string } | null>(null)
+
+  const all = calendars.data?.calendars ?? []
+  // What the core says is watched, until changed here.
+  const saved = all.filter((c) => c.watched).map((c) => c.id)
+  const selected = draft ?? saved
+  const changed = all.some((c) => selected.includes(c.id) !== saved.includes(c.id))
+
+  const tell = useRef(onDirtyChange)
+  useEffect(() => {
+    tell.current = onDirtyChange
+  })
+  useEffect(() => tell.current?.(changed), [changed])
+  useEffect(() => () => tell.current?.(false), [])
 
   if (calendars.error) {
     return (
@@ -20,12 +40,6 @@ export default function CalendarChoice({ accountId }: { accountId: string }) {
     )
   }
   if (!calendars.data) return <Text>Loading calendars…</Text>
-
-  const all = calendars.data.calendars
-  // What the core says is watched (it watches the primary calendar on first sight), until changed here.
-  const saved = all.filter((c) => c.watched).map((c) => c.id)
-  const selected = draft ?? saved
-  const changed = all.some((c) => selected.includes(c.id) !== saved.includes(c.id))
 
   const toggle = (id: string, on: boolean) => {
     setOutcome(null)
