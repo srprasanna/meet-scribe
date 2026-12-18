@@ -14,7 +14,10 @@ def test_settings_list_every_category(client_with: ClientWith, tmp_path: Path) -
     response = client.get("/notifications/settings")
     assert response.status_code == 200
     assert response.json() == {
-        "categories": [{"id": "updates", "label": "Updates", "enabled": True}]
+        "categories": [
+            {"id": "updates", "label": "Updates", "enabled": True},
+            {"id": "reminders", "label": "Reminders", "enabled": True},
+        ]
     }
 
 

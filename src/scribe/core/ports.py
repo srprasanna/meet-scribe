@@ -247,7 +247,7 @@ class UrlOpener(Protocol):
         ...
 
 
-MAX_NOTIFICATION_ACTIONS = 3
+MAX_NOTIFICATION_ACTIONS = 4
 
 
 @dataclass(frozen=True)

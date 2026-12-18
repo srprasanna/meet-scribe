@@ -106,11 +106,11 @@ def test_handler_error_is_contained(caplog: pytest.LogCaptureFixture) -> None:
     assert any(r.levelno == logging.WARNING for r in caplog.records)
 
 
-def test_notification_over_three_actions_rejected() -> None:
-    acts = tuple(NotificationAction(str(i), "x") for i in range(4))
+def test_notification_over_four_actions_rejected() -> None:
+    acts = tuple(NotificationAction(str(i), "x") for i in range(5))
     with pytest.raises(ValueError):
         Notification("n", "t", "b", acts)
-    Notification("n", "t", "b", acts[:3])
+    Notification("n", "t", "b", acts[:4])
 
 
 def _run_threads(count: int, work: Callable[[int], None]) -> None:

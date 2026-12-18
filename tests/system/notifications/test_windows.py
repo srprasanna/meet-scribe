@@ -66,6 +66,13 @@ def test_button_and_body_activation_routed() -> None:
     assert got == [("n1", None), ("n1", "open")]
 
 
+def test_four_actions_are_handed_to_the_toaster() -> None:
+    n, toaster, _ = _notifier()
+    actions = tuple(NotificationAction(f"a{i}", f"A{i}") for i in range(4))
+    assert n.send(Notification("n1", "T", "B", actions)) == "sent"
+    assert [a.id for a in toaster.shown[0][0].actions] == ["a0", "a1", "a2", "a3"]
+
+
 def test_refusal_maps_to_refused() -> None:
     n, _, _ = _notifier(toaster=FakeToaster(refuse=True))
     assert n.send(Notification("n1", "T", "B")) == "refused"

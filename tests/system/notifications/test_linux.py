@@ -113,6 +113,24 @@ def test_capabilities_without_actions_means_actions_false_and_send_with_actions_
     n.close()
 
 
+def test_four_actions_are_passed_to_the_server() -> None:
+    session = ScriptedSession(CAPS_WITH_ACTIONS)
+    n, _ = _notifier(session)
+    actions = tuple(NotificationAction(f"a{i}", f"A{i}") for i in range(4))
+    assert n.send(Notification("n1", "T", "B", actions)) == "sent"
+    (notify,) = [c for c in session.calls if c[0] == "Notify"]
+    assert notify[2][5] == ["default", "Open", "a0", "A0", "a1", "A1", "a2", "A2", "a3", "A3"]
+    n.close()
+
+
+def test_four_actions_without_server_support_report_actions_false() -> None:
+    n, _ = _notifier(ScriptedSession(CAPS_WITHOUT_ACTIONS))
+    assert n.capabilities().actions is False
+    actions = tuple(NotificationAction(f"a{i}", f"A{i}") for i in range(4))
+    assert n.send(Notification("n1", "T", "B", actions)) == "unavailable"
+    n.close()
+
+
 def test_notify_call_arguments() -> None:
     session = ScriptedSession(CAPS_WITH_ACTIONS)
     n, _ = _notifier(session)
