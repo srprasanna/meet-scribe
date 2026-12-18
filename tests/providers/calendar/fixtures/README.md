@@ -44,11 +44,16 @@ or link.
 
 It records `token`, `me` (Microsoft only), `calendars`, `first_sync` and `empty_delta` (an
 incremental read right after the first; if your calendar changed in between it is a
-`one_change`, rename it by hand). Everything else (declined, all-day, cancelled, recurring,
+`one_change`, rename it by hand). A first read that spans several pages records only its last page: it carries the position
+(`nextSyncToken` / `@odata.deltaLink`), so it is a valid `first_sync`, but the earlier pages are
+not kept. Everything else (declined, all-day, cancelled, recurring,
 endless pages, the problem answers) stays hand-built because it needs events or failures a
 real account will not give on demand.
 
-Sanitising replaces addresses (`user-N@example.com`), names, titles, descriptions, locations,
+Sanitising is an allow-list: a string survives only under a structural key (status, kind,
+enums such as `responseStatus` or `entryPointType`, `contentType`, timestamps, `timeZone`) and
+with that key's value shape; every other string, whatever its key, becomes `synthetic-text-N`.
+Lists keep their length; numbers and booleans are kept. Specifically it replaces addresses (`user-N@example.com`), names, titles, descriptions, locations,
 tokens (`synthetic-access-N`, `-refresh-`, `-sync-`, `-page-`, `-token-`; the Google ID token
 becomes one fixed unsigned token), ids, tenant and attendee GUIDs (`00000000-0000-4000-8000-…`),
 and join links (Teams and Meet keep their host, so the platform is still recognised; other
@@ -67,5 +72,6 @@ Then run `uv run pytest tests/providers/calendar`.
   `example.onmicrosoft.com`; `@google.com` only for the synthetic event ids the recordings use;
 - JWT-shaped strings (`eyJ…`), except the fixed unsigned token whose signature is
   `synthetic-signature` and whose payload is clean;
-- runs of 32 or more base64/hex-like characters, except `synthetic-*` placeholders and the few
-  fixed synthetic ids.
+- runs of 32 or more base64/hex-like characters, except short `synthetic-*` placeholders, known
+  path words and the few fixed synthetic ids (anchored: a real value that merely contains
+  "synthetic" or "Example" is flagged).

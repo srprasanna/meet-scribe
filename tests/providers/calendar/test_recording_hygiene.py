@@ -215,7 +215,7 @@ def test_sanitiser_replaces_addresses_names_and_titles() -> None:
     assert event["subject"].startswith("Synthetic")
     assert event["organizer"]["emailAddress"]["name"].startswith("Example")
     assert event["body"]["content"] == "Synthetic description"
-    assert event["tenant"].startswith("00000000-0000-4000-8000-")
+    assert event["tenant"].startswith("synthetic-")  # not a structural key
 
 
 def test_sanitiser_replaces_tokens_and_position_links() -> None:
@@ -239,7 +239,7 @@ def test_sanitiser_keeps_the_platform_of_a_join_link_and_drops_its_secrets() -> 
     assert "xyz-wxyz-xyz" not in json.dumps(google)
     assert google["conferenceData"]["entryPoints"][1]["uri"] == "tel:+10000000000"
     assert google["conferenceData"]["entryPoints"][1]["pin"].startswith("synthetic-")
-    assert google["htmlLink"].startswith("https://links.example.invalid/")
+    assert google["htmlLink"].startswith("synthetic-")  # not a structural key
     teams = Sanitiser().sanitise(DIRTY_MS)["value"][0]["onlineMeeting"]["joinUrl"]
     assert teams.startswith("https://teams.microsoft.com/")
     assert FAKE_TOKEN not in teams
@@ -301,3 +301,104 @@ def test_write_recordings_refuses_an_unknown_vendor(tmp_path: Path) -> None:
     with pytest.raises(RecordingRefused):
         write_recordings(tmp_path, "../elsewhere", {"x": _recording({})})
     assert list(tmp_path.rglob("*.json")) == []
+
+
+# --- Allow-list sanitising: every string leaf not on the structural list is replaced ---
+
+LEAKY: dict[str, Any] = {
+    "status": "confirmed",
+    "kind": "calendar#event",
+    "conferenceData": {
+        "entryPoints": [
+            {
+                "entryPointType": "video",
+                "uri": "https://meet.google.com/xyz-wxyz-xyz",
+                "label": "meet.google.com/xyz-wxyz-xyz",
+                "meetingCode": "xyz-wxyz-xyz",
+            }
+        ]
+    },
+    "attachments": [{"title": "Salary plan.xlsx", "mimeType": "application/vnd.ms-excel"}],
+    "location": {
+        "displayName": "HQ",
+        "address": {
+            "street": "12 Fake Street",
+            "city": "Faketown",
+            "state": "FK",
+            "postalCode": "99999",
+            "countryOrRegion": "Fakeland",
+        },
+    },
+    "onlineMeeting": {"quickDial": "+1 555 0100,,123456#"},
+    "categories": ["Red category", "Project Falcon"],
+    "x_custom_note": "call the lawyer",
+    "attendees": 3,
+    "isOnline": True,
+}
+PLANTED = (
+    "xyz-wxyz",
+    "Salary",
+    "excel",
+    "Fake Street",
+    "Faketown",
+    "FK",
+    "99999",
+    "Fakeland",
+    "555 0100",
+    "123456",
+    "Red category",
+    "Falcon",
+    "lawyer",
+)
+
+
+@pytest.mark.parametrize("planted", PLANTED)
+def test_sanitiser_replaces_every_unlisted_value(planted: str) -> None:
+    text = json.dumps(Sanitiser().sanitise(LEAKY))
+    assert planted not in text
+
+
+def test_sanitiser_keeps_structure_enums_numbers_and_booleans() -> None:
+    clean = Sanitiser().sanitise(LEAKY)
+    assert clean["status"] == "confirmed"
+    assert clean["kind"] == "calendar#event"
+    assert clean["conferenceData"]["entryPoints"][0]["entryPointType"] == "video"
+    assert len(clean["categories"]) == 2
+    assert len(set(clean["categories"])) == 2
+    assert clean["attendees"] == 3
+    assert clean["isOnline"] is True
+    assert set(clean["location"]["address"]) == set(LEAKY["location"]["address"])
+    assert clean["conferenceData"]["entryPoints"][0]["uri"].startswith("https://meet.google.com/")
+
+
+def test_sanitiser_replaces_a_structural_key_holding_a_non_structural_value() -> None:
+    clean = Sanitiser().sanitise(
+        {"status": "call me on 0151 496 0000 about the deal", "dateTime": "my birthday party"}
+    )
+    assert "496" not in json.dumps(clean) and "birthday" not in json.dumps(clean)
+
+
+def test_sanitiser_replaces_unusual_keys() -> None:
+    clean = Sanitiser().sanitise({"private": {"Jane's secret project key": "v"}})
+    assert "secret" not in json.dumps(clean)
+
+
+def test_sanitised_leaky_payload_passes_the_scan() -> None:
+    assert scan_text(json.dumps(Sanitiser().sanitise(LEAKY))) == []
+
+
+# --- Placeholder allowance is anchored ---
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "Example" + FAKE_TOKEN,
+        "synthetic-" + FAKE_HEX,
+        "synthetic" + FAKE_TOKEN,
+        "must-not-surface-" + FAKE_TOKEN,
+        "me/calendars/AAMkAGExample" + FAKE_TOKEN,
+    ],
+)
+def test_a_real_value_cannot_borrow_a_placeholder_marker(run: str) -> None:
+    assert "token" in _kinds(f'"{run}"')

@@ -12,8 +12,9 @@ Rules, deliberately tight (everything allowed is something the hand-built record
   (`keepevent1`, `oddevent1`, `series1`) or `synthetic-*`.
 - **jwt**: any `eyJ…` three-segment string, unless its signature is `synthetic-signature` and its
   payload is itself clean.
-- **token**: any run of 32+ base64/hex-like characters, unless it is a `synthetic-*` placeholder
-  (or carries a recognised placeholder marker) or one of the few fixed synthetic ids below.
+- **token**: any run of 32+ base64/hex-like characters, unless every `/`-separated part of it is
+  a path word, a short `synthetic-*` placeholder or one of the few fixed synthetic ids below
+  (anchored: a real value containing "synthetic" or "Example" is still flagged).
 """
 
 import base64
@@ -24,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 RECORDINGS_ROOT = Path(__file__).parent / "recordings"
 VENDORS = frozenset({"microsoft", "google"})
@@ -40,11 +41,31 @@ _EXACT_DOMAINS = frozenset({"example.com", "example.onmicrosoft.com", "example.i
 _SUBDOMAIN_OK = "example.invalid"
 _GOOGLE_LOCALS = frozenset({"keepevent1", "oddevent1", "series1"})
 _SYNTHETIC_SIGNATURE = "synthetic-signature"
-# A run holding one of these is a placeholder, never a real token.
-_PLACEHOLDER_MARKERS = ("synthetic", "must-not-surface", "Example")
+# What a long run may be without being a token: every "/"-separated segment is a path word, a
+# synthetic placeholder, or one of the fixed synthetic ids. Anchored: a real value that merely
+# contains "synthetic" or "Example" is not allowed.
+_PLACEHOLDER = re.compile(r"(?=.{0,64}$)(?!.*[A-Za-z0-9]{24})synthetic-[A-Za-z0-9_-]+")
+_PATH_WORDS = frozenset(
+    {
+        "",
+        "0",
+        "me",
+        "calendars",
+        "calendarView",
+        "delta",
+        "v1.0",
+        "users",
+        "events",
+        "calendar",
+        "v3",
+    }
+)
 _FIXED_RUNS = (
     re.compile(r"00000000-0000-4000-8000-\d{12}"),
     re.compile(r"040000008200E00074C5B7101A82E008(?:AAMkAD(?:keep|odd|changed)=|SERIES)"),
+    re.compile(r"(?:ms|google)-vendor-text-that-must-not-surface"),
+    re.compile(r"AAMkAGExample[A-Za-z0-9]{0,12}="),
+    _PLACEHOLDER,
 )
 
 
@@ -64,8 +85,12 @@ def _address_allowed(local: str, domain: str) -> bool:
     return domain == "google.com" and (local in _GOOGLE_LOCALS or local.startswith("synthetic-"))
 
 
+def _segment_allowed(segment: str) -> bool:
+    return segment in _PATH_WORDS or any(p.fullmatch(segment) for p in _FIXED_RUNS)
+
+
 def _run_allowed(run: str) -> bool:
-    return any(m in run for m in _PLACEHOLDER_MARKERS) or any(p.fullmatch(run) for p in _FIXED_RUNS)
+    return all(_segment_allowed(segment) for segment in run.split("/"))
 
 
 def _decode_segment(segment: str) -> str | None:
@@ -119,12 +144,32 @@ def scan_recordings(root: Path = RECORDINGS_ROOT) -> list[str]:
 
 
 # --- Sanitising ---
+#
+# An allow-list: a string leaf survives only under a structural key *and* when its value has the
+# shape that key's values have (an enum word, a timestamp). Everything else becomes a synthetic
+# placeholder, so a key nobody listed cannot leak. Lists keep their length; numbers, booleans and
+# null are kept. The scanner stays as the second line of defence.
 
+_ENUM = re.compile(r"[A-Za-z#@][A-Za-z0-9_.#@:-]{0,30}")  # short: a token never fits
+_TIMESTAMP = re.compile(r"[0-9][0-9T:.+ Z-]{5,40}")
+_TIMEZONE = re.compile(r"[A-Za-z0-9_/+-]{1,40}")
+_SCOPE = re.compile(r"[A-Za-z0-9_.:/ -]{1,300}")
+_ODATA_CONTEXT = re.compile(r"https://graph\.microsoft\.com/v1\.0/\$metadata#[A-Za-z$/()]{1,60}")
+_ODATA_FALLBACK = "https://graph.microsoft.com/v1.0/$metadata#Collection(event)"
+_KEY = re.compile(r"[A-Za-z@$#][A-Za-z0-9_.@$#:-]{0,40}")
+
+_ENUM_KEYS = frozenset(
+    {
+        "status", "kind", "accessrole", "contenttype", "entrypointtype", "responsestatus",
+        "response", "type", "token_type", "reason", "domain", "code", "error", "showas",
+        "sensitivity", "importance", "transparency", "visibility", "eventtype", "@odata.type",
+    }
+)  # fmt: skip
+_TIMESTAMP_KEYS = frozenset({"datetime", "date", "time", "timestamp"})
 _TOKEN_KEYS = {
     "access_token": "access",
     "refresh_token": "refresh",
     "client_secret": "secret",
-    "code": "code",
     "nextsynctoken": "sync",
     "synctoken": "sync",
     "nextpagetoken": "page",
@@ -135,11 +180,12 @@ _TOKEN_KEYS = {
 _TITLE_KEYS = frozenset({"subject", "summary", "summaryoverride"})
 _TEXT_KEYS = frozenset({"description", "bodypreview", "content"})
 _NAME_KEYS = frozenset({"displayname", "name", "given_name", "family_name"})
-_SECRET_KEYS = frozenset({"pin", "passcode", "accesscode", "conferenceid", "password"})
+_ADDRESS_KEYS = frozenset({"email", "mail", "address", "userprincipalname"})
 _ID_KEYS = frozenset(
     {"id", "icaluid", "recurringeventid", "seriesmasterid", "calendarid", "uid", "transactionid"}
 )
 _JOIN_KEYS = frozenset({"joinurl", "joinweburl", "hangoutlink"})
+_LINK_KEYS = frozenset({"@odata.deltalink", "@odata.nextlink"})
 _JOIN_HOSTS = {
     "teams.microsoft.com": "teams",
     "teams.live.com": "teams",
@@ -154,6 +200,7 @@ _API_HOSTS = frozenset(
         "accounts.google.com",
     }
 )
+_QUERY_KEYS = frozenset({"startdatetime", "enddatetime", "maxresults", "$top", "singleevents"})
 
 
 def _letters(n: int, width: int) -> str:
@@ -161,7 +208,8 @@ def _letters(n: int, width: int) -> str:
 
 
 class Sanitiser:
-    """Replaces identities, titles, tokens, links and ids with obvious synthetic values.
+    """Replaces identities, titles, tokens, links, ids and every other free value with obvious
+    synthetic ones (see the allow-list note above).
 
     Stable within one instance: the same real value always becomes the same synthetic one, and
     different values stay different, so ids that refer to each other still do. Nothing here
@@ -195,14 +243,20 @@ class Sanitiser:
         return f"{part(header)}.{part(claims)}.{_SYNTHETIC_SIGNATURE}"
 
     def sanitise(self, value: Any, key: str = "") -> Any:
-        """A copy of `value` (parsed JSON) with everything identifying replaced."""
+        """A copy of `value` (parsed JSON) with every free string replaced."""
         if isinstance(value, dict):
-            return {k: self.sanitise(v, str(k)) for k, v in value.items()}
+            return {self._key(str(k)): self.sanitise(v, str(k)) for k, v in value.items()}
         if isinstance(value, list):
             return [self.sanitise(v, key) for v in value]
         if isinstance(value, str):
             return self._string(key, value)
         return value
+
+    def _key(self, key: str) -> str:
+        return key if _KEY.fullmatch(key) else f"synthetic-key-{self._n('key', key)}"
+
+    def _placeholder(self, value: str) -> str:
+        return f"synthetic-text-{self._n('text', value)}"
 
     def _string(self, key: str, value: str) -> str:
         k = key.lower()
@@ -220,15 +274,32 @@ class Sanitiser:
             return f"Example name {self._n('name', value)}"
         if k == "location":
             return "Synthetic location"
-        if k in _SECRET_KEYS:
-            return f"synthetic-code-{self._n('secret', value)}"
         if k in _JOIN_KEYS:
             return self._join(value)
-        if k == "uri" and value.startswith("tel:"):
-            return "tel:+10000000000"
-        if k in _ID_KEYS and "@" not in value and "synthetic" not in value:
-            return f"synthetic-id-{self._n('id', value)}"
-        return self._text(value)
+        if k == "uri":
+            if value.startswith("tel:"):
+                return "tel:+10000000000"
+            return self._join(value) if re.match(r"https?://", value) else self._placeholder(value)
+        if k in _LINK_KEYS:
+            return self._url(value) if re.match(r"https?://", value) else self._placeholder(value)
+        if k == "@odata.context":
+            return value if _ODATA_CONTEXT.fullmatch(value) else _ODATA_FALLBACK
+        if k in _ADDRESS_KEYS or (k in _ID_KEYS and "@" in value):
+            return self._text(value) if "@" in value else self._placeholder(value)
+        if k in _ID_KEYS:
+            return value if "synthetic" in value else f"synthetic-id-{self._n('id', value)}"
+        if k in ("error_description", "message"):
+            code = re.match(r"AADSTS\d{1,8}", value)
+            return f"{code.group()}: synthetic-vendor-text" if code else "synthetic-vendor-text"
+        if k in _TIMESTAMP_KEYS:
+            return value if _TIMESTAMP.fullmatch(value) else "1970-01-01T00:00:00Z"
+        if k == "timezone":
+            return value if _TIMEZONE.fullmatch(value) else "UTC"
+        if k == "scope":
+            return value if _SCOPE.fullmatch(value) else self._placeholder(value)
+        if k in _ENUM_KEYS:
+            return value if _ENUM.fullmatch(value) else self._placeholder(value)
+        return self._placeholder(value)
 
     def _join(self, url: str) -> str:
         host = (urlsplit(url).hostname or "").lower()
@@ -246,8 +317,7 @@ class Sanitiser:
                 return f"https://join.example.invalid/synthetic-{n}"
 
     def _text(self, text: str) -> str:
-        if re.match(r"https?://", text):
-            return self._url(text)
+        """Addresses, tokens and ids inside a string that is allowed to hold them."""
         text = _JWT.sub(lambda _: self.id_token(), text)
         text = _ADDRESS.sub(self._address, text)
         text = _GUID.sub(self._guid, text)
@@ -273,21 +343,36 @@ class Sanitiser:
         return f"synthetic-opaque-{self._n('run', match.group())}"
 
     def _url(self, url: str) -> str:
+        """A position link: vendor host kept, path words kept, ids and tokens replaced."""
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
         if host in _JOIN_HOSTS:
             return self._join(url)
         if host not in _API_HOSTS:
             return f"https://links.example.invalid/synthetic-{self._n('link', url)}"
-        path = "/".join(quote(self._text(unquote(s)), safe="=$@:") for s in parts.path.split("/"))
+        segments = parts.path.split("/")
+        path: list[str] = []
+        for i, segment in enumerate(segments):
+            if segment in _PATH_WORDS:
+                path.append(segment)
+            elif i > 0 and segments[i - 1] == "calendars":
+                path.append(f"AAMkAGExampleCalendar{self._n('calendar', segment)}=")
+            else:
+                path.append(f"synthetic-segment-{self._n('segment', segment)}")
         query = "&".join(
             self._query(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
         )
-        return f"{parts.scheme}://{host}{path}" + (f"?{query}" if query else "")
+        return f"{parts.scheme}://{host}{'/'.join(path)}" + (f"?{query}" if query else "")
 
     def _query(self, key: str, value: str) -> str:
         kind = _TOKEN_KEYS.get(key.lower())
-        new = f"synthetic-{kind}-{self._n(key.lower(), value)}" if kind else self._text(value)
+        if kind:
+            new = f"synthetic-{kind}-{self._n(key.lower(), value)}"
+        elif key.lower() in _QUERY_KEYS and (_TIMESTAMP.fullmatch(value) or value.isdigit()):
+            new = value
+        else:
+            new = f"synthetic-value-{self._n('query', value)}"
+        key = key if _KEY.fullmatch(key) else "synthetic-key"
         return f"{key}={quote(new, safe='$-_.~:+,=')}"
 
 
@@ -299,6 +384,11 @@ class RecordingRefused(Exception):
 
 
 _NAME = re.compile(r"[a-z0-9_]+")
+
+
+def render(recording: Mapping[str, Any]) -> str:
+    """The exact text a recording is written as (and scanned as)."""
+    return json.dumps(dict(recording), indent=2, ensure_ascii=False) + "\n"
 
 
 def write_recordings(
@@ -321,7 +411,7 @@ def write_recordings(
         target = (folder / f"{name}.json").resolve()
         if target.parent != folder or not folder.is_relative_to(root.resolve()):
             raise RecordingRefused("A recording must stay inside the recordings folder.")
-        text = json.dumps(dict(recording), indent=2, ensure_ascii=False) + "\n"
+        text = render(recording)
         texts[target] = text
         problems.extend(f"{name}: {f.kind} at offset {f.offset}" for f in scan_text(text))
     if problems:

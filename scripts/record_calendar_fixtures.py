@@ -12,6 +12,10 @@ uses, and only then writes `tests/providers/calendar/recordings/<vendor>/<name>.
 `--write` nothing is written. It refuses to write anything the scan flags, and never writes
 outside the recordings folder. It prints names and counts only, never a value.
 
+A first read that spans several pages records only its last page: it carries the next-sync
+position (`nextSyncToken` / `@odata.deltaLink`), so it is a valid `first_sync`, but the earlier
+pages are not kept.
+
 Recorded: `token`, `me` (Microsoft), `calendars`, `first_sync`, `empty_delta`. The other
 recordings (declined, all-day, recurring, problems, ...) stay hand-built.
 """
@@ -42,6 +46,7 @@ from tests.providers.calendar.recording_hygiene import (  # noqa: E402
     RECORDINGS_ROOT,
     RecordingRefused,
     Sanitiser,
+    render,
     scan_text,
     write_recordings,
 )
@@ -202,7 +207,7 @@ def main(
     for found in credentials:
         try:
             prepared = prepare(record(found, transport=transport))
-            problems = [f.kind for name in prepared for f in scan_text(str(prepared[name]))]
+            problems = [f.kind for name in prepared for f in scan_text(render(prepared[name]))]
             if problems:
                 print(
                     f"{found.vendor}: refused, the scan flagged {len(problems)} item(s)",
