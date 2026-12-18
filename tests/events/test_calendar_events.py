@@ -127,6 +127,47 @@ def test_bus_notifier_is_a_change_notifier() -> None:
     assert notifier.notify.__name__ == "notify"
 
 
+def test_listeners_hear_every_area_after_its_event_is_published() -> None:
+    heard: list[tuple[ChangeArea, int]] = []
+
+    def tell(n: BusNotifier) -> None:
+        n.listen(lambda area: heard.append((area, 1)))
+        n.listen(lambda area: heard.append((area, 2)))
+        n.notify("agenda")
+        n.notify("reminders")
+
+    assert collect(tell) == [CalendarAgendaChanged(), SettingsChanged(area="reminders")]
+    assert heard == [("agenda", 1), ("agenda", 2), ("reminders", 1), ("reminders", 2)]
+
+
+def test_a_failing_listener_neither_raises_nor_stops_the_others(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    heard: list[ChangeArea] = []
+
+    def broken(area: ChangeArea) -> None:
+        raise RuntimeError("SECRET-listener-text")
+
+    def tell(n: BusNotifier) -> None:
+        n.listen(broken)
+        n.listen(heard.append)
+        n.notify("rules")
+
+    assert collect(tell) == [CalendarRulesChanged()]
+    assert heard == ["rules"]
+    assert "RuntimeError" in caplog.text
+    assert "SECRET-listener-text" not in caplog.text
+
+
+def test_an_unknown_area_reaches_no_listener() -> None:
+    heard: list[ChangeArea] = []
+    notifier = BusNotifier(EventBus())
+    notifier.listen(heard.append)
+    with pytest.raises(ValueError, match="area"):
+        notifier.notify("nope")  # pyright: ignore[reportArgumentType]
+    assert heard == []
+
+
 # --- A real sync service over a real bus. ---
 
 

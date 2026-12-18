@@ -471,15 +471,50 @@ class CalendarAccountService:
         if first is not None:
             raise first
 
+    def restored(self, previous: Collection[str]) -> None:
+        """The stored data was replaced by a backup (call it inside `paused`, after the swap).
+
+        Accounts of `previous` (the ids held before) that the restored data does not hold lose
+        their vault entries, and are retired first so that no refresh saves a token of them
+        again. Accounts it holds that were removed earlier in this run are reinstated: their
+        tokens may be saved again (they need a reconnect if their vault entries are gone). What
+        is kept in memory about accounts is dropped, and the UI is told. Never raises: what
+        fails is logged by type, and the next restore or delete-all tries again.
+        """
+        try:
+            now_held = {account.id for account in self._store.list_accounts()}
+        except Exception as error:
+            _log.warning(
+                "Calendar secrets were not tidied after a restore: %s.", type(error).__name__
+            )
+            return
+        for account_id in now_held:
+            with self._locks.lock_for(account_id):
+                self._locks.reinstate(account_id)
+        for account_id in sorted(set(previous) - now_held):
+            with self._locks.lock_for(account_id):
+                self._locks.retire(account_id)
+                try:
+                    self._secrets.remove_all(account_id)
+                except Exception as error:
+                    _log.warning(
+                        "Calendar account %s kept vault entries after a restore: %s.",
+                        account_id,
+                        type(error).__name__,
+                    )
+        with self._notes_lock:
+            self._notes.clear()
+        self._tell("accounts", "agenda")
+
     @contextmanager
     def paused(self) -> Generator[None]:
         """Keeps sign-ins, reconnects, removals and calendar choices out while the stored data
         is deleted or replaced. Waits for those under way; one asked for before the block ends
         is refused with `DataBeingReplaced`, and a sign-in that ends meanwhile stores nothing.
-        `remove_all` is for use inside it.
+        `remove_all` (delete-all) and `restored` (restore) are for use inside it.
 
-        Lock order: `ProviderService.paused` (see there), then this, then an account's lock,
-        then the database.
+        Lock order: `ProviderService.paused` (see there), then this, then `JobRunner.paused`;
+        within it an account's lock, then the database.
         """
         with self._gate:
             self._pauses += 1

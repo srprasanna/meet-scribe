@@ -36,6 +36,13 @@ class AccountLocks:
         with self._guard:
             self._retired.add(account_id)
 
+    def reinstate(self, account_id: str) -> None:
+        """Undo `retire`: a restored backup holds the account again. Called with its lock held,
+        while nothing else may change accounts (inside `CalendarAccountService.paused`).
+        """
+        with self._guard:
+            self._retired.discard(account_id)
+
     def is_retired(self, account_id: str) -> bool:
         with self._guard:
             return account_id in self._retired

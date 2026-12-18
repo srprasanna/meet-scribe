@@ -1020,3 +1020,70 @@ def test_tokens_of_other_accounts_are_untouched_by_a_removal(h: Harness) -> None
     assert (
         h.secrets.tokens(two) == before == StoredTokens(ACCESS, REFRESH, NOW + timedelta(hours=1))
     )
+
+
+# --- After a backup was restored (item 2.4). ---
+
+
+def test_restored_drops_the_vault_entries_of_accounts_the_backup_does_not_hold(h: Harness) -> None:
+    service = h.service()
+    gone = connect(h, service, values=WITH_SECRET)
+    kept = connect(h, service, address="second@example.com")
+    previous = [a.id for a in service.accounts()]
+    h.store.delete_account(gone)  # the restored data does not hold it
+    h.notifier.areas.clear()
+    with service.paused():
+        service.restored(previous)
+    assert vault_names(h, gone) == [None, None, None]
+    assert ACCOUNT_LOCKS.is_retired(gone)
+    assert vault_names(h, kept)[1] is not None  # its refresh token stays
+    assert not ACCOUNT_LOCKS.is_retired(kept)
+    assert h.notifier.areas == ["accounts", "agenda"]
+
+
+def test_restored_brings_back_an_account_removed_earlier_in_this_run(h: Harness) -> None:
+    service = h.service()
+    account_id = connect(h, service)
+    account = h.store.get_account(account_id)
+    assert account is not None
+    service.remove(account_id)
+    assert ACCOUNT_LOCKS.is_retired(account_id)
+    h.store.add_account(  # the backup held it
+        account_id=account_id,
+        vendor_id=account.vendor_id,
+        address=account.address,
+        display_name=account.display_name,
+        client_id=account.client_id,
+        authority=account.authority,
+        registration_source="own",
+        now=NOW,
+    )
+    with service.paused():
+        service.restored([])
+    assert not ACCOUNT_LOCKS.is_retired(account_id)
+
+
+def test_restored_never_raises_and_logs_only_the_error_type(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = harness(db, vault=lambda vault: FailingRemove(vault, times=99))
+    service = h.service()
+    gone = connect(h, service)
+    vault = h.vault
+    assert isinstance(vault, FailingRemove)
+    vault.suffix = f"{gone}/refresh_token"
+    h.store.delete_account(gone)
+    with service.paused():
+        service.restored([gone])
+    assert "StoreLocked" in caplog.text
+    assert_clean_logs(caplog, None)
+
+
+def test_restored_with_unreadable_data_never_raises(
+    h: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = h.service()
+    h.store._db.close()  # pyright: ignore[reportPrivateUsage]
+    with service.paused():
+        service.restored(["0" * 32])
+    assert "were not tidied" in caplog.text
