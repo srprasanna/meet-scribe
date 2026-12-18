@@ -6,7 +6,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 
 - [x] 1.1 Add `ProviderKind.CALENDAR`, `OAuthSignIn`, `multi_account` and optional `tester` to `core/registry.py`; refuse declarations with both or neither of `fields` and `sign_in`. Satisfies: Calendar is a provider kind; A vendor can declare an OAuth sign-in. Verify: registry unit tests for valid, both, neither and duplicate ids; existing registry tests still pass.
 - [x] 1.2 Add `registration_for` with the built-in fallback hook and `registration_source`. Satisfies: A default app registration can be added later. Verify: tests with and without a declared default, and that no caller names the source.
-- [ ] 1.3 List calendar vendors through the existing vendors route and mention sign-in vs fields in the pydantic model; run `pnpm gen:api`. Satisfies: Vendors are listed by provider kind. Verify: server test lists a fake calendar vendor; `pnpm gen:api` leaves no diff.
+- [x] 1.3 List calendar vendors through the existing vendors route and mention sign-in vs fields in the pydantic model; run `pnpm gen:api`. Satisfies: Vendors are listed by provider kind. Verify: server test lists a fake calendar vendor; `pnpm gen:api` leaves no diff.
 
 ## 2. Storage
 
@@ -34,7 +34,7 @@ Requirement names refer to the specs in this change. Tests use fakes and recorde
 - [x] 5.1 Add `UrlOpener` and `BrowserOpener` ports in `core/ports.py`, with Windows (`os.startfile`) and Linux (`xdg-open`, URL as the only argument, timeout) implementations and fakes. Satisfies: Sign-in uses the system browser; Reminders offer Join & record. Verify: unit tests for both platforms with injected runners, including a failing opener.
 - [x] 5.2 Write `CalendarAccountService`: begin, status, cancel, reconnect (same address check), remove (ordered, retryable, finishes after restart), calendars and watch, states. Vault names `calendar/<account_id>/...`. Satisfies: Accounts are connected per vendor; An account can be reconnected; An account can be removed; The user chooses which calendars are watched. Verify: service tests with the fake vendor covering two accounts, same account twice, secret store failure, removal failure and retry.
 - [x] 5.3 Map every `VendorProblem` to a state and fixed text (admin approval names the three permissions; Google text mentions revoked or Testing mode). Satisfies: Sign-in and token failures are shown as clear states. Verify: tests assert text and that vendor error text never appears in state, logs or API output.
-- [ ] 5.4 Server routes and pydantic models for vendors, sign-ins, accounts, calendars, and `POST /calendar/setup-guide/open` (opens only the fixed guide address through `UrlOpener`; `open_failed` on error; Windows and Linux openers faked); run `pnpm gen:api`. Verify: server tests incl. masked client secret; generated schema committed.
+- [x] 5.4 Server routes and pydantic models for vendors, sign-ins, accounts, calendars, and `POST /calendar/setup-guide/open` (opens only the fixed guide address through `UrlOpener`; `open_failed` on error; Windows and Linux openers faked); run `pnpm gen:api`. Verify: server tests incl. masked client secret; generated schema committed.
 
 ## 6. Sync
 
