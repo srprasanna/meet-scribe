@@ -257,6 +257,11 @@ def test_the_problems_a_case_declares_are_known(case: ContractCase) -> None:
     assert all(methods and methods <= set(METHODS) for methods in case.problems.values())
 
 
+def test_every_case_declares_access_revoked(case: ContractCase) -> None:
+    """Without it the problem matrix could pass for a vendor that maps nothing."""
+    assert VendorProblem.ACCESS_REVOKED in case.problems
+
+
 METHODS = ("sign_in", "calendars", "sync", "calendars_refresh", "sync_refresh")
 
 
@@ -280,7 +285,7 @@ def test_each_problem_is_the_right_exception_with_its_problem_and_no_vendor_text
                 provider.sync(account, calendar, None, WINDOW)
     error = caught.value
     assert getattr(error, "problem", None) is problem
-    if problem is VendorProblem.RATE_LIMITED:
+    if problem is VendorProblem.RATE_LIMITED and case.retry_after_header:
         assert getattr(error, "retry_after", None) is not None
     for text in (str(error), repr(error), repr(error.args)):
         assert case.vendor_text not in text

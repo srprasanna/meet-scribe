@@ -35,8 +35,8 @@ def test_an_unknown_vendor_is_none() -> None:
     assert ProviderRegistry([]).get("fake-llm") is None
 
 
-def test_no_vendor_is_built_in_yet() -> None:
-    assert BUILTIN_VENDORS == ()
+def test_only_the_calendar_vendors_are_built_in_yet() -> None:
+    assert [v.id for v in BUILTIN_VENDORS] == ["microsoft"]
 
 
 def test_changing_a_returned_list_does_not_change_the_registry() -> None:

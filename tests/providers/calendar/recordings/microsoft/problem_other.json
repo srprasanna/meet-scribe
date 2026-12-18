@@ -1,0 +1,10 @@
+{
+  "status": 400,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": "ErrorInvalidRequest",
+      "message": "ms-vendor-text-that-must-not-surface"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "status": 429,
+  "headers": {
+    "Retry-After": "1"
+  },
+  "body": {
+    "error": {
+      "code": "TooManyRequests",
+      "message": "ms-vendor-text-that-must-not-surface"
+    }
+  }
+}

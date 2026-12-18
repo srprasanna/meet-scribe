@@ -16,6 +16,7 @@ declaration that is not valid is logged and left out.
 """
 
 from scribe.core.registry import VendorDeclaration
+from scribe.providers.calendar.microsoft import MICROSOFT
 
 # Every vendor the app offers, listed by hand (design D13).
-BUILTIN_VENDORS: tuple[VendorDeclaration, ...] = ()
+BUILTIN_VENDORS: tuple[VendorDeclaration, ...] = (MICROSOFT,)

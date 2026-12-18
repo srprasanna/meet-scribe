@@ -39,6 +39,7 @@ from tests.fakes.calendar_vendor import (
     fake_calendar_declaration,
     fake_calendar_transport,
 )
+from tests.providers.calendar.microsoft_case import MicrosoftCase
 
 NOW = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 
@@ -55,6 +56,8 @@ class ContractCase(Protocol):
     odd_id: str
     join_platform: Platform
     expects_join_url: bool
+    retry_after_header: bool
+    """The recorded rate-limit answers carry a `Retry-After` header."""
     problems: Mapping[VendorProblem, frozenset[str]]
 
     def make(
@@ -83,6 +86,7 @@ class FakeCase:
     odd_id = "odd-1"
     join_platform = Platform.TEAMS
     expects_join_url = True
+    retry_after_header = True
     problems: Mapping[VendorProblem, frozenset[str]] = {
         problem: frozenset(ALL_METHODS) for problem in VendorProblem if problem in FAKE_PROBLEMS
     }
@@ -100,5 +104,5 @@ class FakeCase:
         return fake_calendar_transport(scenario)
 
 
-# Tasks 11 and 12 append the Microsoft and Google cases here.
-CASES: list[ContractCase] = [FakeCase()]
+# Task 12 appends the Google case here.
+CASES: list[ContractCase] = [FakeCase(), MicrosoftCase()]

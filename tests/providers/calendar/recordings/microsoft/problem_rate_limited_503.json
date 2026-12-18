@@ -1,0 +1,12 @@
+{
+  "status": 503,
+  "headers": {
+    "Retry-After": "2"
+  },
+  "body": {
+    "error": {
+      "code": "ServiceNotAvailable",
+      "message": "ms-vendor-text-that-must-not-surface"
+    }
+  }
+}

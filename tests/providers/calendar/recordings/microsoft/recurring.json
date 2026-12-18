@@ -1,0 +1,118 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(event)",
+    "value": [
+      {
+        "@odata.etag": "W/\"etag-AAMkADocc1=\"",
+        "id": "AAMkADocc1=",
+        "subject": "Synthetic meeting AAMkADocc1=",
+        "iCalUId": "040000008200E00074C5B7101A82E008SERIES",
+        "isAllDay": false,
+        "isCancelled": false,
+        "start": {
+          "dateTime": "2026-12-18T10:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "end": {
+          "dateTime": "2026-12-18T10:30:00.0000000",
+          "timeZone": "UTC"
+        },
+        "responseStatus": {
+          "response": "accepted",
+          "time": "2026-12-10T08:00:00Z"
+        },
+        "organizer": {
+          "emailAddress": {
+            "name": "Example Organiser",
+            "address": "organiser@example.com"
+          }
+        },
+        "location": {
+          "displayName": "Conference room 1"
+        },
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Agenda</body></html>"
+        },
+        "onlineMeeting": null,
+        "seriesMasterId": "AAMkADmaster=",
+        "type": "occurrence"
+      },
+      {
+        "@odata.etag": "W/\"etag-AAMkADocc2=\"",
+        "id": "AAMkADocc2=",
+        "subject": "Synthetic meeting AAMkADocc2=",
+        "iCalUId": "040000008200E00074C5B7101A82E008SERIES",
+        "isAllDay": false,
+        "isCancelled": false,
+        "start": {
+          "dateTime": "2026-12-19T10:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "end": {
+          "dateTime": "2026-12-19T10:30:00.0000000",
+          "timeZone": "UTC"
+        },
+        "responseStatus": {
+          "response": "accepted",
+          "time": "2026-12-10T08:00:00Z"
+        },
+        "organizer": {
+          "emailAddress": {
+            "name": "Example Organiser",
+            "address": "organiser@example.com"
+          }
+        },
+        "location": {
+          "displayName": "Conference room 1"
+        },
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Agenda</body></html>"
+        },
+        "onlineMeeting": null,
+        "seriesMasterId": "AAMkADmaster=",
+        "type": "occurrence"
+      },
+      {
+        "@odata.etag": "W/\"etag-AAMkADocc3=\"",
+        "id": "AAMkADocc3=",
+        "subject": "Synthetic meeting AAMkADocc3=",
+        "iCalUId": "040000008200E00074C5B7101A82E008SERIES",
+        "isAllDay": false,
+        "isCancelled": false,
+        "start": {
+          "dateTime": "2026-12-20T10:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "end": {
+          "dateTime": "2026-12-20T10:30:00.0000000",
+          "timeZone": "UTC"
+        },
+        "responseStatus": {
+          "response": "accepted",
+          "time": "2026-12-10T08:00:00Z"
+        },
+        "organizer": {
+          "emailAddress": {
+            "name": "Example Organiser",
+            "address": "organiser@example.com"
+          }
+        },
+        "location": {
+          "displayName": "Conference room 1"
+        },
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Agenda</body></html>"
+        },
+        "onlineMeeting": null,
+        "seriesMasterId": "AAMkADmaster=",
+        "type": "occurrence"
+      }
+    ],
+    "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/calendars/AAMkAGExampleWorkCalendar=/calendarView/delta?$deltatoken=synthetic-token-1"
+  }
+}

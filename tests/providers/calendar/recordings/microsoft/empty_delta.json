@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(event)",
+    "value": [],
+    "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/calendars/AAMkAGExampleWorkCalendar=/calendarView/delta?$deltatoken=synthetic-token-1"
+  }
+}

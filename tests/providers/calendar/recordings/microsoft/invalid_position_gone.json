@@ -1,0 +1,10 @@
+{
+  "status": 410,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": "syncStateNotFound",
+      "message": "ms-vendor-text-that-must-not-surface"
+    }
+  }
+}
