@@ -23,9 +23,9 @@ ClientWith = Callable[..., tuple[TestClient, Services]]
 def client_with() -> Iterator[ClientWith]:
     """`client_with(root, **overrides)`: a client with the token set, over services whose data
     folder is `root` (none when `root` is None) and whose credential store is a fake.
-    `vendors` are the ones offered; `overrides` replace fields of the services. `calendar`, if
-    given, builds the calendar account service from the services (until the app wires one,
-    calendar routes answer `services_unavailable`).
+    `vendors` are the ones offered; `overrides` replace fields of the services. The app's own
+    calendar wiring is off unless `wire_calendar=True` is given: calendar routes then answer
+    `services_unavailable`, or use the account service `calendar` builds from the services.
     """
     built: list[Services] = []
 
@@ -37,7 +37,11 @@ def client_with() -> Iterator[ClientWith]:
     ) -> tuple[TestClient, Services]:
         env = {DATA_DIR_ENV: str(root)} if root else {}
         services = build_services(
-            env, emit=lambda line: None, backend=FakeBackend(), vendors=vendors
+            env,
+            emit=lambda line: None,
+            backend=FakeBackend(),
+            vendors=vendors,
+            wire_calendar=overrides.pop("wire_calendar", False),
         )
         # Never let a server test raise a real notification or open a real browser.
         defaults = {"sender": FakeNotifier(), "url_opener": FakeUrlOpener()}

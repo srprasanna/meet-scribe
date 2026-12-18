@@ -184,13 +184,15 @@ class ProviderService:
         that a job that will not stop refuses it with nothing deleted), and takes the others only
         afterwards. Operations take the database's lock while they hold it.
 
-        Calendar accounts are taken at the same point, right after this one:
-        `CalendarAccountService.paused` also waits on the credential store, and delete-all calls
-        its `remove_all` inside it. Within it, the order is: its `paused` gate, then one
-        calendar account's lock (`scribe.core.account_locks`; never two at once), then the
-        database. A token refresh takes only the account's lock, and holds it for its one
-        token request and the save. No account lock is held while telling the UI or starting a
-        sync, nor while reading from a vendor other than for a token refresh.
+        Calendar accounts are taken at the same point, right after this one and before
+        `JobRunner.paused`: `CalendarAccountService.paused` also waits on the credential store;
+        delete-all calls its `remove_all` inside it (after jobs are paused, before the vault is
+        emptied), and restore calls its `restored` inside it once the database lock is
+        released. Within it, the order is: its `paused` gate, then one calendar account's lock
+        (`scribe.core.account_locks`; never two at once), then the database. A token refresh
+        takes only the account's lock, and holds it for its one token request and the save. No
+        account lock is held while telling the UI or starting a sync, nor while reading from a
+        vendor other than for a token refresh.
         """
         with self._lock:
             self._pauses += 1

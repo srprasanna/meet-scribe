@@ -316,6 +316,10 @@ def test_no_database_is_made_beside_a_journal_that_remains(
 ) -> None:
     kept = write(root / "db" / f"scribe.db{suffix}")
     fail_removal(monkeypatch, kept)
+    # Removing calendar accounts reads the open database first, and SQLite would take the planted
+    # file for this database's own hot journal and consume it; a journal that really remains is
+    # one the removal below could not delete, which is what this test is about.
+    services.calendar_accounts = None
     result = delete_all(services)
     assert (result.ok, result.remaining) == (False, [f"db/scribe.db{suffix}"])
     # SQLite would play it into the new database.

@@ -225,10 +225,12 @@ def test_a_failing_sender_close_does_not_skip_the_rest_of_the_shutdown() -> None
 
     services = SimpleNamespace(
         events=Step("events"),
+        stop_calendar=Step("calendar", fail=True).stop,
         sender=Step("sender", fail=True),
         jobs=Step("jobs"),
+        close_calendar_http=Step("calendar client").stop,
         db=Step("db"),
     )
     logs = Step("logs")
     run._shut_down(cast(Services, services), cast(Any, logs))
-    assert closed == ["events", "sender", "jobs", "db", "logs"]
+    assert closed == ["events", "calendar", "sender", "jobs", "calendar client", "db", "logs"]

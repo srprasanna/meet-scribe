@@ -4,6 +4,7 @@ import contextlib
 import logging
 import os
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -14,27 +15,37 @@ from typing import get_args
 import httpx2
 
 import scribe
+from scribe.core.account_locks import ACCOUNT_LOCKS
 from scribe.core.calendar_accounts import CalendarAccountService
+from scribe.core.calendar_sync import CalendarSyncService
+from scribe.core.calendar_triggers import SCHEDULE_KEY, SyncTrigger
 from scribe.core.datadir import DataPaths, InstallType
 from scribe.core.meetings import MeetingService
 from scribe.core.onboarding import Onboarding
 from scribe.core.ports import (
+    ChangeArea,
     CredentialBackend,
     DataUnavailable,
     FolderOpener,
+    NetworkWatcher,
     NeverRecording,
     NotificationAction,
     NotificationSender,
+    PowerWatcher,
     RecordingState,
+    RedirectListener,
     StoreError,
     UrlOpener,
     Vault,
 )
 from scribe.core.providers import ProviderService
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.core.reminder_actions import ReminderActions
 from scribe.core.reminder_settings import ReminderSettings
+from scribe.core.reminders import ReminderScheduler, default_wait
 from scribe.core.rules import RuleService
 from scribe.core.shell_link import LineWriter, ShellLink
+from scribe.core.system_events import ClockGapDetector, SystemEvents
 from scribe.core.tray import TrayMenu
 from scribe.core.updates import AvailableUpdate, UpdateService, utc_now
 from scribe.events.bus import EventBus
@@ -42,6 +53,7 @@ from scribe.events.models import JobChanged, UpdateChanged
 from scribe.events.notifier import BusNotifier
 from scribe.jobs.base import JobKind
 from scribe.jobs.kinds import builtin_job_kinds
+from scribe.jobs.kinds.calendar_sync import KIND_ID as CALENDAR_SYNC
 from scribe.jobs.kinds.update_check import default_client
 from scribe.jobs.records import JobRecord
 from scribe.jobs.registry import JobRegistry
@@ -51,8 +63,12 @@ from scribe.logs.setup import LoggingHandle
 from scribe.notifications.categories import BUILTIN_CATEGORIES
 from scribe.notifications.service import NotificationService
 from scribe.providers import BUILTIN_VENDORS
+from scribe.providers._common.loopback import LoopbackListener
+from scribe.providers.calendar.base import CalendarProvider, provider_for
+from scribe.secrets.account_secrets import VaultAccountSecrets
 from scribe.secrets.keyring_backend import KeyringBackend
 from scribe.secrets.vault import KeyringVault
+from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database, DataState
 from scribe.storage.files import FileStore
 from scribe.storage.jobs import JobStore
@@ -68,6 +84,7 @@ from scribe.storage.restore import (
     swap_in,
 )
 from scribe.storage.wipe import DeleteRefused, DeleteResult, remove_data
+from scribe.system.events import UnavailableWatcher, default_watchers
 from scribe.system.notifications import default_sender
 from scribe.system.opener import SystemFolderOpener
 from scribe.system.urlopen import SystemUrlOpener
@@ -87,6 +104,19 @@ _DELETE_RECORDING = (
 )
 _DELETE_NO_FOLDER = "There is no data folder, so nothing was deleted."
 _CREDENTIALS_KEPT = "The stored credentials could not be removed."
+_EVENTS_START_WAIT_S = 12.0
+"""How long shutting down waits for the wake and network watchers to finish starting (each may
+take about 5 s); a start that ends later stops its own watchers."""
+_CALENDAR_AREAS: tuple[ChangeArea, ...] = ("accounts", "agenda", "rules", "reminders")
+
+
+def _calendar_client() -> httpx2.Client:
+    """The one client calendar providers share; they set a timeout on every request."""
+    return httpx2.Client(follow_redirects=False)
+
+
+def _loopback_listener(timeout_s: float) -> RedirectListener:
+    return LoopbackListener(timeout_s=timeout_s)
 
 
 def _log_show_window(page: str | None) -> None:
@@ -139,18 +169,30 @@ class Services:
     show_window: Callable[[str | None], None] = field(default=_log_show_window)
     """Asks the shell to show the window, on this page if given."""
     url_opener: UrlOpener = field(default_factory=SystemUrlOpener)
-    """Opens https addresses in the system browser (the setup guide; Task 34 hands it to the
-    calendar services too). Tests give a fake."""
+    """Opens https addresses in the system browser: the setup guide, sign-in pages and join
+    links (the calendar services get this one). Tests give a fake."""
     calendar_accounts: CalendarAccountService | None = None
-    """None until the app wires the calendar services (Task 34): calendar account routes then
-    answer `services_unavailable`. Tests give one built over these services."""
+    """Built with `wire_calendar`. Without it (and none given) calendar account routes answer
+    `services_unavailable`. Tests may give one built over these services."""
     meetings: MeetingService | None = None
-    """None until the app wires the calendar services (Task 34): the agenda and meeting routes
-    then answer `services_unavailable`. Tests give one over a store."""
+    """As `calendar_accounts`: the agenda and meeting routes. Tests may give one over a
+    store."""
     rules: RuleService | None = None
     """As `meetings`. The app makes one `RuleService`, which the sync uses too."""
     reminder_settings: ReminderSettings | None = None
     """As `meetings`: the reminder lead time routes."""
+    wire_calendar: bool = False
+    """Build the calendar services in `__post_init__` (`build_services` does): then the four
+    fields above are built here, over these services, and given values are replaced. Off, they
+    stay as given (tests give their own, or none)."""
+    calendar_http: Callable[[], httpx2.Client] = _calendar_client
+    """Makes the HTTP client calendar providers share (once); tests give one over a mock."""
+    listener_factory: Callable[[float], RedirectListener] = _loopback_listener
+    """Makes a sign-in's loopback listener, unstarted, with its timeout; tests give a fake."""
+    watchers: Callable[[], tuple[PowerWatcher, NetworkWatcher]] = default_watchers
+    """Makes this platform's wake and network watchers; tests give fakes."""
+    reminder_wait: Callable[[float, threading.Event], bool] = default_wait
+    """How the reminder thread waits between plans; tests give one they control."""
     updates: UpdateService = field(init=False)
     """Built from the fields above, so a copy made with `replace` follows them."""
     job_store: JobStore = field(init=False)
@@ -160,6 +202,19 @@ class Services:
     """Turns the core's change areas into events on `events`; calendar services take it."""
     notifications: NotificationService = field(init=False)
     """Built like `updates`; takes over the activation handler of `sender`."""
+    calendar_sync: CalendarSyncService | None = field(init=False, default=None)
+    """The calendar services built with `wire_calendar` (None without it): the sync the
+    `calendar.sync` job runs, the trigger that queues it, the reminder thread and its buttons,
+    and the wake and network events. `start_calendar` and `stop_calendar` run them."""
+    sync_trigger: SyncTrigger | None = field(init=False, default=None)
+    reminders: ReminderScheduler | None = field(init=False, default=None)
+    reminder_actions: ReminderActions | None = field(init=False, default=None)
+    system_events: SystemEvents | None = field(init=False, default=None)
+    _calendar_secrets: VaultAccountSecrets | None = field(init=False, default=None)
+    _http_lock: threading.Lock = field(init=False, default_factory=threading.Lock)
+    _http_client: httpx2.Client | None = field(init=False, default=None)
+    _events_stopping: threading.Event = field(init=False, default_factory=threading.Event)
+    _events_starter: threading.Thread | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         self.updates = UpdateService(
@@ -171,13 +226,6 @@ class Services:
             observer=_UpdateEvents(self),
         )
         self.job_store = JobStore(self.db)
-        self.jobs = JobRunner(
-            self.job_store,
-            JobRegistry(self._make_job_kinds()),
-            self.clock,
-            on_change=self._job_changed,
-        )
-
         self.notifier = BusNotifier(self.events)
         if self.sender is None:
             self.sender = default_sender(self.install_type)
@@ -190,6 +238,188 @@ class Services:
             redact=lambda text: self.redactor.redact(text, logging.INFO),
         )
         self.notifications.register_action(INSTALL_UPDATE, self._install_update)
+        store = CalendarStore(self.db) if self.wire_calendar else None
+        if store is not None:
+            self._wire_calendar_data(store)  # the sync service, which a job kind needs
+        self.jobs = JobRunner(
+            self.job_store,
+            JobRegistry(self._make_job_kinds()),
+            self.clock,
+            on_change=self._job_changed,
+        )
+        if store is not None:
+            self._wire_calendar_runtime(store)
+
+    # --- Calendar wiring. ---
+
+    def _wire_calendar_data(self, store: CalendarStore) -> None:
+        """The services over the calendar data. One of each: `RuleService`'s lock and the
+        account service's gate work only if there is exactly one, and the providers take the
+        account service's locks (`ACCOUNT_LOCKS`)."""
+        self._calendar_secrets = VaultAccountSecrets(self.vault)
+        self.calendar_accounts = CalendarAccountService(
+            self.registry,
+            store,
+            self._calendar_secrets,
+            self.vault,
+            self.url_opener,
+            self.calendar_provider,
+            self.notifier,
+            self.clock,
+            self._request_sync,
+            listener_factory=self.listener_factory,
+            account_locks=ACCOUNT_LOCKS,
+        )
+        self.meetings = MeetingService(store, self.notifier, self.clock)
+        self.rules = RuleService(store, self.meetings, self.notifier, self.clock)
+        self.reminder_settings = ReminderSettings(self.db, self.notifier)
+        self.calendar_sync = CalendarSyncService(
+            store,
+            self.calendar_accounts,
+            self.registry,
+            self.calendar_provider,
+            self.notifier,
+            self.clock,
+            auto_record=self.rules,
+        )
+
+    def _wire_calendar_runtime(self, store: CalendarStore) -> None:
+        """What runs: the sync trigger, the reminder thread and its buttons, wake and network."""
+        assert self.meetings is not None and self.rules is not None
+        assert self.reminder_settings is not None
+        self.sync_trigger = SyncTrigger(self.jobs, self.job_store, self.clock)
+        # The buttons poke the scheduler and the scheduler asks for the buttons: bound late.
+        self.reminder_actions = ReminderActions(
+            self.meetings,
+            store,
+            self.url_opener,
+            self.notifications,
+            self.clock,
+            self.notifier,
+            poke=self._poke_reminders,
+        )
+        self.reminders = ReminderScheduler(
+            store,
+            self.rules,
+            self.reminder_settings,
+            self.notifications,
+            self.clock,
+            self.reminder_wait,
+            action_handlers=self.reminder_actions.handlers_for,
+        )
+        # Any change to the agenda, rules, accounts or lead time can move a reminder.
+        self.notifier.listen(lambda _area: self._poke_reminders())
+        try:
+            power, network = self.watchers()
+        except Exception as error:  # the clock-gap fallback still notices a wake
+            log.warning("Wake and network watchers are not available: %s", type(error).__name__)
+            power, network = UnavailableWatcher(), UnavailableWatcher()
+        detector = ClockGapDetector(lambda: None, self.clock)  # SystemEvents takes it over
+        self.system_events = SystemEvents(power, network, detector, clock=self.clock)
+        self.system_events.on_wake(self._sync_everything)
+        self.system_events.on_wake(self._poke_reminders)  # "in progress" reminders after a wake
+        self.system_events.on_network(self._sync_everything)
+
+    def calendar_provider(self, vendor: VendorDeclaration) -> CalendarProvider:
+        """The provider of a calendar vendor, built per call over the shared client, with the
+        account service's locks. Raises `UnknownVendor` for a vendor with no provider class."""
+        if self._calendar_secrets is None or self.calendar_accounts is None:
+            raise RuntimeError("the calendar services are not wired")
+        return provider_for(
+            vendor,
+            self._shared_http(),
+            self._calendar_secrets,
+            self.clock,
+            account_locks=self.calendar_accounts.locks,
+        )
+
+    def _shared_http(self) -> httpx2.Client:
+        with self._http_lock:
+            if self._http_client is None:
+                self._http_client = self.calendar_http()
+            return self._http_client
+
+    def _request_sync(self, account_id: str | None) -> None:
+        if self.sync_trigger is not None:
+            self.sync_trigger(account_id)  # never raises
+
+    def _sync_everything(self) -> None:
+        self._request_sync(None)
+
+    def _poke_reminders(self) -> None:
+        if self.reminders is not None:
+            self.reminders.poke()
+
+    def start_calendar(self) -> None:
+        """At startup, before the job runner starts: finishes removals cut short by the last
+        exit (so that the first sync never sees them), starts the reminder thread (which plans
+        at once, so "in progress" reminders appear), and starts the wake and network watchers
+        on a thread of their own (each may take seconds; one that fails is logged and the
+        clock-gap fallback stays). Does nothing without `wire_calendar`."""
+        if self.calendar_accounts is None or self.reminders is None:
+            return
+        self.calendar_accounts.finish_removals()
+        self.reminders.start()
+        if self.system_events is not None and self._events_starter is None:
+            starter = threading.Thread(
+                target=self._start_system_events, name="scribe-system-events-start", daemon=True
+            )
+            self._events_starter = starter
+            starter.start()
+
+    def _start_system_events(self) -> None:
+        if self.system_events is None or self._events_stopping.is_set():
+            return
+        try:
+            self.system_events.start()
+        except Exception as error:  # a watcher must never stop the app
+            log.warning("Wake and network events could not start: %s", type(error).__name__)
+
+    def stop_calendar(self) -> None:
+        """At shutdown, before notifications and jobs stop: the watchers (waiting a little for
+        a start under way), the reminder thread, and every waiting sign-in with its listener.
+        Every step runs, whatever an earlier one raised."""
+        self._events_stopping.set()
+        steps: list[tuple[str, Callable[[], None]]] = [
+            ("wake and network events", self._stop_system_events),
+            ("reminders", self.reminders.stop if self.reminders else lambda: None),
+            (
+                "calendar sign-ins",
+                self.calendar_accounts.close if self.calendar_accounts else lambda: None,
+            ),
+        ]
+        for name, step in steps:
+            try:
+                step()
+            except Exception:
+                log.debug("Stopping %s failed", name, exc_info=True)
+
+    def _stop_system_events(self) -> None:
+        if self.system_events is None:
+            return
+        self.system_events.stop()
+        starter = self._events_starter
+        if starter is not None:
+            starter.join(timeout=_EVENTS_START_WAIT_S)
+        self.system_events.stop()  # a start that began after the first stop
+
+    def close_calendar_http(self) -> None:
+        """After the job runner stopped: no sync uses the client any more."""
+        with self._http_lock:
+            client, self._http_client = self._http_client, None
+        if client is not None:
+            client.close()
+
+    def tell_calendar_changed(self) -> None:
+        """After the stored data was deleted or replaced: the UI reads everything again, and
+        the reminders are planned again."""
+        if self.calendar_accounts is None:
+            return
+        for area in _CALENDAR_AREAS:
+            try:
+                self.notifier.notify(area)
+            except Exception as error:
+                log.debug("Telling about %s failed: %s", area, type(error).__name__)
 
     def announce_update(self, update: AvailableUpdate) -> None:
         """Tells the user an update is ready, once per version (the service sees to that)."""
@@ -221,6 +451,7 @@ class Services:
             feed_url=self.update_feed,
             app_version=scribe.__version__,
             http=lambda: self.http(),  # looked up late, so tests can replace it
+            calendar_sync=self.calendar_sync,
         )
 
     def schedule_jobs(self) -> None:
@@ -232,6 +463,12 @@ class Services:
         if self.updates_schedule_sync():
             # "At startup and every 24 hours": a stored rhythm must not skip the check at a start.
             self.jobs.make_due("updates.check", "default")
+        if self.sync_trigger is not None:
+            try:
+                self.sync_trigger.ensure_schedule()  # every 5 minutes, the first run now
+                self.jobs.enable_schedule(CALENDAR_SYNC, SCHEDULE_KEY)
+            except UnknownJobKind:
+                log.debug("No calendar sync is scheduled: the kind is not known")
 
     def updates_schedule_sync(self) -> bool:
         """Makes the update check run every 24 hours if automatic checks are on, else not at all.
@@ -274,8 +511,12 @@ def build_services(
     emit: Callable[[str], None] = _print_line,
     backend: CredentialBackend | None = None,
     vendors: Iterable[VendorDeclaration] | None = None,
+    *,
+    wire_calendar: bool = True,
 ) -> Services:
     """Never raises for an unusable data folder or database: the core still serves and reports it.
+
+    `wire_calendar=False` leaves the calendar services out (tests of other parts).
 
     The only place a vault, a provider service and the onboarding are built: each has a lock that
     works only if there is exactly one.
@@ -314,6 +555,7 @@ def build_services(
         Onboarding(db),
         show_window=shell.show,
         update_feed=env.get(UPDATE_FEED_ENV) or None,
+        wire_calendar=wire_calendar,
     )
 
 
@@ -338,47 +580,55 @@ def _open_data(paths: DataPaths, db: Database) -> str | None:
 def restore(services: Services, source: Path) -> None:
     """Replaces the database and files with those in the backup `source`.
 
-    Raises `RestoreRefused`, with nothing deleted. Waits for provider operations, which can wait
-    on the user to unlock the credential store, for running jobs to stop (refused if one does not
-    stop in time), for a backup and for files being saved; other restores, and other uses of the
-    data, wait for this one. Jobs run again on the restored data afterwards.
+    Raises `RestoreRefused`, with nothing deleted. Waits for provider operations and calendar
+    account operations, which can wait on the user to unlock the credential store, for running
+    jobs to stop (refused if one does not stop in time), for a backup and for files being saved;
+    other restores, and other uses of the data, wait for this one. Jobs run again on the
+    restored data afterwards.
+
+    Calendar accounts that the backup does not hold lose their vault entries, once the database
+    lock is released (the credential store may make that wait); accounts it holds keep theirs.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise refused("There is no data folder to restore a backup into.")
     refuse_if_recording(services.recording)  # a recording must not be waited for below
     refuse_if_inside(source, paths.root)  # before anything in there is removed
+    calendar = services.calendar_accounts
     with (
         services.providers.paused(),
+        _calendar_paused(calendar),
         _jobs_paused(services.jobs, refused),
-        services.onboarding.paused(),
-        files.paused(),
-        db.locked(),
     ):
-        if db.state is DataState.UNWRITABLE:
-            # Look again: it may be readable now, and hold what must not be restored over.
-            services.data_problem = _open_data(paths, db)
-        state, problem = db.state, db.problem
-        db.close()
-        swapped = False
-        try:
-            finish_earlier_restore(paths.root)
-            stage_restore(source, paths.root, state, services.recording)
-            refuse_if_recording(services.recording)
+        previous = _calendar_account_ids(calendar)
+        with services.onboarding.paused(), files.paused(), db.locked():
+            if db.state is DataState.UNWRITABLE:
+                # Look again: it may be readable now, and hold what must not be restored over.
+                services.data_problem = _open_data(paths, db)
+            state, problem = db.state, db.problem
+            db.close()
+            swapped = False
             try:
-                swap_in(paths.root, keep_damaged=state is not DataState.OK)
-            except Exception as error:
-                log.warning("The data could not be replaced: %s", type(error).__name__)
-                log.debug("Why the data could not be replaced", exc_info=True)
-                raise refused(NOT_SWAPPED) from None
-            swapped = True
-        finally:
-            services.data_problem = _open_data(paths, db)
-            # Damage found while running may not show when the database is opened again.
-            if not swapped and state is DataState.DAMAGED and db.state is DataState.OK:
-                db.mark_damaged(problem or "The database is damaged.")
+                finish_earlier_restore(paths.root)
+                stage_restore(source, paths.root, state, services.recording)
+                refuse_if_recording(services.recording)
+                try:
+                    swap_in(paths.root, keep_damaged=state is not DataState.OK)
+                except Exception as error:
+                    log.warning("The data could not be replaced: %s", type(error).__name__)
+                    log.debug("Why the data could not be replaced", exc_info=True)
+                    raise refused(NOT_SWAPPED) from None
+                swapped = True
+            finally:
+                services.data_problem = _open_data(paths, db)
+                # Damage found while running may not show when the database is opened again.
+                if not swapped and state is DataState.DAMAGED and db.state is DataState.OK:
+                    db.mark_damaged(problem or "The database is damaged.")
+        if calendar is not None:
+            calendar.restored(previous)  # still paused: no account comes or goes meanwhile
     # Locks are released: the restored data holds its own choice about update checks.
     services.updates_schedule_sync()
+    services.tell_calendar_changed()
     log.info("Backup restored")
 
 
@@ -390,20 +640,28 @@ def delete_all(services: Services) -> DeleteResult:
     stop in time), for a backup, a restore and files being saved. What cannot be removed is in
     the result.
 
-    Jobs are paused right after providers and before the credentials are removed, so that a job
-    that will not stop refuses the deletion with nothing deleted. A job never waits for the
-    credential store while the runner is paused: none is running.
+    Jobs are paused right after providers and calendar accounts and before the credentials are
+    removed, so that a job that will not stop (a calendar sync under way, say) refuses the
+    deletion with nothing deleted. A job never waits for the credential store while the runner is
+    paused: none is running. Calendar accounts are removed first (their rows and their
+    `calendar/*` vault entries, and no token of them is saved again), then every credential.
     """
     paths, files, db = services.paths, services.files, services.db
     if paths is None or files is None:
         raise DeleteRefused(_DELETE_NO_FOLDER)
     _refuse_delete_if_recording(services)  # a recording must not be waited for below
-    with services.providers.paused(), _jobs_paused(services.jobs, DeleteRefused):
+    calendar = services.calendar_accounts
+    with (
+        services.providers.paused(),
+        _calendar_paused(calendar),
+        _jobs_paused(services.jobs, DeleteRefused),
+    ):
         _refuse_delete_if_recording(services)
         # Before the other locks are taken: the credential store can make this wait without limit,
         # and requests must not be kept waiting for it (only jobs are, which run in the
-        # background). No save can put credentials back meanwhile, as providers stay paused until
-        # the data is gone too.
+        # background). No save can put credentials back meanwhile, as providers and calendar
+        # accounts stay paused until the data is gone too.
+        _remove_calendar_accounts(calendar)
         credentials_problem = _remove_credentials(services.vault)
         with services.onboarding.paused(), files.paused(), db.locked():
             state, problem = db.state, db.problem
@@ -416,6 +674,7 @@ def delete_all(services: Services) -> DeleteResult:
                 _start_afresh(services, paths, state, problem)
     # Locks are released: fresh data has the default choice about update checks.
     services.updates_schedule_sync()
+    services.tell_calendar_changed()
     # Counts only: the names of what remains say what meetings were.
     if remaining:
         log.warning("Delete all: %d items could not be removed", len(remaining))
@@ -438,6 +697,37 @@ def _jobs_paused(jobs: JobRunner, refusal: Callable[[str], Exception]) -> Genera
         except JobsBusy as busy:
             raise refusal(str(busy)) from None
         yield
+
+
+def _calendar_paused(
+    calendar: CalendarAccountService | None,
+) -> contextlib.AbstractContextManager[None]:
+    """`CalendarAccountService.paused`: right after `ProviderService.paused` (see there)."""
+    return calendar.paused() if calendar is not None else contextlib.nullcontext()
+
+
+def _calendar_account_ids(calendar: CalendarAccountService | None) -> list[str]:
+    """The ids of the stored accounts, or none if they cannot be read."""
+    if calendar is None:
+        return []
+    try:
+        return [account.id for account in calendar.accounts()]
+    except Exception as error:
+        log.warning("Calendar accounts could not be read: %s", type(error).__name__)
+        return []
+
+
+def _remove_calendar_accounts(calendar: CalendarAccountService | None) -> None:
+    """Inside `CalendarAccountService.paused`. What fails is logged by type: the vault and the
+    data are removed next anyway."""
+    if calendar is None:
+        return
+    try:
+        calendar.remove_all()
+    except Exception as error:
+        log.warning(
+            "Delete all: calendar accounts were not removed one by one: %s", type(error).__name__
+        )
 
 
 def _refuse_delete_if_recording(services: Services) -> None:

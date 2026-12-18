@@ -252,8 +252,12 @@ class JobRunner:
         made pending, before claiming goes on.
 
         Holds no lock during the block (a count, and a wait on `_idle`). Lock order, everywhere:
-        `ProviderService.paused`, this, `Onboarding.paused`, `FileStore.paused`,
-        `Database.locked`. It comes before `Onboarding.paused` because a job can be inside
+        `ProviderService.paused`, `CalendarAccountService.paused`, this, `Onboarding.paused`,
+        `FileStore.paused`, `Database.locked`. A calendar sync that records an account state
+        while the calendar accounts are paused has it dropped at once, so it still stops in
+        time; only one that began waiting for their gate just before the pause can be kept
+        until this times out, and the data operation is then refused, never deadlocked. It
+        comes before `Onboarding.paused` because a job can be inside
         `Onboarding.changing()`, which must be left to end before onboarding is paused; delete-all
         enters it before removing the credentials, so that a refusal leaves everything in place.
         The caller holds `ProviderService`'s lock for the whole pause, so a job kind must not
