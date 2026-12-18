@@ -92,8 +92,10 @@ def _event(
 def _apply(store: CalendarStore, events: list[SourceEvent], removed: list[str] = (), **kw):  # type: ignore[assignment]
     account = events[0].account_id if events else kw.pop("account", "acc1")
     calendar = events[0].calendar_id if events else kw.pop("calendar", "cal")
+    replace_all = kw.pop("replace_all", False)
+    window_start = kw.pop("window_start", NOW) if replace_all else None
     return store.apply_events(
-        account, calendar, events, removed, replace_all=kw.pop("replace_all", False)
+        account, calendar, events, removed, replace_all=replace_all, window_start=window_start
     )
 
 
@@ -236,7 +238,7 @@ def test_both_sources_differing_do_not_flip_flop(store: CalendarStore) -> None:
 def test_replace_all_drops_sources_missing_from_the_read(store: CalendarStore) -> None:
     _apply(store, [_event("keep", key="k1"), _event("gone", key="k2")])
     _apply(store, [_event("other", key="k3", calendar="cal2")])
-    summary = _apply(store, [_event("keep", key="k1")], replace_all=True)
+    summary = _apply(store, [_event("keep", key="k1")], replace_all=True, window_start=NOW)
     assert {m.dedupe_key for m in _all(store)} == {"k1", "k3"}
     assert len(summary.deleted) == 1
 
@@ -245,8 +247,74 @@ def test_an_empty_read_clears_the_calendar_only_with_replace_all(store: Calendar
     _apply(store, [_event("a", key="k1")])
     store.apply_events("acc1", "cal", [], [], replace_all=False)
     assert len(_all(store)) == 1
-    summary = store.apply_events("acc1", "cal", [], [], replace_all=True)
+    summary = store.apply_events("acc1", "cal", [], [], replace_all=True, window_start=NOW)
     assert _all(store) == [] and len(summary.deleted) == 1
+
+
+# --- A full read covers its window only: ended meetings before it stay (kept 7 days). ---
+
+
+def _ended(event_id: str, ended_ago: timedelta) -> SourceEvent:
+    """An event of acc1/cal that lasted an hour and ended `ended_ago` before NOW."""
+    return _event(event_id, key=f"k-{event_id}", start=NOW - ended_ago - timedelta(hours=1))
+
+
+def _keys(store: CalendarStore) -> set[str]:
+    meetings = store.list_meetings(NOW - timedelta(days=30), NOW + timedelta(days=30))
+    return {m.dedupe_key for m in meetings}
+
+
+def test_a_full_read_keeps_meetings_that_ended_before_its_window(store: CalendarStore) -> None:
+    _apply(store, [_ended("two", timedelta(days=2)), _ended("six", timedelta(days=6))])
+    summary = _apply(store, [], replace_all=True, window_start=NOW)
+    assert _keys(store) == {"k-two", "k-six"}
+    assert summary == ChangeSummary()
+
+
+def test_a_meeting_ended_eight_days_ago_is_left_to_prune(store: CalendarStore) -> None:
+    _apply(store, [_ended("eight", timedelta(days=8)), _ended("six", timedelta(days=6))])
+    _apply(store, [], replace_all=True, window_start=NOW)
+    assert _keys(store) == {"k-eight", "k-six"}
+    store.prune_ended(NOW - timedelta(days=7))
+    assert _keys(store) == {"k-six"}
+
+
+def test_a_full_read_removes_future_and_in_progress_meetings_it_lacks(
+    store: CalendarStore,
+) -> None:
+    in_progress = _event("now", key="k-now", start=NOW - timedelta(minutes=20))
+    future = _event("future", key="k-future", start=START)
+    kept = _event("kept", key="k-kept", start=START + timedelta(hours=2))
+    ended = _ended("ended", timedelta(days=2))
+    _apply(store, [in_progress, future, kept, ended])
+    summary = _apply(store, [kept], replace_all=True, window_start=NOW)
+    assert _keys(store) == {"k-kept", "k-ended"}
+    assert len(summary.deleted) == 2
+
+
+def test_an_empty_full_read_clears_only_meetings_in_its_window(store: CalendarStore) -> None:
+    _apply(store, [_event("future", key="k-future"), _ended("ended", timedelta(days=1))])
+    _apply(store, [_event("x", key="k-x", calendar="cal2")])
+    summary = _apply(store, [], replace_all=True, window_start=NOW)
+    assert _keys(store) == {"k-ended", "k-x"}
+    assert len(summary.deleted) == 1
+
+
+def test_a_meeting_ending_exactly_at_the_window_start_is_outside_it(store: CalendarStore) -> None:
+    _apply(store, [_ended("edge", timedelta(0))])
+    _apply(store, [], replace_all=True, window_start=NOW)
+    assert _keys(store) == {"k-edge"}
+
+
+def test_replace_all_needs_a_window_start(store: CalendarStore) -> None:
+    _apply(store, [_event("a", key="k1")])
+    with pytest.raises(ValueError, match="window"):
+        store.apply_events("acc1", "cal", [], [], replace_all=True)
+    with pytest.raises(ValueError, match="aware"):
+        store.apply_events(
+            "acc1", "cal", [], [], replace_all=True, window_start=datetime(2026, 12, 14)
+        )
+    assert _keys(store) == {"k1"}
 
 
 def test_claim_reminder_is_once_per_start(store: CalendarStore) -> None:
@@ -446,7 +514,9 @@ def test_a_skipped_meeting_cannot_be_claimed_even_if_its_state_is_pending(
 
 
 def test_events_of_an_unknown_account_are_not_written(store: CalendarStore) -> None:
-    summary = store.apply_events("gone", "cal", [_event(account="gone")], [], replace_all=True)
+    summary = store.apply_events(
+        "gone", "cal", [_event(account="gone")], [], replace_all=True, window_start=NOW
+    )
     assert summary == ChangeSummary()
     assert _all(store) == []
 
@@ -455,7 +525,7 @@ def test_events_of_an_account_being_removed_are_not_written(store: CalendarStore
     _apply(store, [_event("e1", account="a1", key="k1")])
     store.set_removing("a1")
     summary = store.apply_events(
-        "a1", "cal", [_event("e2", account="a1", key="k2")], [], replace_all=True
+        "a1", "cal", [_event("e2", account="a1", key="k2")], [], replace_all=True, window_start=NOW
     )
     assert summary == ChangeSummary()
     assert [m.dedupe_key for m in _all(store)] == ["k1"]
@@ -473,7 +543,12 @@ def test_events_of_a_deleted_account_are_not_written(store: CalendarStore) -> No
 
 def test_events_of_a_calendar_never_watched_are_not_written(store: CalendarStore) -> None:
     summary = store.apply_events(
-        "a1", "unknown-cal", [_event(account="a1", calendar="unknown-cal")], [], replace_all=True
+        "a1",
+        "unknown-cal",
+        [_event(account="a1", calendar="unknown-cal")],
+        [],
+        replace_all=True,
+        window_start=NOW,
     )
     assert summary == ChangeSummary()
     assert _all(store) == []
@@ -487,7 +562,12 @@ def test_events_of_a_calendar_unwatched_during_a_sync_are_not_written(
     store.set_watched("a1", ["cal"])  # the sync read cal2 before this; it writes after
     assert _all(store) == []
     summary = store.apply_events(
-        "a1", "cal2", [_event("e1", account="a1", calendar="cal2", key="k1")], [], replace_all=True
+        "a1",
+        "cal2",
+        [_event("e1", account="a1", calendar="cal2", key="k1")],
+        [],
+        replace_all=True,
+        window_start=NOW,
     )
     store.set_position("a1", "cal2", "tok-2", "delta", NOW)
     assert summary == ChangeSummary()

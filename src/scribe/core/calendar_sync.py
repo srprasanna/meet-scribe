@@ -5,12 +5,11 @@ changed since the saved position (or for the whole window), and write what it fo
 with the new position in one transaction. A full read replaces the calendar's events; anything
 else is applied as changes.
 
-Window: `[now, now + 14 days]`, its start moved back to the earliest start of a stored meeting of
-that calendar that is still in progress, but never more than `IN_PROGRESS_LOOKBACK` before now.
-The vendors read by overlap (an event is in the window if any part of it is), so in-progress
-meetings are read anyway; the wider start only guards a vendor that would filter by start from
-dropping them in a full read. Meetings that ended more than `PRUNE_AFTER` ago are pruned after
-every run.
+Window: `[now, now + 14 days]`. The vendors read by overlap (an event is in the window if any
+part of it is: Microsoft `calendarView`, Google `timeMin` against the end), so meetings still in
+progress are read too. A full read replaces only the calendar's meetings in that window (ending
+after its start): meetings that ended stay until they are pruned, `PRUNE_AFTER` after their end,
+after every run.
 
 Positions: a delta position is used only while the window it was made for still covers the
 current one to within a day (`synced_through`, the window end of the last full read, plus one
@@ -44,7 +43,6 @@ from scribe.core.calendar_types import (
     AccountRecord,
     AccountState,
     ChangeSummary,
-    MeetingRecord,
     NewPosition,
     SourceEvent,
     SyncResult,
@@ -62,7 +60,7 @@ from scribe.core.ports import (
 from scribe.core.registry import ProviderKind, ProviderRegistry, VendorDeclaration
 
 __all__ = [
-    "IN_PROGRESS_LOOKBACK",
+    "MAX_RETRY_DELAY",
     "POSITION_DRIFT",
     "PRUNE_AFTER",
     "WINDOW_DAYS",
@@ -77,8 +75,8 @@ _log = logging.getLogger(__name__)
 
 WINDOW_DAYS = 14
 """The agenda covers meetings starting up to this many days ahead."""
-IN_PROGRESS_LOOKBACK = timedelta(days=7)
-"""How far before now the window may start to cover a meeting still in progress."""
+MAX_RETRY_DELAY = timedelta(hours=1)
+"""A vendor's `Retry-After` longer than this is shortened to it."""
 POSITION_DRIFT = timedelta(days=1)
 """How far the window may move past the one a delta position was made for."""
 PRUNE_AFTER = timedelta(days=7)
@@ -112,8 +110,6 @@ class SyncStore(Protocol):
 
     def list_calendars(self, account_id: str) -> list[WatchedCalendar]: ...
 
-    def list_meetings(self, start: datetime, end: datetime) -> list[MeetingRecord]: ...
-
     def apply_events(
         self,
         account_id: str,
@@ -122,6 +118,7 @@ class SyncStore(Protocol):
         removed_event_ids: Collection[str],
         *,
         replace_all: bool,
+        window_start: datetime | None = None,
         now: datetime | None = None,
         expected_position: str | None = ...,
         position: NewPosition | None = None,
@@ -269,7 +266,6 @@ class CalendarSyncService:
             return _AccountRun(_Outcome.FAILED)
         provider = self._make_provider(vendor)
         calendars = [c for c in self._store.list_calendars(account_id) if c.watched]
-        in_progress = self._store.list_meetings(now, now) if calendars else []
 
         changed: set[str] = set()
         failed = interrupted = False
@@ -278,8 +274,10 @@ class CalendarSyncService:
                 if _is_set(cancelled):
                     interrupted = True
                     break
+                # Anything but a vendor failure (a store or vault error) ends the account's run
+                # here, its other calendars untried; `_run` counts it as failed.
                 try:
-                    summary = self._calendar(provider, account, calendar, now, in_progress)
+                    summary = self._calendar(provider, account, calendar, now, cancelled)
                 except VendorFailed as error:
                     _log.info(
                         "A calendar of account %s could not be read: %s.",
@@ -288,6 +286,9 @@ class CalendarSyncService:
                     )
                     failed = True
                     continue
+                if summary is None:
+                    interrupted = True
+                    break
                 changed |= summary.changed | summary.deleted
         except _Stop:
             failed = True
@@ -322,11 +323,12 @@ class CalendarSyncService:
         account: AccountRecord,
         calendar: WatchedCalendar,
         now: datetime,
-        in_progress: Sequence[MeetingRecord],
-    ) -> ChangeSummary:
-        """Read one calendar and write what was read. Raises `VendorFailed` (try the account's
-        other calendars) or `_Stop` (an account-wide failure, recorded)."""
-        window = _window(now, account.id, calendar.calendar_id, in_progress)
+        cancelled: threading.Event | None,
+    ) -> ChangeSummary | None:
+        """Read one calendar and write what was read; None if cancelled before the write.
+        Raises `VendorFailed` (try the account's other calendars) or `_Stop` (an account-wide
+        failure, recorded)."""
+        window = Window(start=now, end=now + timedelta(days=WINDOW_DAYS))
         started_from = calendar.position
         position = started_from
         if position is not None and (
@@ -343,10 +345,13 @@ class CalendarSyncService:
             _log.info("Calendar account %s could not be reached: %s.", account.id, _code(error))
             if error.retry_after is not None:
                 with self._lock:
-                    self._not_before[account.id] = now + timedelta(seconds=error.retry_after)
+                    delay = min(error.retry_after, MAX_RETRY_DELAY.total_seconds())
+                    self._not_before[account.id] = now + timedelta(seconds=delay)
             self._set_state(account, AccountState.UNREACHABLE)
             raise _Stop from None
 
+        if _is_set(cancelled):
+            return None  # stop before writing: what was read is read again next time
         if result.full:
             new: NewPosition | None = NewPosition(
                 result.position, _kind(result.position), through=window.end
@@ -361,6 +366,7 @@ class CalendarSyncService:
             result.events,
             result.removed_event_ids,
             replace_all=result.full,
+            window_start=window.start,
             now=now,
             expected_position=started_from,
             position=new,
@@ -399,20 +405,6 @@ class CalendarSyncService:
             self._notifier.notify(area)
         except Exception as error:
             _log.warning("A calendar change was not announced: %s.", type(error).__name__)
-
-
-def _window(
-    now: datetime, account_id: str, calendar_id: str, in_progress: Sequence[MeetingRecord]
-) -> Window:
-    """`[now, now + 14 days]`, starting earlier for this calendar's meetings in progress."""
-    start = now
-    for meeting in in_progress:
-        if meeting.start_utc < start and any(
-            s.account_id == account_id and s.calendar_id == calendar_id for s in meeting.sources
-        ):
-            start = meeting.start_utc
-    start = max(start, now - IN_PROGRESS_LOOKBACK)
-    return Window(start=start, end=now + timedelta(days=WINDOW_DAYS))
 
 
 def _kind(position: str | None) -> str | None:

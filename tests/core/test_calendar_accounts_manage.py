@@ -676,6 +676,7 @@ def sync_once(h: Harness, account_id: str, out: list[object]) -> None:
                 result.events,
                 result.removed_event_ids,
                 replace_all=result.full,
+                window_start=WINDOW.start,
             )
         )
     except Exception as error:

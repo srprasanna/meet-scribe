@@ -136,6 +136,7 @@ def test_events_and_their_position_are_written_together(store: CalendarStore) ->
         [_event()],
         [],
         replace_all=True,
+        window_start=NOW,
         now=NOW,
         expected_position=None,
         position=NewPosition("tok", "delta", through=LATER),
@@ -198,7 +199,9 @@ def test_a_delta_read_before_an_unwatch_cannot_overwrite_the_cleared_position(
 ) -> None:
     """The race: a sync reads from `tok`; the user unwatches (clearing it) and watches again;
     the sync then writes. The re-watched calendar must still be read in full next time."""
-    store.apply_events(ACCOUNT, CAL, [_event("e1", "k1")], [], replace_all=True, now=NOW)
+    store.apply_events(
+        ACCOUNT, CAL, [_event("e1", "k1")], [], replace_all=True, window_start=NOW, now=NOW
+    )
     store.set_position(ACCOUNT, CAL, "tok", "delta", LATER)
     store.set_watched(ACCOUNT, [])
     store.set_watched(ACCOUNT, [CAL])
@@ -219,10 +222,12 @@ def test_a_delta_read_before_an_unwatch_cannot_overwrite_the_cleared_position(
 
 
 def test_a_replace_all_of_a_stale_read_deletes_nothing(store: CalendarStore) -> None:
-    store.apply_events(ACCOUNT, CAL, [_event("e1", "k1")], [], replace_all=True, now=NOW)
+    store.apply_events(
+        ACCOUNT, CAL, [_event("e1", "k1")], [], replace_all=True, window_start=NOW, now=NOW
+    )
     store.set_position(ACCOUNT, CAL, "tok-newer", "delta", LATER)
     summary = store.apply_events(
-        ACCOUNT, CAL, [], [], replace_all=True, now=NOW, expected_position=None
+        ACCOUNT, CAL, [], [], replace_all=True, window_start=NOW, now=NOW, expected_position=None
     )
     assert summary == ChangeSummary()
     assert _keys(store) == ["k1"]

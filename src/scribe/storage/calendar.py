@@ -480,6 +480,7 @@ class CalendarStore:
         removed_event_ids: Collection[str],
         *,
         replace_all: bool,
+        window_start: datetime | None = None,
         now: datetime | None = None,
         expected_position: str | _Unchecked | None = UNCHECKED,
         position: NewPosition | None = None,
@@ -489,12 +490,15 @@ class CalendarStore:
         Events with the same dedupe key and start are one meeting, whichever account or calendar
         supplies them. A source whose event now has another key or start leaves its old meeting
         (deleted when it has no source left) and joins the new one; a meeting that is only its
-        event, and moves, keeps its id but loses the user's choices. With `replace_all` this
-        calendar's sources not in `upserts` are removed first. Where several sources describe one
-        meeting, the lowest (account, calendar, event) one sets the title and times, so two
-        differing calendars do not overwrite each other on every sync. Nothing is written for a
-        calendar that is not watched, or an account that is gone or being removed (checked in the
-        same transaction as the writes).
+        event, and moves, keeps its id but loses the user's choices. With `replace_all` (a full
+        read of a window starting at `window_start`, required then) this calendar's sources not in
+        `upserts` are removed first, but only those of meetings in the window (ending after
+        `window_start`): a read starting now does not report meetings that ended, which stay
+        until `prune_ended` removes them. A meeting in progress is in the window. Where several
+        sources describe one meeting, the lowest (account, calendar, event) one sets the title and
+        times, so two differing calendars do not overwrite each other on every sync. Nothing is
+        written for a calendar that is not watched, or an account that is gone or being removed
+        (checked in the same transaction as the writes).
 
         `expected_position` is the stored position the read started from: when given, nothing is
         written (an empty summary) unless the calendar's position is still that one, so that a
@@ -505,6 +509,9 @@ class CalendarStore:
         if through is not None:
             _text(through)  # refuses a naive time before any write
         stamp = _text(now or datetime.now(UTC))
+        if replace_all and window_start is None:
+            raise ValueError("a full read needs its window start")
+        low = None if window_start is None else _text(window_start)
         prepared = {
             e.event_id: (e, _text(e.start), _fields(e)) for e in upserts
         }  # the last of an event id wins; refuses naive times before any write
@@ -522,8 +529,14 @@ class CalendarStore:
                 _save_position(session, account_id, calendar_id, position)
             lost: set[str] = set()  # meetings that lost a source
             gained: set[str] = set()  # meetings that gained or were rewritten
-            if replace_all:
-                every = set(session.scalars(select(MeetingSourceRow.event_id).where(*mine)))
+            if low is not None and replace_all:
+                every = set(
+                    session.scalars(
+                        select(MeetingSourceRow.event_id)
+                        .join(MeetingRow, MeetingRow.id == MeetingSourceRow.meeting_id)
+                        .where(*mine, MeetingRow.end_utc > low)
+                    )
+                )
                 removed |= every - prepared.keys()
             for part in _chunks(sorted(removed)):
                 match = (*mine, MeetingSourceRow.event_id.in_(part))

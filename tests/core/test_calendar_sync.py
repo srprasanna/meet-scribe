@@ -20,7 +20,7 @@ import pytest
 
 from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.calendar_sync import (
-    IN_PROGRESS_LOOKBACK,
+    MAX_RETRY_DELAY,
     PRUNE_AFTER,
     WINDOW_DAYS,
     CalendarSyncService,
@@ -30,8 +30,10 @@ from scribe.core.calendar_types import (
     AccountRecord,
     AccountState,
     CalendarInfo,
+    MarkedBy,
     MeetingRecord,
     Platform,
+    RemindState,
     SourceEvent,
     SyncResult,
     VendorProblem,
@@ -280,7 +282,8 @@ def test_a_first_sync_reads_the_whole_window_and_saves_the_position(w: World) ->
     assert w.h.notifier.areas == ["agenda"]
 
 
-def test_the_window_starts_at_the_earliest_meeting_still_in_progress(w: World) -> None:
+def test_the_window_starts_now_even_with_a_meeting_in_progress(w: World) -> None:
+    """Both vendors read by overlap: a meeting in progress overlaps a window starting now."""
     account_id = add_account(w)
     started = NOW - timedelta(hours=3)
     synced_once(w, account_id, ev(account_id, "long", start=started, minutes=4 * 60))
@@ -289,19 +292,37 @@ def test_the_window_starts_at_the_earliest_meeting_still_in_progress(w: World) -
     w.sync.sync_all()
 
     (call,) = w.script.calls
-    assert call.window.start == started
-    assert call.window.end == w.h.now + timedelta(days=WINDOW_DAYS)
+    assert call.window == Window(start=w.h.now, end=w.h.now + timedelta(days=WINDOW_DAYS))
 
 
-def test_the_window_reaches_back_at_most_the_in_progress_lookback(w: World) -> None:
+@pytest.mark.parametrize("drift", [True, False], ids=["window-drift", "invalid-position"])
+def test_a_full_read_keeps_recently_ended_meetings_and_drops_missing_ones_in_its_window(
+    w: World, drift: bool
+) -> None:
+    """The full read follows a window that moved on (R25), or a position the vendor refused
+    (the provider then reads the window in full)."""
     account_id = add_account(w)
-    started = NOW - IN_PROGRESS_LOOKBACK - timedelta(days=3)
-    synced_once(w, account_id, ev(account_id, "conf", start=started, minutes=12 * 24 * 60))
+    synced_once(w, account_id)
+    read_at = NOW + timedelta(days=1, minutes=1) if drift else NOW
+    ended = [
+        ev(account_id, f"ended-{days}", start=read_at - timedelta(days=days, hours=1))
+        for days in (2, 6)
+    ]
+    w.h.store.apply_events(account_id, "cal-1", ended, [], replace_all=False, now=NOW)
+    in_progress = ev(account_id, "now", start=NOW - timedelta(minutes=10), minutes=60 * 24 * 2)
+    future = ev(account_id, "future", start=NOW + timedelta(days=3))
+    kept = ev(account_id, "kept", start=NOW + timedelta(days=4))
+    w.script.add(account_id, "cal-1", delta(in_progress, future, kept))
+    w.sync.sync_all()
+    assert keys(w) == {"uid-ended-2", "uid-ended-6", "uid-now", "uid-future", "uid-kept"}
+    w.h.now = read_at
+    w.script.add(account_id, "cal-1", full(kept, position="pos-full"))
 
     w.sync.sync_all()
 
-    (call,) = w.script.calls
-    assert call.window.start == NOW - IN_PROGRESS_LOOKBACK
+    assert w.script.calls[-1].position == (None if drift else "pos-2")
+    assert keys(w) == {"uid-ended-2", "uid-ended-6", "uid-kept"}
+    assert calendar_of(w, account_id).position == "pos-full"
 
 
 def test_a_meeting_in_progress_survives_a_full_read_that_reports_it(w: World) -> None:
@@ -504,7 +525,12 @@ def test_a_moved_event_takes_its_new_time_and_clears_the_skip(w: World) -> None:
     account_id = add_account(w)
     synced_once(w, account_id, ev(account_id, "e1"))
     (meeting,) = meetings(w)
-    w.h.store.set_skipped(meeting.id, True)
+    assert w.h.store.snooze(meeting.id, SOON - timedelta(minutes=1))
+    assert w.h.store.set_mark(meeting.id, True, MarkedBy.USER)
+    assert w.h.store.set_skipped(meeting.id, True)
+    marked = w.h.store.get_meeting(meeting.id)
+    assert marked is not None and marked.skipped and marked.marked_for_recording
+    assert marked.snooze_until is not None
     later = SOON + timedelta(hours=3)
     w.script.add(account_id, "cal-1", delta(ev(account_id, "e1", start=later)))
 
@@ -512,7 +538,9 @@ def test_a_moved_event_takes_its_new_time_and_clears_the_skip(w: World) -> None:
 
     (moved,) = meetings(w)
     assert moved.start_utc == later and moved.skipped is False
-    assert moved.remind_state.value == "pending"
+    assert moved.remind_state is RemindState.PENDING
+    assert moved.snooze_until is None and moved.reminded_for_start_utc is None
+    assert moved.marked_for_recording is False and moved.marked_by is MarkedBy.USER
 
 
 def test_declined_in_one_account_and_accepted_in_another_stays(w: World) -> None:
@@ -719,6 +747,22 @@ def test_a_long_retry_delay_is_honoured(w: World) -> None:
     assert len(w.script.calls) == 2
 
 
+def test_a_huge_retry_delay_is_capped_at_an_hour(w: World) -> None:
+    account_id = add_account(w)
+    w.script.add(
+        account_id,
+        "cal-1",
+        problem(VendorUnreachable, VendorProblem.RATE_LIMITED, retry_after=1e300),
+    )
+    w.sync.sync_all()
+
+    w.h.now = NOW + MAX_RETRY_DELAY - timedelta(seconds=1)
+    assert w.sync.sync_all() == SyncReport(0, 0, False)
+    w.h.now = NOW + MAX_RETRY_DELAY
+    assert w.sync.sync_all().accounts_synced == 1
+    assert timedelta(hours=1) == MAX_RETRY_DELAY
+
+
 def test_an_unexpected_error_of_one_account_does_not_stop_the_next(w: World) -> None:
     broken = add_account(w, "first@example.com")
     other = add_account(w, "second@example.com")
@@ -773,7 +817,7 @@ def test_a_raising_notifier_does_not_fail_the_sync(w: World) -> None:
 # --- Cancelling and running once at a time. ---
 
 
-def test_cancelling_stops_between_calendars(w: World) -> None:
+def test_cancelling_stops_between_calendars_and_before_writing_a_read(w: World) -> None:
     account_id = add_account(w, calendars=("cal-1", "cal-2"))
     cancelled = threading.Event()
 
@@ -786,8 +830,9 @@ def test_cancelling_stops_between_calendars(w: World) -> None:
     report = w.sync.sync_all(cancelled)
 
     assert [c.calendar_id for c in w.script.calls] == ["cal-1"]
-    assert keys(w) == {"uid-c1"}  # the calendar under way was written whole
-    assert report.changed is True and report.accounts_synced == 0
+    # A read that ends after the cancel is not written: the run stops before any write.
+    assert keys(w) == set() and calendar_of(w, account_id).position is None
+    assert report == SyncReport(0, 0, False)
     account = w.h.store.get_account(account_id)
     assert account is not None and account.last_sync_at is None
 
