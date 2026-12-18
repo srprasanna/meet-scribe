@@ -19,8 +19,8 @@ Rules, deliberately tight (everything allowed is something the hand-built record
 
 import base64
 import binascii
-import json
 import datetime
+import json
 import re
 import zoneinfo
 from collections.abc import Mapping
