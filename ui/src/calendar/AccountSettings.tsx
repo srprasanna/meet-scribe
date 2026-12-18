@@ -5,7 +5,7 @@ import { NativeSelectField, NativeSelectRoot } from '@/components/ui/native-sele
 import { Banner } from '../components/Banner'
 import type { components } from '../api/schema'
 import AccountList from './AccountList'
-import { useCancelSignIn, useReconnect, useStartSignIn, useVendors } from './queries'
+import { useCancelSignIn, useReconnect, useSignInStatus, useStartSignIn, useVendors } from './queries'
 import RegistrationForm from './RegistrationForm'
 import SetupGuideButton from './SetupGuideButton'
 import SignInDialog, { type Launch } from './SignInDialog'
@@ -18,6 +18,8 @@ export default function AccountSettings() {
   const start = useStartSignIn()
   const reconnect = useReconnect()
   const cancel = useCancelSignIn()
+  const sessionId = useSignInStore((s) => s.sessionId)
+  const signInState = useSignInStatus(sessionId).data?.state
   const openSignIn = useSignInStore((s) => s.open)
   const closeSignIn = useSignInStore((s) => s.close)
   const [vendorId, setVendorId] = useState<string | null>(null)
@@ -25,13 +27,14 @@ export default function AccountSettings() {
   // The sign-in address lives here while its dialog is open, and nowhere else.
   const [launch, setLaunch] = useState<Launch | null>(null)
 
-  // Bumped when a sign-in ends, so the form starts empty (a typed secret does not outlive its sign-in).
-  const [formKey, setFormKey] = useState(0)
   // The session this section started, to end it if the section goes away first.
   const mine = useRef<string | null>(null)
   const cancelMine = useRef<(id: string) => Promise<unknown>>(() => Promise.resolve())
+  // Whether the session has already ended (nothing to cancel then).
+  const ended = useRef(false)
   useEffect(() => {
     cancelMine.current = cancel.mutateAsync
+    ended.current = signInState !== undefined && signInState !== 'waiting'
   })
 
   const began = (started: components['schemas']['SignInStarted']) => {
@@ -43,7 +46,6 @@ export default function AccountSettings() {
     mine.current = null
     setLaunch(null)
     closeSignIn()
-    setFormKey((key) => key + 1)
     // The results hold the sign-in address: do not keep them in the mutation cache.
     start.reset()
     reconnect.reset()
@@ -53,7 +55,7 @@ export default function AccountSettings() {
       const id = mine.current
       if (id === null) return
       mine.current = null
-      void cancelMine.current(id).catch(() => undefined)
+      if (!ended.current) void cancelMine.current(id).catch(() => undefined)
       useSignInStore.getState().close()
     },
     [],
@@ -99,7 +101,7 @@ export default function AccountSettings() {
                 </NativeSelectRoot>
               </Field>
               <RegistrationForm
-                key={`${vendor.id}-${formKey}`}
+                key={vendor.id}
                 vendor={vendor}
                 busy={start.isPending}
                 error={problem}

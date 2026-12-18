@@ -130,6 +130,36 @@ describe('a status that cannot be read', () => {
   })
 })
 
+describe('closing when the status cannot be read', () => {
+  const unreadable = () =>
+    vi.mocked(q.useSignInStatus).mockReturnValue({
+      data: undefined,
+      error: new CoreApiError('data_unavailable', 'Not now.'),
+      isPending: false,
+    } as never)
+
+  it('Escape cancels the session once, then closes', async () => {
+    unreadable()
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    fireEvent.keyDown(await screen.findByRole('dialog'), { key: 'Escape' })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(cancel.mutateAsync).toHaveBeenCalledTimes(1)
+    expect(cancel.mutateAsync).toHaveBeenCalledWith('s1')
+  })
+
+  it('a click outside does nothing', async () => {
+    unreadable()
+    const onClose = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={onClose} />)
+    await screen.findByRole('dialog')
+    fireEvent.pointerDown(document.body)
+    fireEvent.click(document.body)
+    expect(cancel.mutateAsync).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+})
+
 describe('end states', () => {
   it('says the account was connected', async () => {
     status('done')

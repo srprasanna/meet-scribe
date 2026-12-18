@@ -110,6 +110,8 @@ export function useSignInStatus(sessionId: string | null) {
 export function useStartSignIn() {
   const core = useCore()
   return useMutation({
+    // The variables hold the client secret and the result the address: dropped as soon as nothing watches.
+    gcTime: 0,
     mutationFn: async (body: SignInStart) => orThrow(await core.POST('/calendar/sign-ins', { body })),
   })
 }
@@ -130,6 +132,8 @@ export function useReconnect() {
   const core = useCore()
   const queryClient = useQueryClient()
   return useMutation({
+    // The result holds the sign-in address: dropped as soon as nothing watches.
+    gcTime: 0,
     mutationFn: async (accountId: string) =>
       orThrow(
         await core.POST('/calendar/accounts/{account_id}/reconnect', {

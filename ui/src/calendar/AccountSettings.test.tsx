@@ -116,6 +116,28 @@ describe.each(['light', 'dark'])('account settings, smoke test under the %s clas
     expect(reconnect.reset).toHaveBeenCalled()
   })
 
+  it('keeps the non-secret values after a cancelled sign-in', async () => {
+    renderIt()
+    fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByLabelText(/Application \(client\) ID/)).toHaveValue(GUID)
+  })
+
+  it('does not cancel on unmount a session that already finished', async () => {
+    const view = renderIt()
+    fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
+    vi.mocked(q.useSignInStatus).mockReturnValue(
+      queryResult({ state: 'done', code: null, detail: null, account_id: 'a9' }) as never,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+    await screen.findByText(/Account connected/)
+    view.unmount()
+    expect(cancel.mutateAsync).not.toHaveBeenCalled()
+    expect(useSignInStore.getState().sessionId).toBeNull()
+  })
+
   it('cancels the session and closes the store when the section goes away mid sign-in', async () => {
     const view = renderIt()
     fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
