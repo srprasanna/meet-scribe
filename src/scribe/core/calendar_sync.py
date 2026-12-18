@@ -64,6 +64,7 @@ __all__ = [
     "POSITION_DRIFT",
     "PRUNE_AFTER",
     "WINDOW_DAYS",
+    "AutoRecord",
     "CalendarSyncService",
     "SyncAccounts",
     "SyncProvider",
@@ -129,6 +130,12 @@ class SyncStore(Protocol):
     def prune_ended(self, before: datetime) -> list[str]: ...
 
 
+class AutoRecord(Protocol):
+    """What the sync uses of `RuleService`: marks the new meetings an auto-record rule covers."""
+
+    def apply_auto_record(self, meeting_ids: Collection[str]) -> None: ...
+
+
 class SyncAccounts(Protocol):
     """What the sync uses of `CalendarAccountService`."""
 
@@ -176,9 +183,12 @@ class CalendarSyncService:
         make_provider: Callable[[VendorDeclaration], SyncProvider],
         notifier: ChangeNotifier,
         clock: Callable[[], datetime],
+        *,
+        auto_record: AutoRecord | None = None,
     ) -> None:
         """`accounts` records account states (with the account service's locks); providers
         that `make_provider` builds take the shared account locks for their token refreshes.
+        `auto_record` is told, after each write, which meetings changed (it only marks them).
         """
         self._store = store
         self._accounts = accounts
@@ -186,6 +196,7 @@ class CalendarSyncService:
         self._make_provider = make_provider
         self._notifier = notifier
         self._clock = clock
+        self._auto_record = auto_record
         self._lock = threading.Lock()
         self._running: set[str] = set()
         self._not_before: dict[str, datetime] = {}
@@ -383,6 +394,7 @@ class CalendarSyncService:
             expected_position=started_from,
             position=new,
         )
+        self._apply_auto_record(summary)
         _log.debug(
             "Calendar of account %s: %d events, %d removed, full=%s, %d meetings changed.",
             account.id,
@@ -399,6 +411,16 @@ class CalendarSyncService:
         if self._accounts.record_sync_state(account.id, state, account.state_changed_at):
             _log.info("Calendar account %s is now %s.", account.id, state.value)
             self._tell("accounts")
+
+    def _apply_auto_record(self, summary: ChangeSummary) -> None:
+        """Hand the written meetings to the auto-record rules. The events are already stored, so
+        a failure here is logged (by type only) and the sync carries on."""
+        if self._auto_record is None or not summary.changed:
+            return
+        try:
+            self._auto_record.apply_auto_record(summary.changed)
+        except Exception as error:
+            _log.warning("Auto-record rules were not applied: %s.", type(error).__name__)
 
     def _prune(self) -> bool:
         try:

@@ -761,6 +761,26 @@ class CalendarStore:
             marked_by=(by or MarkedBy.USER).value if marked else MarkedBy.USER.value,
         )
 
+    def mark_by_rule(self, meeting_id: str) -> bool:
+        """Marks an unmarked meeting for recording on a rule's behalf. A mark already there (the
+        user's, or another rule's) is left as it is; False if nothing was marked."""
+        return self._set(
+            meeting_id,
+            MeetingRow.marked_for_recording.is_(False),
+            marked_for_recording=True,
+            marked_by=MarkedBy.RULE.value,
+        )
+
+    def clear_rule_mark(self, meeting_id: str) -> bool:
+        """Clears a mark a rule set; a mark the user set stays. False if nothing was cleared."""
+        return self._set(
+            meeting_id,
+            MeetingRow.marked_for_recording.is_(True),
+            MeetingRow.marked_by == MarkedBy.RULE.value,
+            marked_for_recording=False,
+            marked_by=MarkedBy.USER.value,
+        )
+
     def set_skipped(self, meeting_id: str, skipped: bool) -> bool:
         """Skips a meeting's reminder; undoing it makes a skipped one pending again."""
         with self._db.session() as session:

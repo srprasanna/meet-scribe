@@ -1,0 +1,153 @@
+"""Reminder rules per meeting series and per organiser (design D8).
+
+A rule says `always` or `never` remind, or `auto_record`. Auto-record only marks a meeting for
+recording (nothing records in this version), and `RuleService.create` is the one place that makes
+a rule, called only for the user's explicit request: never from a reminder choice, a default, an
+import or a suggestion. A rule's marks are `marked_by == "rule"`; a mark the user set is never
+overwritten by a rule and never cleared by one.
+
+Logs hold rule and meeting ids and counts: never a key (a series key or an organiser's address).
+"""
+
+import logging
+from collections.abc import Callable, Collection
+from datetime import UTC, datetime
+from typing import Protocol
+
+from scribe.core.calendar_types import (
+    MarkedBy,
+    MeetingRecord,
+    RuleAction,
+    RuleRecord,
+    RuleScope,
+)
+from scribe.core.meetings import effective_action
+from scribe.core.ports import ChangeArea, ChangeNotifier
+
+__all__ = ["MeetingReader", "RuleNotFound", "RuleService", "RuleStore"]
+
+_log = logging.getLogger(__name__)
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+class RuleNotFound(LookupError):
+    """There is no rule with this id."""
+
+
+class RuleStore(Protocol):
+    """What the rule service uses of the calendar store."""
+
+    def list_rules(self) -> list[RuleRecord]: ...
+
+    def add_rule(
+        self, scope: RuleScope, key: str, action: RuleAction, now: datetime
+    ) -> RuleRecord: ...
+
+    def delete_rule(self, rule_id: str) -> RuleRecord | None: ...
+
+    def meetings_matching(self, scope: RuleScope, key: str, start_from: datetime) -> list[str]: ...
+
+    def mark_by_rule(self, meeting_id: str) -> bool: ...
+
+    def clear_rule_mark(self, meeting_id: str) -> bool: ...
+
+
+class MeetingReader(Protocol):
+    """What the rule service uses of `MeetingService`."""
+
+    def get(self, meeting_id: str) -> MeetingRecord | None: ...
+
+
+class RuleService:
+    """Lists, creates and deletes rules, and applies auto-record as marks."""
+
+    def __init__(
+        self,
+        store: RuleStore,
+        meetings: MeetingReader,
+        notifier: ChangeNotifier,
+        clock: Callable[[], datetime],
+    ) -> None:
+        self._store = store
+        self._meetings = meetings
+        self._notifier = notifier
+        self._clock = clock
+
+    def list(self) -> list[RuleRecord]:
+        return self._store.list_rules()
+
+    def create(self, scope: RuleScope, key: str, action: RuleAction) -> RuleRecord:
+        """Makes the rule (replacing the one for this scope and key). The only way a rule is
+        made. Raises ValueError for an empty key. An `auto_record` rule marks the upcoming
+        meetings it matches; replacing one with another action clears the marks it set."""
+        rule = self._store.add_rule(scope, key, action, self._clock())
+        marked = self._reconcile(scope, rule.key)
+        _log.debug("Rule %s created (%s, %s), %d meetings changed.", rule.id, scope, action, marked)
+        self._tell("rules")
+        self._tell("agenda")
+        return rule
+
+    def delete(self, rule_id: str) -> None:
+        """Deletes the rule and clears the marks it set; a mark the user set stays."""
+        rule = self._store.delete_rule(rule_id)
+        if rule is None:
+            raise RuleNotFound(rule_id)
+        changed = self._reconcile(rule.scope, rule.key)
+        _log.debug("Rule %s deleted, %d meetings changed.", rule_id, changed)
+        self._tell("rules")
+        self._tell("agenda")
+
+    def effective(self, meeting: MeetingRecord) -> RuleAction | None:
+        """The rule that applies to the meeting: its series' before its organiser's."""
+        return effective_action(meeting, self._store.list_rules())
+
+    def apply_auto_record(self, meeting_ids: Collection[str]) -> None:
+        """Marks those of the meetings (just merged by a sync) that an auto-record rule covers
+        and that have not ended. A mark already there is left alone. Tells no one: the sync
+        announces the agenda change."""
+        rules = self._store.list_rules()
+        if not any(rule.action is RuleAction.AUTO_RECORD for rule in rules):
+            return
+        now = self._clock()
+        marked = 0
+        for meeting_id in meeting_ids:
+            meeting = self._meetings.get(meeting_id)
+            if (
+                meeting is not None
+                and meeting.end_utc > now
+                and effective_action(meeting, rules) is RuleAction.AUTO_RECORD
+                and self._store.mark_by_rule(meeting_id)
+            ):
+                marked += 1
+        if marked:
+            _log.debug("Auto-record marked %d meetings.", marked)
+
+    def _reconcile(self, scope: RuleScope, key: str) -> int:
+        """After a rule changed: the meetings it matches take the marks the rules now in force
+        give them. Rule marks are cleared where no auto-record rule applies any more, and set on
+        unmarked meetings that have not ended where one does."""
+        rules = self._store.list_rules()
+        now = self._clock()
+        changed = 0
+        for meeting_id in self._store.meetings_matching(scope, key, _EPOCH):
+            meeting = self._meetings.get(meeting_id)
+            if meeting is None:
+                continue
+            if effective_action(meeting, rules) is RuleAction.AUTO_RECORD:
+                if meeting.end_utc > now and self._store.mark_by_rule(meeting_id):
+                    changed += 1
+            elif (
+                meeting.marked_for_recording
+                and meeting.marked_by is MarkedBy.RULE
+                and self._store.clear_rule_mark(meeting_id)
+            ):
+                changed += 1
+        return changed
+
+    def _tell(self, area: ChangeArea) -> None:
+        """Tell the UI what changed. Never raises: what changed stays changed."""
+        try:
+            self._notifier.notify(area)
+        except Exception as error:
+            _log.warning("A rule change was not announced: %s.", type(error).__name__)

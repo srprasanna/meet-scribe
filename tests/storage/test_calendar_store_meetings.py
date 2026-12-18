@@ -579,3 +579,37 @@ def test_events_of_a_calendar_unwatched_during_a_sync_are_not_written(
 def test_events_of_a_watched_calendar_are_written(store: CalendarStore) -> None:
     summary = _apply(store, [_event("e1", account="a1", calendar="cal2", key="k1")])
     assert summary.changed and [m.dedupe_key for m in _all(store)] == ["k1"]
+
+
+def test_mark_by_rule_marks_only_an_unmarked_meeting(store: CalendarStore) -> None:
+    _apply(store, [_event("a", key="a"), _event("b", key="b")])
+    a, b = (m.id for m in store.list_meetings(START - timedelta(days=1), START + timedelta(days=1)))
+    assert store.set_mark(b, True, MarkedBy.USER)
+
+    assert store.mark_by_rule(a) is True
+    assert store.mark_by_rule(b) is False  # a user's mark is never overwritten
+    assert store.mark_by_rule("nope") is False
+
+    first, second = store.get_meeting(a), store.get_meeting(b)
+    assert first is not None and (first.marked_for_recording, first.marked_by) == (
+        True,
+        MarkedBy.RULE,
+    )
+    assert second is not None and (second.marked_for_recording, second.marked_by) == (
+        True,
+        MarkedBy.USER,
+    )
+
+
+def test_clear_rule_mark_clears_only_a_rule_mark(store: CalendarStore) -> None:
+    _apply(store, [_event("a", key="a"), _event("b", key="b"), _event("c", key="c")])
+    a, b, c = (
+        m.id for m in store.list_meetings(START - timedelta(days=1), START + timedelta(days=1))
+    )
+    store.set_mark(a, True, MarkedBy.RULE)
+    store.set_mark(b, True, MarkedBy.USER)
+
+    assert [store.clear_rule_mark(i) for i in (a, b, c, "nope")] == [True, False, False, False]
+
+    states = {i: store.get_meeting(i) for i in (a, b, c)}
+    assert [m.marked_for_recording for m in states.values() if m] == [False, True, False]

@@ -188,6 +188,7 @@ def make_world(
     h: Harness,
     script: Script | None = None,
     *,
+    auto_record: Any = None,
     make_provider: Callable[[VendorDeclaration], Any] | None = None,
     vendors: tuple[VendorDeclaration, ...] = (fake_calendar_declaration(),),
 ) -> World:
@@ -200,6 +201,7 @@ def make_world(
         make_provider or (lambda _vendor: script),
         h.notifier,
         lambda: h.now,
+        auto_record=auto_record,
     )
     return World(h, accounts, service, script)
 
@@ -961,3 +963,55 @@ def test_no_state_is_written_while_the_stored_data_is_replaced(w: World) -> None
     assert report.accounts_failed == 1
     assert state(w, account_id) is AccountState.WORKING
     assert w.h.notifier.areas == []
+
+
+# --- Auto-record (meeting-reminders: auto-record only marks). ---
+
+
+@dataclass
+class AutoRecordSpy:
+    calls: list[tuple[str, frozenset[str]]] = field(default_factory=lambda: [])
+    error: Exception | None = None
+    seen_before: list[int] = field(default_factory=lambda: [])
+    count: Callable[[], int] = lambda: 0
+
+    def apply_auto_record(self, meeting_ids: Any) -> None:
+        self.calls.append(("apply", frozenset(meeting_ids)))
+        self.seen_before.append(self.count())
+        if self.error is not None:
+            raise self.error
+
+
+def test_sync_hands_the_changed_meetings_to_auto_record_once_after_the_write(
+    h: Harness, script: Script
+) -> None:
+    spy = AutoRecordSpy()
+    w = make_world(h, script, auto_record=spy)
+    spy.count = lambda: len(meetings(w))
+    account_id = add_account(w)
+    script.add(account_id, "cal-1", full(ev(account_id, "e1"), ev(account_id, "e2")))
+
+    w.sync.sync_all()
+
+    ((_, ids),) = spy.calls
+    assert ids == {m.id for m in meetings(w)} and len(ids) == 2
+    assert spy.seen_before == [2]  # the meetings were already written
+
+    w.script.add(account_id, "cal-1", delta(position="pos-3"))  # nothing changed
+    w.sync.sync_all()
+    assert len(spy.calls) == 1
+
+
+def test_a_failing_auto_record_does_not_fail_the_sync(
+    h: Harness, script: Script, caplog: pytest.LogCaptureFixture
+) -> None:
+    spy = AutoRecordSpy(error=RuntimeError(SECRET_TITLE))
+    w = make_world(h, script, auto_record=spy)
+    account_id = add_account(w)
+    script.add(account_id, "cal-1", full(ev(account_id, "e1")))
+
+    report = w.sync.sync_all()
+
+    assert report == SyncReport(accounts_synced=1, accounts_failed=0, changed=True)
+    assert keys(w) == {"uid-e1"} and calendar_of(w, account_id).position == "pos-1"
+    assert SECRET_TITLE not in caplog.text
