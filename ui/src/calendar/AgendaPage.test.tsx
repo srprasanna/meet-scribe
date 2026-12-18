@@ -219,14 +219,49 @@ describe('agenda page', () => {
     expect(within(done).getByRole('button', { name: 'Unskip Review' })).toHaveTextContent(/^Unskip$/)
   })
 
-  it('names the settings button for what it opens, not a rule', async () => {
+  it('has a Rule button that opens the rule dialog for that meeting only', async () => {
+    items = [meeting(), meeting({ id: 'm2', title: 'Review' })]
     const { onNavigate } = renderIt()
     await screen.findByText('Planning')
-    expect(screen.queryByRole('button', { name: /^Rule/ })).not.toBeInTheDocument()
-    const button = screen.getByRole('button', { name: 'Calendar settings for Planning' })
-    expect(button).toHaveTextContent(/^Calendar settings$/)
+    expect(screen.queryByRole('button', { name: /Calendar settings/ })).not.toBeInTheDocument()
+    const button = screen.getByRole('button', { name: 'Rule for Planning' })
+    expect(button).toHaveTextContent(/^Rule$/)
     fireEvent.click(button)
-    expect(onNavigate).toHaveBeenCalledWith('/settings/calendars')
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Planning')
+    expect(onNavigate).not.toHaveBeenCalled()
+    fireEvent.change(within(dialog).getByRole('combobox', { name: 'Action' }), { target: { value: 'never' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save rule' }))
+    await waitFor(() => expect(core.POST).toHaveBeenCalled())
+    expect(core.POST).toHaveBeenCalledWith('/calendar/meetings/{meeting_id}/rules', {
+      params: { path: { meeting_id: 'm1' } },
+      body: { scope: 'series', action: 'never' },
+    })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps the dialog open with the core detail when no rule can be made', async () => {
+    core.POST.mockResolvedValue({
+      error: { code: 'no_rule_key', detail: 'This meeting has no series.' },
+      response: { ok: false, status: 422 },
+    })
+    renderIt()
+    await screen.findByText('Planning')
+    fireEvent.click(screen.getByRole('button', { name: 'Rule for Planning' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save rule' }))
+    expect(await screen.findByText('This meeting has no series.')).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('marking, unmarking and skipping never create a rule of any kind', async () => {
+    items = [meeting({ marked_for_recording: true })]
+    renderIt()
+    await screen.findByText('Planning')
+    fireEvent.click(screen.getByRole('button', { name: 'Unmark Planning' }))
+    await waitFor(() => expect(core.PUT).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip Planning' }))
+    await waitFor(() => expect(core.PUT).toHaveBeenCalledTimes(2))
+    expect(core.POST).not.toHaveBeenCalled()
   })
 
   describe.each([

@@ -6,6 +6,7 @@ import type { components } from '../api/schema'
 
 export type SignInStart = components['schemas']['SignInStart']
 export type RuleCreate = components['schemas']['RuleCreate']
+export type MeetingRuleCreate = components['schemas']['MeetingRuleCreate']
 export type ReminderSettingsChange = components['schemas']['ReminderSettingsChange']
 /** The agenda window: ISO times with offsets; both omitted means today and the 14 days after. */
 export type AgendaRange = { from?: string; to?: string }
@@ -225,6 +226,25 @@ export function useCreateRule() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (body: RuleCreate) => orThrow(await core.POST('/calendar/rules', { body })),
+    onSuccess: () => invalidateAll(queryClient, [RULES, AGENDA]),
+  })
+}
+
+/**
+ * Makes a rule from a meeting: the core works out the series or organiser it stands for, so no
+ * key is sent or known here. Refused with `no_rule_key` when the meeting has none.
+ */
+export function useCreateMeetingRule(meetingId: string) {
+  const core = useCore()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: MeetingRuleCreate) =>
+      orThrow(
+        await core.POST('/calendar/meetings/{meeting_id}/rules', {
+          params: { path: { meeting_id: meetingId } },
+          body,
+        }),
+      ),
     onSuccess: () => invalidateAll(queryClient, [RULES, AGENDA]),
   })
 }

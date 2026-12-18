@@ -4,6 +4,7 @@ import { platformBadgeRecipe } from '@/theme/system'
 import type { components } from '../api/schema'
 import { Banner } from '../components/Banner'
 import { addDays, dayKey, groupByLocalDay, parseDay, startOfDay, type AgendaItem } from './agendaDays'
+import RuleDialog from './RuleDialog'
 import { useAccounts, useAgenda, useJoinMeeting, useMarkMeeting, useSkipMeeting } from './queries'
 import StateAlert from './StateAlert'
 import { boundedText, messageOf } from './text'
@@ -55,13 +56,12 @@ function Meeting({
   item,
   zone,
   onProblem,
-  onSettings,
 }: {
   item: AgendaItem
   zone: string
   onProblem: (text: string | null) => void
-  onSettings: () => void
 }) {
+  const [ruleOpen, setRuleOpen] = useState(false)
   const badge = useRecipe({ recipe: platformBadgeRecipe })
   const join = useJoinMeeting()
   const mark = useMarkMeeting()
@@ -133,11 +133,12 @@ function Meeting({
             type="button"
             size="sm"
             variant="outline"
-            aria-label={`Calendar settings for ${label}`}
-            onClick={onSettings}
+            aria-label={`Rule for ${label}`}
+            onClick={() => setRuleOpen(true)}
           >
-            Calendar settings
+            Rule
           </Button>
+          {ruleOpen && <RuleDialog meetingId={item.id} meetingTitle={item.title} onClose={() => setRuleOpen(false)} />}
         </HStack>
       </Card.Body>
     </Card.Root>
@@ -238,13 +239,7 @@ export default function AgendaPage({
           </Heading>
           <Stack as="ul" gap="2" listStyleType="none" m="0" p="0">
             {group.items.map((item) => (
-              <Meeting
-                key={item.id}
-                item={item}
-                zone={zone}
-                onProblem={setProblem}
-                onSettings={() => onNavigate(CALENDARS_PAGE)}
-              />
+              <Meeting key={item.id} item={item} zone={zone} onProblem={setProblem} />
             ))}
           </Stack>
         </Stack>

@@ -96,6 +96,12 @@ const cases: Case[] = [
     keys: [RULES, AGENDA],
   },
   {
+    name: 'useCreateMeetingRule',
+    hook: () => q.useCreateMeetingRule('m1'),
+    arg: { scope: 'series', action: 'never' },
+    keys: [RULES, AGENDA],
+  },
+  {
     name: 'useDeleteRule',
     hook: q.useDeleteRule,
     arg: 'r1',
@@ -263,4 +269,47 @@ test('the sign-in store holds only the session id', () => {
   expect(useSignInStore.getState().sessionId).toBe('s9')
   act(() => useSignInStore.getState().close())
   expect(useSignInStore.getState().sessionId).toBeNull()
+})
+
+describe('useCreateMeetingRule', () => {
+  it('posts the scope and action for the meeting, with no key', async () => {
+    core.POST.mockResolvedValue(ok({ id: 'r1' }))
+    const { result } = setup(() => q.useCreateMeetingRule('m1'))
+    await act(async () => {
+      await result.current.mutateAsync({ scope: 'organiser', action: 'always' })
+    })
+    expect(core.POST).toHaveBeenCalledWith('/calendar/meetings/{meeting_id}/rules', {
+      params: { path: { meeting_id: 'm1' } },
+      body: { scope: 'organiser', action: 'always' },
+    })
+  })
+
+  it('throws the core error with its code and detail', async () => {
+    core.POST.mockResolvedValue(fail('no_rule_key', 'No series.', 422))
+    const { result } = setup(() => q.useCreateMeetingRule('m1'))
+    await expect(
+      act(async () => {
+        await result.current.mutateAsync({ scope: 'series', action: 'always' })
+      }),
+    ).rejects.toMatchObject({ code: 'no_rule_key', detail: 'No series.' })
+  })
+
+  it('refetches the agenda and the rules of a real cache', async () => {
+    core.GET.mockImplementation(async (path: string) =>
+      path === '/calendar/rules' ? ok({ rules: [] }) : ok({ items: [] }),
+    )
+    core.POST.mockResolvedValue(ok({ id: 'r1' }))
+    const { result, client } = setup(() => q.useCreateMeetingRule('m1'))
+    await client.fetchQuery({ queryKey: ['calendar', 'rules'], queryFn: async () => (await core.GET('/calendar/rules')).data })
+    await client.fetchQuery({ queryKey: ['calendar', 'agenda', {}], queryFn: async () => (await core.GET('/calendar/agenda')).data })
+    const before = core.GET.mock.calls.length
+    expect(client.getQueryState(['calendar', 'rules'])?.isInvalidated).toBe(false)
+    await act(async () => {
+      await result.current.mutateAsync({ scope: 'series', action: 'always' })
+    })
+    expect(client.getQueryState(['calendar', 'rules'])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(['calendar', 'agenda', {}])?.isInvalidated).toBe(true)
+    expect(client.getQueryState(['calendar', 'accounts'])).toBeUndefined()
+    expect(before).toBe(2)
+  })
 })

@@ -1,6 +1,8 @@
-import { Box, Button, Heading, HStack } from '@chakra-ui/react'
+import { Box, Button, Heading, HStack, Stack } from '@chakra-ui/react'
 import type { components } from '../api/schema'
 import AccountSettings from '../calendar/AccountSettings'
+import ReminderSettings from '../calendar/ReminderSettings'
+import RulesList from '../calendar/RulesList'
 import NotificationSettings from '../notifications/NotificationSettings'
 import ResumeSetup from '../onboarding/ResumeSetup'
 import StartAtLogin from '../StartAtLogin'
@@ -13,6 +15,7 @@ const sections = [
   { page: '/settings/data', name: 'Data' },
   { page: '/settings/providers', name: 'Providers' },
   { page: '/settings/calendars', name: 'Calendars' },
+  { page: '/settings/reminders', name: 'Reminders' },
   { page: '/settings/updates', name: 'Updates' },
   { page: '/settings/diagnostics', name: 'Diagnostics' },
 ]
@@ -60,6 +63,15 @@ export default function SettingsPage({
       {page === '/settings/data' && <DataPage heading="h4" manage />}
       {page === '/settings/providers' && <ProvidersPage />}
       {page === '/settings/calendars' && <AccountSettings />}
+      {page === '/settings/reminders' && (
+        <Stack gap="4">
+          <ReminderSettings />
+          <Heading as="h4" size="md">
+            Rules
+          </Heading>
+          <RulesList />
+        </Stack>
+      )}
       {page === '/settings/updates' && <UpdatesPage />}
       {page === '/settings/diagnostics' && <DiagnosticsPage />}
     </>
