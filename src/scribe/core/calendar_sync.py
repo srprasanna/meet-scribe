@@ -139,17 +139,20 @@ class SyncAccounts(Protocol):
 class SyncReport:
     """One run: accounts read without a failure, accounts that failed, and whether the agenda
     changed. Accounts skipped (waiting for the user or a retry delay, being removed, already
-    syncing) or not finished (cancelled, removed meanwhile) count in neither."""
+    syncing) or not finished (cancelled, removed meanwhile) count in neither, except accounts
+    waiting for the user (`blocked_on_user`: needs reconnect, administrator approval, blocked)."""
 
     accounts_synced: int
     accounts_failed: int
     changed: bool
+    blocked_on_user: int = 0
 
 
 class _Outcome(Enum):
     SYNCED = auto()
     FAILED = auto()
     SKIPPED = auto()
+    BLOCKED = auto()
 
 
 @dataclass(frozen=True)
@@ -189,7 +192,7 @@ class CalendarSyncService:
 
     def sync_all(self, cancelled: threading.Event | None = None) -> SyncReport:
         """Sync every account in turn; stops between calendars once `cancelled` is set."""
-        synced = failed = 0
+        synced = failed = blocked = 0
         changed = False
         for account in self._store.list_accounts():
             if _is_set(cancelled):
@@ -200,6 +203,8 @@ class CalendarSyncService:
                 synced += 1
             elif run.outcome is _Outcome.FAILED:
                 failed += 1
+            elif run.outcome is _Outcome.BLOCKED:
+                blocked += 1
         changed = self._prune() or changed
         _log.info(
             "Calendar sync: %d accounts synced, %d failed, agenda changed: %s.",
@@ -207,7 +212,12 @@ class CalendarSyncService:
             failed,
             changed,
         )
-        return SyncReport(accounts_synced=synced, accounts_failed=failed, changed=changed)
+        return SyncReport(
+            accounts_synced=synced,
+            accounts_failed=failed,
+            changed=changed,
+            blocked_on_user=blocked,
+        )
 
     def sync_account(self, account_id: str, cancelled: threading.Event | None = None) -> bool:
         """Sync one account. True if the agenda changed. An account already syncing is left to
@@ -215,7 +225,7 @@ class CalendarSyncService:
         if _is_set(cancelled):
             return False
         run = self._run(account_id, cancelled)
-        if run.outcome is _Outcome.SKIPPED and not run.changed:
+        if run.outcome in (_Outcome.SKIPPED, _Outcome.BLOCKED) and not run.changed:
             return False
         return self._prune() or run.changed
 
@@ -252,8 +262,10 @@ class CalendarSyncService:
 
     def _sync(self, account_id: str, cancelled: threading.Event | None) -> _AccountRun:
         account = self._store.get_account(account_id)
-        if account is None or account.removing or account.state in _NEEDS_USER:
+        if account is None or account.removing:
             return _AccountRun(_Outcome.SKIPPED)
+        if account.state in _NEEDS_USER:
+            return _AccountRun(_Outcome.BLOCKED)
         now = self._clock()
         with self._lock:
             wait = self._not_before.get(account_id)

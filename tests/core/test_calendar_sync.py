@@ -669,7 +669,9 @@ def test_an_account_waiting_for_the_user_is_not_retried(w: World, waiting: Accou
     report = w.sync.sync_all()
 
     assert w.script.calls == []
-    assert report == SyncReport(accounts_synced=0, accounts_failed=0, changed=False)
+    assert report == SyncReport(
+        accounts_synced=0, accounts_failed=0, changed=False, blocked_on_user=1
+    )
     assert w.sync.sync_account(account_id) is False and w.script.calls == []
 
 
