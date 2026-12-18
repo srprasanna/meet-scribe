@@ -1,0 +1,68 @@
+import { Button, Stack, Text } from '@chakra-ui/react'
+import { useState } from 'react'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Banner } from '../components/Banner'
+import { useAccountCalendars, useWatchCalendars } from './queries'
+import { boundedText, messageOf } from './text'
+
+/** The calendars of one account to watch. Until a choice was saved, the primary calendar is ticked. */
+export default function CalendarChoice({ accountId }: { accountId: string }) {
+  const calendars = useAccountCalendars(accountId)
+  const watch = useWatchCalendars()
+  const [draft, setDraft] = useState<string[] | null>(null)
+  const [outcome, setOutcome] = useState<{ ok: true } | { ok: false; text: string } | null>(null)
+
+  if (calendars.error) {
+    return (
+      <Banner role="alert" status="error">
+        {messageOf(calendars.error)}
+      </Banner>
+    )
+  }
+  if (!calendars.data) return <Text>Loading calendars…</Text>
+
+  const all = calendars.data.calendars
+  const chosenBefore = all.filter((c) => c.watched)
+  const selected = draft ?? (chosenBefore.length > 0 ? chosenBefore : all.filter((c) => c.primary)).map((c) => c.id)
+
+  const toggle = (id: string, on: boolean) => {
+    setOutcome(null)
+    setDraft(on ? [...selected, id] : selected.filter((s) => s !== id))
+  }
+  const save = () => {
+    setOutcome(null)
+    // Kept in the order the vendor lists them.
+    const watched = all.filter((c) => selected.includes(c.id)).map((c) => c.id)
+    watch.mutateAsync({ accountId, watched }).then(
+      () => setOutcome({ ok: true }),
+      (error: unknown) => setOutcome({ ok: false, text: messageOf(error) }),
+    )
+  }
+
+  return (
+    <Stack as="fieldset" gap="2" m="0" p="0" borderWidth="0">
+      <Text as="legend" fontWeight="medium" mb="1">
+        Calendars to watch
+      </Text>
+      {all.length === 0 && <Text>This account has no calendars.</Text>}
+      {all.map((calendar) => (
+        <Checkbox
+          key={calendar.id}
+          checked={selected.includes(calendar.id)}
+          onCheckedChange={(event) => toggle(calendar.id, event.checked === true)}
+        >
+          {boundedText(calendar.name)}
+        </Checkbox>
+      ))}
+      <Button type="button" size="sm" alignSelf="flex-start" disabled={watch.isPending} onClick={save}>
+        Save calendars
+      </Button>
+      {outcome?.ok === true && <Text role="status">Saved.</Text>}
+      {outcome?.ok === false && (
+        <Banner role="alert" status="error">
+          {outcome.text}
+        </Banner>
+      )}
+    </Stack>
+  )
+}

@@ -53,17 +53,23 @@ export default function ProvidersPage() {
         </Banner>
       )}
       {Array.isArray(kinds) &&
-        kinds.map(({ kind, vendors }) => (
-          <Stack as="section" gap="4" key={kind}>
-            <Heading as="h4" size="md">
-              {titles[kind]}
-            </Heading>
-            {vendors.length === 0 && <Text>No providers available yet</Text>}
-            {vendors.map((vendor) => (
-              <VendorSettings key={vendor.id} vendor={vendor} onChanged={load} />
-            ))}
-          </Stack>
-        ))}
+        kinds.map(({ kind, vendors }) => {
+          // A vendor that signs in (OAuth) has no keys to save: its accounts are in Settings › Calendars.
+          const keyVendors = vendors.filter((vendor) => vendor.auth !== 'sign_in')
+          const signsIn = keyVendors.length < vendors.length
+          return (
+            <Stack as="section" gap="4" key={kind}>
+              <Heading as="h4" size="md">
+                {titles[kind]}
+              </Heading>
+              {vendors.length === 0 && <Text>No providers available yet</Text>}
+              {signsIn && <Text>Accounts for these are connected under Settings › Calendars.</Text>}
+              {keyVendors.map((vendor) => (
+                <VendorSettings key={vendor.id} vendor={vendor} onChanged={load} />
+              ))}
+            </Stack>
+          )
+        })}
     </Stack>
   )
 }

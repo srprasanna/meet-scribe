@@ -1,0 +1,72 @@
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { CoreApiError } from '../api/query-client'
+import { renderWithProviders } from '../test-utils'
+import CalendarChoice from './CalendarChoice'
+import * as q from './queries'
+import { mutation, queryResult } from './test-helpers'
+
+vi.mock('./queries')
+
+let watch: ReturnType<typeof mutation>
+beforeEach(() => {
+  vi.resetAllMocks()
+  watch = mutation()
+  vi.mocked(q.useWatchCalendars).mockReturnValue(watch as never)
+})
+
+const cal = (id: string, name: string, primary = false, watched = false) => ({ id, name, primary, watched })
+const calendars = (...c: ReturnType<typeof cal>[]) =>
+  vi.mocked(q.useAccountCalendars).mockReturnValue(queryResult({ calendars: c }) as never)
+
+it('defaults to the primary calendar when none was chosen yet, and saves', async () => {
+  calendars(cal('c1', 'Work', true), cal('c2', 'Holidays'))
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  expect(q.useAccountCalendars).toHaveBeenCalledWith('a1')
+  expect(screen.getByRole('checkbox', { name: 'Work' })).toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Holidays' })).not.toBeChecked()
+  await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Holidays' })))
+  fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
+  await waitFor(() => expect(watch.mutateAsync).toHaveBeenCalledWith({ accountId: 'a1', watched: ['c1', 'c2'] }))
+  expect(await screen.findByText('Saved.')).toBeInTheDocument()
+})
+
+it('shows what was chosen before', () => {
+  calendars(cal('c1', 'Work', true), cal('c2', 'Holidays', false, true))
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  expect(screen.getByRole('checkbox', { name: 'Work' })).not.toBeChecked()
+  expect(screen.getByRole('checkbox', { name: 'Holidays' })).toBeChecked()
+})
+
+it('can save an empty choice, which watches nothing', async () => {
+  calendars(cal('c1', 'Work', true))
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  await act(async () => void fireEvent.click(screen.getByRole('checkbox', { name: 'Work' })))
+  fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
+  await waitFor(() => expect(watch.mutateAsync).toHaveBeenCalledWith({ accountId: 'a1', watched: [] }))
+})
+
+it('shows why saving failed', async () => {
+  calendars(cal('c1', 'Work', true))
+  watch.mutateAsync.mockRejectedValue(new CoreApiError('calendar_not_found', 'A chosen calendar is gone.'))
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Save calendars' }))
+  expect(await screen.findByText('A chosen calendar is gone.')).toBeInTheDocument()
+})
+
+it('renders a calendar name as bounded text', () => {
+  calendars(cal('c1', `<b>x</b>${'y'.repeat(400)}`, true))
+  const { container } = renderWithProviders(<CalendarChoice accountId="a1" />)
+  expect(container.querySelector('b')).toBeNull()
+  expect(screen.getByRole('checkbox', { name: /^<b>x<\/b>y+…$/ })).toBeInTheDocument()
+})
+
+it('says when the calendars cannot be listed', () => {
+  vi.mocked(q.useAccountCalendars).mockReturnValue({
+    data: undefined,
+    isPending: false,
+    error: new CoreApiError('vendor_unreachable', 'Could not reach the vendor.'),
+  } as never)
+  renderWithProviders(<CalendarChoice accountId="a1" />)
+  expect(screen.getByRole('alert')).toHaveTextContent('Could not reach the vendor.')
+})
