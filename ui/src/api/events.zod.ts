@@ -7,7 +7,11 @@ import * as z from 'zod';
  */
 export const zSettingsChanged = z.object({
     type: z.literal('settings.changed').optional().default('settings.changed'),
-    area: z.enum(['updates', 'notifications'])
+    area: z.enum([
+        'updates',
+        'notifications',
+        'reminders'
+    ])
 });
 
 /**
@@ -46,6 +50,33 @@ export const zJobChanged = z.object({
 });
 
 /**
+ * CalendarAccountsChanged
+ *
+ * A calendar account was connected, changed state, was removed, or its calendars changed.
+ */
+export const zCalendarAccountsChanged = z.object({
+    type: z.literal('calendar.accounts.changed').optional().default('calendar.accounts.changed')
+});
+
+/**
+ * CalendarAgendaChanged
+ *
+ * The agenda changed: a sync, or a meeting's mark or skip.
+ */
+export const zCalendarAgendaChanged = z.object({
+    type: z.literal('calendar.agenda.changed').optional().default('calendar.agenda.changed')
+});
+
+/**
+ * CalendarRulesChanged
+ *
+ * A recording rule was added, removed or applied.
+ */
+export const zCalendarRulesChanged = z.object({
+    type: z.literal('calendar.rules.changed').optional().default('calendar.rules.changed')
+});
+
+/**
  * EventEnvelope
  *
  * Validates any event by its `type`; unknown types fail validation.
@@ -54,5 +85,8 @@ export const zEventEnvelope = z.discriminatedUnion('type', [
     zJobChanged,
     zSettingsChanged,
     zUpdateChanged,
-    zNoticesChanged
+    zNoticesChanged,
+    zCalendarAccountsChanged,
+    zCalendarAgendaChanged,
+    zCalendarRulesChanged
 ]);

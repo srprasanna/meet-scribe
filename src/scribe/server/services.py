@@ -34,6 +34,7 @@ from scribe.core.tray import TrayMenu
 from scribe.core.updates import AvailableUpdate, UpdateService, utc_now
 from scribe.events.bus import EventBus
 from scribe.events.models import JobChanged, UpdateChanged
+from scribe.events.notifier import BusNotifier
 from scribe.jobs.base import JobKind
 from scribe.jobs.kinds import builtin_job_kinds
 from scribe.jobs.kinds.update_check import default_client
@@ -136,6 +137,8 @@ class Services:
     job_store: JobStore = field(init=False)
     jobs: JobRunner = field(init=False)
     """Built like `updates`, and not started: `serve` starts and stops it."""
+    notifier: BusNotifier = field(init=False)
+    """Turns the core's change areas into events on `events`; calendar services take it."""
     notifications: NotificationService = field(init=False)
     """Built like `updates`; takes over the activation handler of `sender`."""
 
@@ -156,6 +159,7 @@ class Services:
             on_change=self._job_changed,
         )
 
+        self.notifier = BusNotifier(self.events)
         if self.sender is None:
             self.sender = default_sender(self.install_type)
         self.notifications = NotificationService(

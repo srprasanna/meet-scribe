@@ -17,5 +17,11 @@ export function keysFor(event: CoreEvent): QueryKey[] {
       return [['updates']]
     case 'notices.changed':
       return [['notices']]
+    case 'calendar.accounts.changed':
+      return [['calendar', 'accounts']]
+    case 'calendar.agenda.changed':
+      return [['calendar', 'agenda']]
+    case 'calendar.rules.changed':
+      return [['calendar', 'rules'], ['calendar', 'agenda']]
   }
 }

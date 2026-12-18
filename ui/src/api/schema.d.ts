@@ -485,6 +485,39 @@ export interface components {
             /** Missing */
             missing?: string[];
         };
+        /**
+         * CalendarAccountsChanged
+         * @description A calendar account was connected, changed state, was removed, or its calendars changed.
+         */
+        CalendarAccountsChanged: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "calendar.accounts.changed";
+        };
+        /**
+         * CalendarAgendaChanged
+         * @description The agenda changed: a sync, or a meeting's mark or skip.
+         */
+        CalendarAgendaChanged: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "calendar.agenda.changed";
+        };
+        /**
+         * CalendarRulesChanged
+         * @description A recording rule was added, removed or applied.
+         */
+        CalendarRulesChanged: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "calendar.rules.changed";
+        };
         /** CategoryChange */
         CategoryChange: {
             /** Enabled */
@@ -563,7 +596,7 @@ export interface components {
          * EventEnvelope
          * @description Validates any event by its `type`; unknown types fail validation.
          */
-        EventEnvelope: components["schemas"]["JobChanged"] | components["schemas"]["SettingsChanged"] | components["schemas"]["UpdateChanged"] | components["schemas"]["NoticesChanged"];
+        EventEnvelope: components["schemas"]["JobChanged"] | components["schemas"]["SettingsChanged"] | components["schemas"]["UpdateChanged"] | components["schemas"]["NoticesChanged"] | components["schemas"]["CalendarAccountsChanged"] | components["schemas"]["CalendarAgendaChanged"] | components["schemas"]["CalendarRulesChanged"];
         /** ExportRequest */
         ExportRequest: {
             /** Destination */
@@ -734,7 +767,7 @@ export interface components {
              * Area
              * @enum {string}
              */
-            area: "updates" | "notifications";
+            area: "updates" | "notifications" | "reminders";
         };
         /** StepRecord */
         StepRecord: {

@@ -20,7 +20,7 @@ class JobChanged(BaseModel):
 
 class SettingsChanged(BaseModel):
     type: Literal["settings.changed"] = "settings.changed"
-    area: Literal["updates", "notifications"]
+    area: Literal["updates", "notifications", "reminders"]
 
 
 class UpdateChanged(BaseModel):
@@ -31,8 +31,32 @@ class NoticesChanged(BaseModel):
     type: Literal["notices.changed"] = "notices.changed"
 
 
+class CalendarAccountsChanged(BaseModel):
+    """A calendar account was connected, changed state, was removed, or its calendars changed."""
+
+    type: Literal["calendar.accounts.changed"] = "calendar.accounts.changed"
+
+
+class CalendarAgendaChanged(BaseModel):
+    """The agenda changed: a sync, or a meeting's mark or skip."""
+
+    type: Literal["calendar.agenda.changed"] = "calendar.agenda.changed"
+
+
+class CalendarRulesChanged(BaseModel):
+    """A recording rule was added, removed or applied."""
+
+    type: Literal["calendar.rules.changed"] = "calendar.rules.changed"
+
+
 CoreEvent = Annotated[
-    JobChanged | SettingsChanged | UpdateChanged | NoticesChanged,
+    JobChanged
+    | SettingsChanged
+    | UpdateChanged
+    | NoticesChanged
+    | CalendarAccountsChanged
+    | CalendarAgendaChanged
+    | CalendarRulesChanged,
     Field(discriminator="type"),
 ]
 
