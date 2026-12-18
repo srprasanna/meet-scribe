@@ -209,13 +209,21 @@ def account_ids(w: World) -> list[str]:
 # --- Authorization and shape. ---
 
 
+ROUTERS = (calendar.router, calendar.settings_router)
+
+
 def _calls() -> list[tuple[str, str]]:
     calls: list[tuple[str, str]] = []
-    for route in calendar.router.routes:
-        assert isinstance(route, APIRoute)
-        path = route.path.replace("{account_id}", "a" * 32).replace("{sign_in_id}", "s")
-        calls.extend((method, path) for method in route.methods or ())
+    for router in ROUTERS:
+        for route in router.routes:
+            assert isinstance(route, APIRoute)
+            path = route.path.replace("{account_id}", "a" * 32).replace("{sign_in_id}", "s")
+            calls.extend((method, path) for method in route.methods or ())
     return calls
+
+
+def test_the_token_check_covers_the_reminder_settings_routes() -> None:
+    assert {("GET", "/settings/reminders"), ("PUT", "/settings/reminders")} <= set(_calls())
 
 
 @pytest.mark.parametrize(("method", "path"), _calls())
@@ -231,8 +239,8 @@ def test_every_route_needs_the_token(w: World, method: str, path: str) -> None:
 
 def test_routes_run_in_threads_and_answer_coded_errors() -> None:
     # The credential store can wait for the user; the vendor can be slow.
-    routes = [route for route in calendar.router.routes if isinstance(route, APIRoute)]
-    assert len(routes) == 18
+    routes = [r for router in ROUTERS for r in router.routes if isinstance(r, APIRoute)]
+    assert len(routes) == 20
     assert not any(iscoroutinefunction(route.endpoint) for route in routes)
     assert all(isinstance(route, CodedRoute) for route in routes)
 
