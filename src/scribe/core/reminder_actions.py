@@ -1,0 +1,192 @@
+"""What the buttons of a meeting reminder do (design D7).
+
+`handlers_for(notification_id, meeting_id)` gives one reminder its own handlers, by action id;
+the scheduler passes them to `NotificationService.notify(handlers=...)`, so they live and die with
+that notification (nothing is registered globally, and after a restart nothing runs). The handlers
+only set data: Record and Join & record mark the meeting for recording, nothing here records
+anything, and no action ever creates a rule.
+
+- `record`: marks the meeting (by the user).
+- `join-record`: marks the meeting first, then opens the meeting's join URL as it is at click
+  time (never carried in an action id or notification text). If the browser does not open, the
+  meeting stays marked and an in-app-only notice ("The link did not open") shows the address for
+  copying; the address never goes to a native notification. A meeting without a join URL is
+  marked and nothing opens (the scheduler does not offer the button then).
+- `snooze`: the reminder is due again at `min(now + 1 minute, start)`, and the scheduler is poked.
+- `skip`: the meeting's reminder is skipped, and the scheduler is poked.
+
+Each handler acts once: a second click (the in-app banner can run a handler twice under
+concurrent clicks) finds it spent and does nothing. A meeting that has gone since the reminder
+is a quiet no-op. Logs hold meeting ids and exception type names only, never titles or links.
+"""
+
+import logging
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Protocol
+
+from scribe.core.calendar_types import MeetingRecord
+from scribe.core.meetings import MeetingNotFound
+from scribe.core.ports import ChangeNotifier, NotificationAction, UrlOpener
+
+__all__ = ["LINK_FAILED_TITLE", "ReminderActions"]
+
+_log = logging.getLogger(__name__)
+
+LINK_FAILED_TITLE = "The link did not open"
+SNOOZE_FOR = timedelta(minutes=1)
+_CATEGORY = "reminders"
+_COPY_NOTE = "Copy this address into your browser: "
+
+
+class ActionMeetings(Protocol):
+    """What the actions use of `MeetingService`."""
+
+    def get(self, meeting_id: str) -> MeetingRecord | None: ...
+
+    def mark(self, meeting_id: str, marked: bool) -> None: ...
+
+    def skip(self, meeting_id: str, skipped: bool) -> None: ...
+
+
+class ActionStore(Protocol):
+    """What the actions use of the calendar store."""
+
+    def snooze(self, meeting_id: str, until: datetime) -> bool: ...
+
+
+class ActionNotifications(Protocol):
+    """What the actions use of `NotificationService`."""
+
+    def notify(
+        self,
+        category: str,
+        title: str,
+        body: str,
+        actions: Sequence[NotificationAction] = (),
+        page: str | None = None,
+        key: str | None = None,
+        *,
+        handlers: Mapping[str, Callable[[], None]] | None = None,
+        in_app_only: bool = False,
+    ) -> str: ...
+
+
+class ReminderActions:
+    def __init__(
+        self,
+        meetings: ActionMeetings,
+        store: ActionStore,
+        opener: UrlOpener,
+        notifications: ActionNotifications,
+        clock: Callable[[], datetime],
+        notifier: ChangeNotifier,
+        poke: Callable[[], None],
+    ) -> None:
+        self._meetings = meetings
+        self._store = store
+        self._opener = opener
+        self._notifications = notifications
+        self._clock = clock
+        self._notifier = notifier
+        self._poke = poke
+
+    def handlers_for(
+        self, notification_id: str, meeting_id: str
+    ) -> Mapping[str, Callable[[], None]]:
+        """The four handlers of one reminder, each acting on `meeting_id` and only once.
+
+        `notification_id` is not used to look anything up: the handlers are the notification's
+        own, so the id only ties them to it in the caller.
+        """
+        del notification_id
+        return {
+            "record": _Once(lambda: self._record(meeting_id)),
+            "join-record": _Once(lambda: self._join_record(meeting_id)),
+            "snooze": _Once(lambda: self._snooze(meeting_id)),
+            "skip": _Once(lambda: self._skip(meeting_id)),
+        }
+
+    # --- The actions. ---
+
+    def _record(self, meeting_id: str) -> None:
+        self._mark(meeting_id)
+
+    def _mark(self, meeting_id: str) -> bool:
+        """Marks the meeting; False if it is gone (nothing else may then happen)."""
+        try:
+            self._meetings.mark(meeting_id, True)
+        except MeetingNotFound:
+            _log.debug("Reminder action on meeting %s: it is gone.", meeting_id)
+            return False
+        return True
+
+    def _join_record(self, meeting_id: str) -> None:
+        if not self._mark(meeting_id):
+            return
+        meeting = self._meetings.get(meeting_id)
+        url = meeting.join_url if meeting is not None else None
+        if not url:
+            return
+        try:
+            self._opener.open(url)
+        except Exception as error:  # OSError, or a refused URL (ValueError): same outcome
+            _log.warning("A meeting link did not open: %s.", type(error).__name__)
+            self._link_failed(meeting_id, url)
+
+    def _link_failed(self, meeting_id: str, url: str) -> None:
+        try:
+            self._notifications.notify(
+                _CATEGORY,
+                LINK_FAILED_TITLE,
+                _COPY_NOTE + url,
+                page="/agenda",
+                key=f"link-failed:{meeting_id}",
+                in_app_only=True,
+            )
+        except Exception as error:
+            _log.warning("The link notice was not shown: %s.", type(error).__name__)
+
+    def _snooze(self, meeting_id: str) -> None:
+        meeting = self._meetings.get(meeting_id)
+        if meeting is None:
+            _log.debug("Reminder action on meeting %s: it is gone.", meeting_id)
+            return
+        now = self._clock()
+        until = min(now + SNOOZE_FOR, meeting.start_utc)
+        if self._store.snooze(meeting_id, until):  # False: gone, or skipped since
+            self._changed()
+
+    def _skip(self, meeting_id: str) -> None:
+        try:
+            self._meetings.skip(meeting_id, True)
+        except MeetingNotFound:
+            _log.debug("Reminder action on meeting %s: it is gone.", meeting_id)
+            return
+        self._changed()
+
+    def _changed(self) -> None:
+        try:
+            self._notifier.notify("reminders")
+        except Exception as error:
+            _log.warning("A reminder change was not announced: %s.", type(error).__name__)
+        self._poke()
+
+
+class _Once:
+    """Runs its action the first time it is called; later and concurrent calls do nothing.
+
+    If the action raises, it can be tried again (nothing was done)."""
+
+    def __init__(self, action: Callable[[], None]) -> None:
+        self._action = action
+        self._lock = threading.Lock()
+        self._spent = False
+
+    def __call__(self) -> None:
+        with self._lock:
+            if self._spent:
+                return
+            self._action()
+            self._spent = True
