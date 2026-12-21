@@ -135,6 +135,11 @@ The system SHALL NOT store the built-in values in the credential vault or the da
 - **WHEN** the vendor list, the account list or a diagnostics bundle is produced
 - **THEN** none contains a built-in value; the vendor list says only whether a built-in registration is available
 
+#### Scenario: Sign-in address
+- **WHEN** a sign-in or reconnect with the built-in registration returns the vendor's sign-in address
+- **THEN** the address carries the built-in client ID, as OAuth requires, and no client secret
+- **AND** no other API response holds the built-in client ID
+
 #### Scenario: Logs
 - **WHEN** the built-in Google client secret would appear in a log entry, in any form the redactor recognises
 - **THEN** it is replaced by the redaction marker
