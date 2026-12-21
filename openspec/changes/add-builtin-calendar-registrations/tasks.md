@@ -4,7 +4,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 
 ## 1. Built-in registration holder
 
-- [ ] 1.1 Add `scribe/core/builtin_registrations.py`: `load()` reading `scribe/_builtin_values.py` else the environment; a vendor has a registration only when all its values are non-blank; Microsoft authority fixed to `common`; no `repr`/serialisation of values; Google secret added to `REDACTOR`. Verify: `tests/core/test_builtin_registrations.py` (full, partial, none, blank, env vs generated module, `repr` and `str` of the holder contain no value, secret redacted from a log line).
+- [x] 1.1 Add `scribe/core/builtin_registrations.py`: `load()` reading `scribe/_builtin_values.py` else the environment; a vendor has a registration only when all its values are non-blank; Microsoft authority fixed to `common`; no `repr`/serialisation of values; Google secret added to `REDACTOR`. Verify: `tests/core/test_builtin_registrations.py` (full, partial, none, blank, env vs generated module, `repr` and `str` of the holder contain no value, secret redacted from a log line).
 - [ ] 1.2 Replace `OAuthSignIn.default_registration` with `builtin: bool`; set it on the Microsoft and Google declarations; update registry validation. Verify: `tests/core/test_registry*.py` and the calendar contract suites still pass.
 
 ## 2. Registration choice and storage
