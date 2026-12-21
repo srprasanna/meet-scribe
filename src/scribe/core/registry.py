@@ -48,7 +48,7 @@ class OAuthSignIn:
 
     scopes: tuple[str, ...]
     registration: tuple[CredentialField, ...]
-    default_registration: Registration | None = None
+    builtin: bool = False  # Meet Scribe has its own registration design for this vendor
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,7 @@ class MissingRegistration(Exception):
 def registration_for(
     vendor: VendorDeclaration, own: Mapping[str, str]
 ) -> tuple[Registration, Literal["own", "builtin"]]:
-    """The user's own registration if complete, else the vendor's built-in one."""
+    """The user's own registration, if it is complete."""
     if vendor.sign_in is None:
         raise UnknownVendor
     declared = {field.id for field in vendor.sign_in.registration}
@@ -99,8 +99,6 @@ def registration_for(
     ]
     if not missing:
         return Registration({key: value for key, value in own.items() if key in declared}), "own"
-    if vendor.sign_in.default_registration is not None:
-        return vendor.sign_in.default_registration, "builtin"
     raise MissingRegistration(missing)
 
 
@@ -193,6 +191,8 @@ def _sign_in_problem(declaration: VendorDeclaration) -> str | None:
     problem = _fields_problem(registration)
     if problem:
         return problem.replace("credential", "registration")
+    if not _is_flag(sign_in.builtin):
+        return "its sign-in does not say whether it has a built-in registration"
     return None
 
 

@@ -370,6 +370,7 @@ GOOGLE = VendorDeclaration(
             CredentialField("client_id", "Client ID", secret=False),
             CredentialField("client_secret", "Client secret", secret=True),
         ),
+        builtin=True,
     ),
     multi_account=True,
 )

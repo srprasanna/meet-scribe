@@ -264,7 +264,7 @@ def _vendor(vendor: VendorDeclaration) -> CalendarVendorInfo:
         name=vendor.name,
         capabilities=list(vendor.capabilities),
         registration=field_infos(vendor.sign_in.registration),
-        builtin_registration=vendor.sign_in.default_registration is not None,
+        builtin_registration=False,
     )
 
 

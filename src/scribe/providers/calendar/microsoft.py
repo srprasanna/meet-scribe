@@ -355,6 +355,7 @@ MICROSOFT = VendorDeclaration(
                 "authority", "Authority (common, or a tenant)", secret=False, required=False
             ),
         ),
+        builtin=True,
     ),
     multi_account=True,
 )
