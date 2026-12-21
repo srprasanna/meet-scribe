@@ -343,27 +343,29 @@ class CalendarAccountService:
         return self._begin(vendor, own, None, use_own=use_own_registration)
 
     def reconnect(self, account_id: str) -> SignInSession:
-        """Sign in to a connected account again, with its own registration.
+        """Sign in to a connected account again, with the registration it was connected with:
+        the built-in one, or its stored values.
 
         It completes only for the account's own address (compared as the store does); another
         address ends as failed with code `different_account`, and nothing is changed. On
         success the account keeps its watched calendars, rules and meetings, is `working`, and
         a sync of it starts. Raises `UnknownAccount` (also for one being removed),
-        `UnknownVendor`, `MissingFields`, `StoreError` or `DataBeingReplaced`, each before
-        anything is started.
+        `UnknownVendor`, `MissingFields`, `BuiltinRegistrationUnavailable`, `StoreError` or
+        `DataBeingReplaced`, each before anything is started.
         """
         account = self._store.get_account(account_id)
         if account is None or account.removing:
             raise UnknownAccount
         vendor = self._calendar_vendor(account.vendor_id)
         values: dict[str, str] = {}
-        if account.registration_source == "own":
+        own = account.registration_source == "own"
+        if own:
             values[CLIENT_ID] = account.client_id
             if account.authority:
                 values[AUTHORITY] = account.authority
             if secret := self._secrets.client_secret(account.id):
                 values[CLIENT_SECRET] = secret
-        return self._begin(vendor, values, account.id, use_own=True)
+        return self._begin(vendor, values, account.id, use_own=own)
 
     def sign_in_status(self, session_id: str) -> SignInStatus:
         """Raises `UnknownSignIn` for an id never given or one that ended too long ago."""

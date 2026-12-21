@@ -12,7 +12,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 - [x] 2.1 Change `registration_for` to the explicit choice (D3), raising `MissingRegistration` for own, `BuiltinRegistrationUnavailable` for built-in without values; rewrite `tests/core/test_registration_for.py`. Verify: blank own values never select built-in; built-in unavailable names the vendor, not a value.
 - [x] 2.2 `AccountWriter.add/replace` store `client_id=""`, `authority=None`, no client secret for `builtin` sessions (D2). Verify: `tests/core/test_calendar_account_writes.py` row and fake vault hold no built-in value; own accounts unchanged; a failed vault write leaves nothing.
 - [x] 2.3 `CalendarProviderBase.__registration` resolves built-in values from the holder at use time; add `BuiltinRegistrationMissing` handling to `needsReconnect` with its text. Verify: provider contract test for a refresh of a built-in account (Microsoft and Google, recorded responses, fake holder), and one for the holder returning none.
-- [ ] 2.4 `reconnect` uses the account's source (D3); built-in missing offers own registration and changes nothing. Verify: tests in `tests/core/test_calendar_accounts.py` for each reconnect scenario of the spec.
+- [x] 2.4 `reconnect` uses the account's source (D3); built-in missing offers own registration and changes nothing. Verify: tests in `tests/core/test_calendar_accounts.py` for each reconnect scenario of the spec.
 
 ## 3. Failure states
 

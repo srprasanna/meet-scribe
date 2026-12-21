@@ -39,6 +39,7 @@ from scribe.core.ports import (
     DataUnavailable,
     StoreLocked,
 )
+from scribe.core.registry import BuiltinRegistrationUnavailable
 from scribe.providers.calendar.base import CalendarProvider
 from scribe.secrets.account_secrets import secret_names
 from scribe.storage.database import Database
@@ -55,7 +56,7 @@ from tests.core.test_calendar_accounts_signin import (
     sign_in,
     state_of,
 )
-from tests.fakes.builtins import fake_builtins
+from tests.fakes.builtins import FAKE_MS_CLIENT_ID, fake_builtins
 from tests.fakes.calendar_vendor import FAKE_VENDOR_TEXT, fake_calendar_declaration
 from tests.storage.helpers import opened
 
@@ -372,6 +373,124 @@ def test_a_failed_reconnect_without_old_tokens_removes_the_new_ones(db: Database
     assert h.base_vault.read(secret_names(account_id)[1]) is None
     # The account's own client secret is kept, so that a reconnect can use it.
     assert h.secrets.client_secret(account_id) == "the-client-secret-value"
+
+
+# --- Reconnect of built-in and own registrations (with the Microsoft vendor). ---
+
+MS_OWN = {"client_id": "ms-own-client", "authority": "contoso.onmicrosoft.com"}
+
+
+class MsVendor(CalVendor):
+    """The fake vendor, also answering Microsoft's token and identity addresses."""
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path.endswith("/oauth2/v2.0/token"):
+            self.requests.append(request)
+            body = {"access_token": ACCESS, "refresh_token": self.refresh, "expires_in": 3600}
+            return httpx2.Response(200, json=body)
+        if path == "/v1.0/me":
+            self.requests.append(request)
+            return httpx2.Response(200, json={"mail": self.address, "displayName": self.name})
+        return super().__call__(request)
+
+
+def connect_microsoft(
+    h: Harness, service: CalendarAccountService, values: dict[str, str] | None = None
+) -> str:
+    """Connect a Microsoft account, needing a reconnect: with `values` as the user's own
+    registration, else the built-in one."""
+    h.vendor = MsVendor()
+    session = service.begin_sign_in(
+        "microsoft", values or {}, use_own_registration=values is not None
+    )
+    assert h.listeners[-1].callback(state_of(session.url), code="the-code")
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert status.account is not None
+    account_id = status.account.id
+    h.store.set_state(account_id, AccountState.NEEDS_RECONNECT, NOW)
+    h.vendor.requests.clear()
+    h.synced.clear()
+    return account_id
+
+
+def token_form(h: Harness) -> dict[str, list[str]]:
+    (post,) = [r for r in h.vendor.requests if r.url.path.endswith("/token")]
+    return parse_qs(post.content.decode())
+
+
+def test_reconnect_of_a_builtin_account_asks_for_nothing_and_succeeds(h: Harness) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service)
+    h.vendor.refresh = "refresh-2"
+
+    session, status = reconnect(h, service, account_id)
+
+    assert parse_qs(urlsplit(session.url).query)["client_id"] == [FAKE_MS_CLIENT_ID]
+    assert status.state == "done" and status.account is not None
+    assert status.account.id == account_id
+    assert status.account.state is AccountState.WORKING
+    assert status.account.registration_source == "builtin"
+    assert status.account.client_id == "" and status.account.authority is None
+    assert h.secrets.client_secret(account_id) is None
+    assert token_form(h)["client_id"] == [FAKE_MS_CLIENT_ID]
+    tokens = h.secrets.tokens(account_id)
+    assert tokens is not None and tokens.refresh_token == "refresh-2"
+    assert h.synced == [account_id]
+
+
+def test_reconnect_without_a_builtin_value_changes_nothing(h: Harness) -> None:
+    account_id = connect_microsoft(h, h.service())
+    h.builtins = fake_builtins({})
+    service = h.service()
+    before_rows = h.store.list_accounts()
+    before_vault = dict(h.backend.items)
+    listeners, urls = len(h.listeners), list(h.opener.urls)
+    h.notifier.areas.clear()
+
+    with pytest.raises(BuiltinRegistrationUnavailable):
+        service.reconnect(account_id)
+
+    assert len(h.listeners) == listeners and h.opener.urls == urls and h.workers == []
+    assert h.store.list_accounts() == before_rows
+    assert h.backend.items == before_vault
+    assert h.vendor.requests == []
+    assert h.notifier.areas == [] and h.synced == []
+
+
+def test_reconnect_of_a_builtin_account_as_another_address_changes_nothing(h: Harness) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service)
+    before_rows = h.store.list_accounts()
+    before_vault = dict(h.backend.items)
+    h.notifier.areas.clear()
+    h.vendor.address = "someone@example.com"
+    h.vendor.refresh = "refresh-other"
+
+    _, status = reconnect(h, service, account_id)
+
+    assert status == SignInStatus("failed", None, None, "different_account")
+    assert h.store.list_accounts() == before_rows
+    assert h.backend.items == before_vault
+    assert h.notifier.areas == [] and h.synced == []
+
+
+def test_reconnect_of_an_own_account_uses_its_stored_values_even_with_builtins(
+    h: Harness,
+) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service, values=MS_OWN)
+
+    session, status = reconnect(h, service, account_id)
+
+    url = urlsplit(session.url)
+    assert url.path.startswith("/contoso.onmicrosoft.com/")
+    assert parse_qs(url.query)["client_id"] == ["ms-own-client"]
+    assert token_form(h)["client_id"] == ["ms-own-client"]
+    assert status.account is not None
+    assert status.account.registration_source == "own"
+    assert status.account.client_id == "ms-own-client"
 
 
 # --- Paused. ---
