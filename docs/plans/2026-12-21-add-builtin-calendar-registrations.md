@@ -91,21 +91,34 @@ def fake_builtins(env: Mapping[str, str] = FAKE_BUILTIN_ENV) -> BuiltinRegistrat
 ```python
 def test_both_vendors_from_the_environment() -> None:
     held = fake_builtins()
-    assert held.for_vendor("microsoft").values == {"client_id": FAKE_MS_CLIENT_ID, "authority": "common"}
-    assert held.for_vendor("google").values == {"client_id": FAKE_GOOGLE_CLIENT_ID, "client_secret": FAKE_GOOGLE_SECRET}
+    assert held.for_vendor("microsoft").values == {
+        "client_id": FAKE_MS_CLIENT_ID,
+        "authority": "common",
+    }
+    assert held.for_vendor("google").values == {
+        "client_id": FAKE_GOOGLE_CLIENT_ID,
+        "client_secret": FAKE_GOOGLE_SECRET,
+    }
+
 
 @pytest.mark.parametrize("missing", [GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET])
 @pytest.mark.parametrize("blank", [None, "", "  \n"])
-def test_partial_or_blank_google_is_none(missing: str, blank: str | None) -> None: ...
+def test_partial_or_blank_google_is_none(missing: str, blank: str | None) -> None:
+    ...
     # google is None, microsoft still offered
 
+
 def test_no_values_and_an_unknown_vendor_are_none() -> None: ...
-def test_values_are_stripped() -> None: ...          # f"  {FAKE_GOOGLE_SECRET}\n" -> FAKE_GOOGLE_SECRET
-def test_the_generated_module_wins_over_the_environment(monkeypatch) -> None: ...
+def test_values_are_stripped() -> None: ...  # f"  {FAKE_GOOGLE_SECRET}\n" -> FAKE_GOOGLE_SECRET
+def test_the_generated_module_wins_over_the_environment(monkeypatch) -> None:
+    ...
     # sys.modules[VALUES_MODULE] = ModuleType with only MS_CLIENT_ID; env has all three:
     # microsoft takes the module's id, google is None
-def test_repr_and_str_hold_no_value() -> None: ...   # none of the three FAKE_ values
-def test_the_google_secret_is_redacted_from_a_log_line() -> None: ...
+
+
+def test_repr_and_str_hold_no_value() -> None: ...  # none of the three FAKE_ values
+def test_the_google_secret_is_redacted_from_a_log_line() -> None:
+    ...
     # redactor = Redactor(); load(FAKE_BUILTIN_ENV, redactor)
     # FAKE_GOOGLE_SECRET not in redactor.redact(f"x {FAKE_GOOGLE_SECRET} y", logging.INFO)
 ```
@@ -163,22 +176,30 @@ With `use_own=False`, `for_vendor` is asked only when `vendor.sign_in.builtin`; 
 
 ```python
 def test_own_values_are_used_and_the_holder_is_not_asked() -> None: ...
-def test_blank_own_values_never_select_the_builtin() -> None: ...
+def test_blank_own_values_never_select_the_builtin() -> None:
+    ...
     # use_own=True, {"client_id": "  "}, holder has values -> MissingRegistration(["client_id"])
-def test_the_builtin_is_used_when_own_is_not_asked_for() -> None: ...   # source "builtin"
-def test_unavailable_names_the_vendor_and_no_value() -> None: ...       # "Cal" in str(error)
+
+
+def test_the_builtin_is_used_when_own_is_not_asked_for() -> None: ...  # source "builtin"
+def test_unavailable_names_the_vendor_and_no_value() -> None: ...  # "Cal" in str(error)
 def test_a_vendor_without_builtin_support_is_unavailable() -> None: ...
-def test_vendor_without_sign_in_is_unknown() -> None: ...               # kept
+def test_vendor_without_sign_in_is_unknown() -> None: ...  # kept
 ```
 
 In `test_calendar_accounts_signin.py` (give `Harness` a `builtins` argument, default `fake_builtins()`):
 
 ```python
-def test_a_builtin_sign_in_uses_the_holder_and_authority_common() -> None: ...
+def test_a_builtin_sign_in_uses_the_holder_and_authority_common() -> None:
+    ...
     # MICROSOFT, use_own_registration=False: url starts "https://login.microsoftonline.com/common/",
     # its client_id is FAKE_MS_CLIENT_ID
-def test_builtin_with_values_is_refused_and_nothing_is_opened() -> None: ...   # InvalidRegistration
-def test_builtin_unavailable_starts_nothing() -> None: ...                     # empty holder, no listener, no URL opened
+
+
+def test_builtin_with_values_is_refused_and_nothing_is_opened() -> None: ...  # InvalidRegistration
+def test_builtin_unavailable_starts_nothing() -> (
+    None
+): ...  # empty holder, no listener, no URL opened
 ```
 
 - [ ] **Step 2:** Run; they fail on the signature.
@@ -196,14 +217,21 @@ def test_builtin_unavailable_starts_nothing() -> None: ...                     #
 - [ ] **Step 1: Failing tests** over a real `CalendarStore` (`tests.storage.helpers.opened`), `VaultAccountSecrets(KeyringVault(FakeBackend(), Redactor()))`, and a `PendingSignIn` for `GOOGLE` built by a local helper (`provider` and `listener` are unused: pass a cast `None`):
 
 ```python
-def test_a_builtin_account_row_and_vault_hold_no_builtin_value(tmp_path) -> None: ...
+def test_a_builtin_account_row_and_vault_hold_no_builtin_value(tmp_path) -> None:
+    ...
     # row: client_id == "", authority is None, registration_source == "builtin"
     # secrets.client_secret(id) is None; no value in backend.items holds either FAKE_GOOGLE_ value
+
+
 def test_an_own_account_is_stored_as_before(tmp_path) -> None: ...
 def test_own_then_builtin_clears_the_old_client_id_and_secret(tmp_path) -> None: ...
-def test_a_failed_switch_to_builtin_keeps_the_own_secret_and_row(tmp_path) -> None: ...
+def test_a_failed_switch_to_builtin_keeps_the_own_secret_and_row(tmp_path) -> None:
+    ...
     # store.set_signed_in raises: previous client secret and tokens are back, source "own"
-def test_a_failed_vault_write_leaves_nothing(tmp_path) -> None: ...
+
+
+def test_a_failed_vault_write_leaves_nothing(tmp_path) -> None:
+    ...
     # backend refuses the tokens: no account row, no vault entry
 ```
 
@@ -241,13 +269,19 @@ BUILTIN_MISSING_TEXT: Final = (
 - [ ] **Step 1: Failing tests.** In `test_contract.py`, over `[c for c in CASES if c.declaration.sign_in.builtin]` (Microsoft and Google), with `_build` gaining `source` and `builtins` arguments and a built-in account having `client_id=""`, `authority=None`, no client secret:
 
 ```python
-def test_a_builtin_account_refreshes_with_the_holders_values(case) -> None: ...
+def test_a_builtin_account_refreshes_with_the_holders_values(case) -> None:
+    ...
     # expired token, list_calendars works; the token POST body has the FAKE client_id
     # (Google also the FAKE secret; Microsoft has no client_secret and posts to /common/)
-def test_a_builtin_account_without_a_holder_value_needs_reconnect(case, caplog) -> None: ...
+
+
+def test_a_builtin_account_without_a_holder_value_needs_reconnect(case, caplog) -> None:
+    ...
     # empty holder: raises BuiltinRegistrationMissing, problem ACCESS_REVOKED,
     # no request sent, stored tokens unchanged
-def test_no_builtin_value_is_logged_by_a_refresh(case, caplog) -> None: ...   # caplog at DEBUG
+
+
+def test_no_builtin_value_is_logged_by_a_refresh(case, caplog) -> None: ...  # caplog at DEBUG
 ```
 
 In `test_calendar_states.py`: `test_builtin_missing_text_offers_an_own_registration`. In `test_calendar_accounts_manage.py`: a built-in account set to `NEEDS_RECONNECT` with an empty holder lists `BUILTIN_MISSING_TEXT`; with `fake_builtins()` it does not.
@@ -267,10 +301,16 @@ In `test_calendar_states.py`: `test_builtin_missing_text_offers_an_own_registrat
 - [ ] **Step 1: Failing tests**, one per scenario:
 
 ```python
-def test_reconnect_of_a_builtin_account_asks_for_nothing_and_succeeds() -> None: ...
+def test_reconnect_of_a_builtin_account_asks_for_nothing_and_succeeds() -> None:
+    ...
     # working again, source still "builtin", client_id "", a sync started
-def test_reconnect_without_a_builtin_value_changes_nothing() -> None: ...
+
+
+def test_reconnect_without_a_builtin_value_changes_nothing() -> None:
+    ...
     # raises BuiltinRegistrationUnavailable; no listener, no URL; row and vault unchanged
+
+
 def test_reconnect_of_a_builtin_account_as_another_address_changes_nothing() -> None: ...
 def test_reconnect_of_an_own_account_uses_its_stored_values_even_with_builtins() -> None: ...
 ```
@@ -337,8 +377,8 @@ One commit: CI fails on a stale `schema.d.ts`, and the changed types need the UI
 **Interfaces (produces):**
 
 ```python
-CalendarVendorInfo.builtin_registration: bool        # services.builtins.for_vendor(id) is not None
-CalendarVendorInfo.builtin_warns_unverified: bool    # services.builtins.warns_unverified(id)
+CalendarVendorInfo.builtin_registration: bool  # services.builtins.for_vendor(id) is not None
+CalendarVendorInfo.builtin_warns_unverified: bool  # services.builtins.warns_unverified(id)
 SignInStart.use_own_registration: bool = False
 AccountInfo.registration_source: Literal["own", "builtin"]
 # errors._CODED: (BuiltinRegistrationUnavailable, 409, "builtin_registration_unavailable", None)
@@ -351,15 +391,21 @@ AccountInfo.registration_source: Literal["own", "builtin"]
 
 ```python
 def test_vendors_say_only_whether_builtin_is_available() -> None: ...
-def test_a_builtin_sign_in_connects_and_lists_its_source() -> None: ...
+def test_a_builtin_sign_in_connects_and_lists_its_source() -> None:
+    ...
     # registration == {"client_id": "", "authority": None, "client_secret": None}
+
+
 def test_builtin_is_the_default_for_a_request() -> None: ...
 def test_builtin_with_values_is_422_invalid_registration() -> None: ...
 def test_builtin_unavailable_is_409_on_connect_and_reconnect() -> None: ...
-def test_vendor_and_account_lists_hold_no_builtin_value() -> None: ...
+def test_vendor_and_account_lists_hold_no_builtin_value() -> None:
+    ...
     # none of the three FAKE_ values in either response body
+
+
 def test_the_sign_in_response_holds_no_builtin_secret() -> None: ...
-def test_the_new_paths_require_the_token() -> None: ...   # 401 without Authorization
+def test_the_new_paths_require_the_token() -> None: ...  # 401 without Authorization
 ```
 
 Update the exact-dict assertions for vendors and accounts. Existing own-registration route tests add `"use_own_registration": True` in the `start` helper.
