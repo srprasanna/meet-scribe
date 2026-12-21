@@ -156,3 +156,20 @@ def test_without_a_data_folder_warnings_are_not_sent_unredacted_to_stderr(
     h.close()
     captured = capsys.readouterr()
     assert captured.err == "" and captured.out == ""
+
+
+def test_http_request_lines_are_not_logged(tmp_path: Path) -> None:
+    """httpx2 logs each request's full URL at INFO; URLs can hold positions and addresses."""
+    http_logger = logging.getLogger("httpx2")
+    level = http_logger.level
+    try:
+        h = setup_logging(tmp_path)
+        url = "https://x.test/calendars/SECRET%40example.test/events?q=SECRET"
+        http_logger.info('HTTP Request: GET %s "HTTP/1.1 200 OK"', url)
+        http_logger.warning("a warning stays")
+        h.close()
+        text = "".join(p.read_text("utf-8") for p in tmp_path.glob("*.log*"))
+        assert "SECRET" not in text
+        assert "a warning stays" in text
+    finally:
+        http_logger.setLevel(level)

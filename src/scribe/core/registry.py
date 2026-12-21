@@ -2,11 +2,12 @@
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import StrEnum
-from typing import cast
+from typing import Literal, cast
 
 from scribe.core.ports import ConnectionTester
 
@@ -20,6 +21,7 @@ _log = logging.getLogger(__name__)
 class ProviderKind(StrEnum):
     TRANSCRIPTION = "transcription"
     LLM = "llm"
+    CALENDAR = "calendar"
 
 
 @dataclass(frozen=True)
@@ -31,13 +33,75 @@ class CredentialField:
 
 
 @dataclass(frozen=True)
+class Registration:
+    """The values of an app registration (client id and so on), by registration field id.
+
+    The values are left out of `repr`: one of them may be a client secret.
+    """
+
+    values: Mapping[str, str] = dataclass_field(repr=False)
+
+
+@dataclass(frozen=True)
+class OAuthSignIn:
+    """How a vendor's accounts sign in: the scopes it asks for and the registration it needs."""
+
+    scopes: tuple[str, ...]
+    registration: tuple[CredentialField, ...]
+    default_registration: Registration | None = None
+
+
+@dataclass(frozen=True)
 class VendorDeclaration:
+    """Declares `fields` (one set of keys, with a tester) or `sign_in` (accounts), never both."""
+
     id: str
     name: str
     kind: ProviderKind
     capabilities: tuple[str, ...]
-    fields: tuple[CredentialField, ...]
-    tester: ConnectionTester
+    fields: tuple[CredentialField, ...] = ()
+    tester: ConnectionTester | None = None
+    sign_in: OAuthSignIn | None = None
+    multi_account: bool = False
+
+
+class UnknownVendor(Exception):
+    def __init__(self) -> None:
+        super().__init__("This vendor is not available.")
+
+
+class InvalidRegistration(ValueError):
+    """A registration value cannot be used (a vendor checks it before anything is sent).
+
+    The message is safe to show; it never holds the value.
+    """
+
+
+class MissingRegistration(Exception):
+    """No complete app registration: `fields` are the required ids that are missing."""
+
+    def __init__(self, fields: list[str]) -> None:
+        super().__init__("The app registration is incomplete.")
+        self.fields = fields
+
+
+def registration_for(
+    vendor: VendorDeclaration, own: Mapping[str, str]
+) -> tuple[Registration, Literal["own", "builtin"]]:
+    """The user's own registration if complete, else the vendor's built-in one."""
+    if vendor.sign_in is None:
+        raise UnknownVendor
+    declared = {field.id for field in vendor.sign_in.registration}
+    missing = [
+        field.id
+        for field in vendor.sign_in.registration
+        if field.required and not own.get(field.id, "").strip()
+    ]
+    if not missing:
+        return Registration({key: value for key, value in own.items() if key in declared}), "own"
+    if vendor.sign_in.default_registration is not None:
+        return vendor.sign_in.default_registration, "builtin"
+    raise MissingRegistration(missing)
 
 
 class ProviderRegistry:
@@ -82,8 +146,27 @@ def _problem(declaration: object) -> str | None:
     if capabilities is None or not all(_is_text(item) for item in capabilities):
         return "its capabilities are not a tuple of names"
     fields = _items(declaration.fields)
+    if fields is None:
+        return "its credential fields are not a tuple"
+    if not _is_flag(declaration.multi_account):
+        return "it does not say whether it has several accounts"
+    if declaration.sign_in is not None:
+        if fields:
+            return "it declares both credential fields and a sign-in"
+        return _sign_in_problem(declaration)
     if not fields:
-        return "it declares no credential fields"
+        return "it declares no credential fields and no sign-in"
+    problem = _fields_problem(fields)
+    if problem:
+        return problem
+    if declaration.multi_account:
+        return "it has credential fields but says it has several accounts"
+    if not _can_test(declaration.tester):
+        return "it has no connection test"
+    return None
+
+
+def _fields_problem(fields: tuple[object, ...]) -> str | None:
     seen: set[str] = set()
     for item in fields:
         if not _is_field(item):
@@ -92,8 +175,24 @@ def _problem(declaration: object) -> str | None:
         if field.id in seen:
             return "two credential fields have the same id"
         seen.add(field.id)
-    if not _can_test(declaration.tester):
-        return "it has no connection test"
+    return None
+
+
+def _sign_in_problem(declaration: VendorDeclaration) -> str | None:
+    sign_in: object = declaration.sign_in
+    if not isinstance(sign_in, OAuthSignIn):
+        return "its sign-in is not valid"
+    if not declaration.multi_account:
+        return "it has a sign-in but does not say it has several accounts"
+    scopes = _items(sign_in.scopes)
+    if not scopes or not all(_is_text(scope) for scope in scopes):
+        return "its sign-in scopes are not a tuple of names"
+    registration = _items(sign_in.registration)
+    if registration is None:
+        return "its registration fields are not a tuple"
+    problem = _fields_problem(registration)
+    if problem:
+        return problem.replace("credential", "registration")
     return None
 
 

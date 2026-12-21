@@ -10,7 +10,9 @@ from datetime import datetime
 
 import httpx2
 
+from scribe.core.calendar_sync import CalendarSyncService
 from scribe.jobs.base import JobKind
+from scribe.jobs.kinds.calendar_sync import CalendarSyncJob
 from scribe.jobs.kinds.prune import PruneJobs
 from scribe.jobs.kinds.update_check import (
     CheckForUpdate,
@@ -29,9 +31,13 @@ def builtin_job_kinds(
     feed_url: str | None = None,
     app_version: str = "0.0.0",
     http: Callable[[], httpx2.Client] = default_client,
+    calendar_sync: CalendarSyncService | None = None,
 ) -> tuple[JobKind, ...]:
-    """Without `updates` there is no update check (a test of other kinds needs none)."""
+    """Without `updates` there is no update check, without `calendar_sync` no calendar sync (a test
+    of other kinds needs neither)."""
     kinds: list[JobKind] = [PruneJobs(store, clock)]
     if updates is not None:
         kinds.append(CheckForUpdate(updates, feed_url, app_version, platform_key(), http))
+    if calendar_sync is not None:
+        kinds.append(CalendarSyncJob(calendar_sync))
     return tuple(kinds)

@@ -58,13 +58,18 @@ def running(client_with: ClientWith, tmp_path: Path) -> Running:
     return Running(client, services, tester)
 
 
-def test_the_built_in_list_is_empty_for_both_kinds(client_with: ClientWith, tmp_path: Path) -> None:
+def test_only_the_calendar_kind_has_built_in_vendors(
+    client_with: ClientWith, tmp_path: Path
+) -> None:
+    # How sign-in vendors are listed: tests/server/test_calendar_routes.py.
     client, _ = client_with(tmp_path)
-    assert client.get("/providers").json() == {
-        "kinds": [
-            {"kind": ProviderKind.TRANSCRIPTION, "vendors": []},
-            {"kind": ProviderKind.LLM, "vendors": []},
-        ]
+    kinds = {
+        k["kind"]: [v["id"] for v in k["vendors"]] for k in client.get("/providers").json()["kinds"]
+    }
+    assert kinds == {
+        ProviderKind.TRANSCRIPTION: [],
+        ProviderKind.LLM: [],
+        ProviderKind.CALENDAR: ["microsoft", "google"],
     }
 
 
@@ -73,11 +78,13 @@ def test_a_vendor_is_listed_with_what_it_needs(running: Running) -> None:
         "id": "fake-llm",
         "name": "Fake LLM",
         "capabilities": ["summaries"],
+        "auth": "fields",
         "fields": [
             {"id": "api_key", "label": "API key", "secret": True, "required": True},
             {"id": "region", "label": "Region", "secret": False, "required": True},
             {"id": "project", "label": "Project", "secret": False, "required": False},
         ],
+        "registration": [],
         "configured": False,
         "values": {},
         "masked": {},

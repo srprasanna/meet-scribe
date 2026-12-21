@@ -1,0 +1,107 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "kind": "calendar#events",
+    "summary": "Work",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "owner",
+    "items": [
+      {
+        "kind": "calendar#event",
+        "etag": "\"synthetic-etag-keepevent1\"",
+        "id": "keepevent1",
+        "status": "confirmed",
+        "summary": "Synthetic meeting keepevent1",
+        "iCalUID": "keepevent1@google.com",
+        "start": {
+          "dateTime": "2026-12-17T11:00:00+01:00",
+          "timeZone": "Europe/Berlin"
+        },
+        "end": {
+          "dateTime": "2026-12-17T11:30:00+01:00",
+          "timeZone": "Europe/Berlin"
+        },
+        "organizer": {
+          "email": "organiser@example.com",
+          "displayName": "Example Organiser"
+        },
+        "attendees": [
+          {
+            "email": "organiser@example.com",
+            "organizer": true,
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "person@example.com",
+            "self": true,
+            "responseStatus": "accepted"
+          }
+        ],
+        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        "conferenceData": {
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc-defg-hij"
+            },
+            {
+              "entryPointType": "phone",
+              "uri": "tel:+10000000000"
+            }
+          ]
+        },
+        "location": "Conference room 1",
+        "description": "Agenda"
+      },
+      {
+        "kind": "calendar#event",
+        "etag": "\"synthetic-etag-oddevent1\"",
+        "id": "oddevent1",
+        "status": "confirmed",
+        "summary": "Synthetic meeting oddevent1",
+        "iCalUID": "oddevent1@google.com",
+        "start": {
+          "dateTime": "2026-12-17T11:00:00+01:00",
+          "timeZone": "Europe/Berlin"
+        },
+        "end": {
+          "dateTime": "2026-12-17T11:30:00+01:00",
+          "timeZone": "Europe/Berlin"
+        },
+        "organizer": {
+          "email": "organiser@example.com",
+          "displayName": "Example Organiser"
+        },
+        "attendees": [
+          {
+            "email": "organiser@example.com",
+            "organizer": true,
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "person@example.com",
+            "self": true,
+            "responseStatus": "declined"
+          }
+        ],
+        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        "conferenceData": {
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc-defg-hij"
+            },
+            {
+              "entryPointType": "phone",
+              "uri": "tel:+10000000000"
+            }
+          ]
+        },
+        "location": "Conference room 1",
+        "description": "Agenda"
+      }
+    ],
+    "nextSyncToken": "synthetic-sync-2"
+  }
+}

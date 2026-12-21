@@ -58,6 +58,8 @@ function fakeCore(data: DataInfo | undefined) {
     if (path === '/providers') return Response.json({ kinds: [] })
     if (path === '/credential-store') return Response.json({ usable: true, problem: null })
     if (path === '/notices') return Response.json([])
+    if (path === '/calendar/agenda') return Response.json({ items: [] })
+    if (path === '/calendar/accounts') return Response.json({ accounts: [] })
     if (path === '/notifications/settings') return Response.json({ categories: [] })
     if (path === '/onboarding') return Response.json({ open: false, current: null, new_steps: [], steps: [] })
     return Response.json({ status: 'ok', version: '0.1.0' })
@@ -118,6 +120,22 @@ test('shows Settings, with Quit, when the shell asks for it', async () => {
   expect(await screen.findByRole('checkbox', { name: /when you sign in/ })).not.toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'Quit' }))
   expect(quitApp).toHaveBeenCalledTimes(1)
+})
+
+test('shows the agenda from the navigation and when the shell asks for it', async () => {
+  const shell = fakeShell()
+  fakeCore(usable)
+  renderWithProviders(<App />)
+  await connected()
+  fireEvent.click(screen.getByRole('button', { name: 'Agenda' }))
+  expect(await screen.findByRole('heading', { name: 'Agenda' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Agenda' })).toHaveAttribute('aria-current', 'page')
+  expect(screen.queryByText('Core 0.1.0 connected')).not.toBeInTheDocument()
+  // With no account, the agenda offers to connect one, which leads to the calendar settings.
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect a calendar' }))
+  expect(await screen.findByRole('heading', { name: 'Calendar accounts' })).toBeInTheDocument()
+  await act(async () => shell.navigate('/agenda'))
+  expect(await screen.findByRole('heading', { name: 'Agenda' })).toBeInTheDocument()
 })
 
 test('remembers a page asked for while the core was starting', async () => {

@@ -314,8 +314,18 @@ def test_what_belongs_to_a_remaining_database_stays_with_it(
 def test_no_database_is_made_beside_a_journal_that_remains(
     services: Services, root: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
 ) -> None:
-    kept = write(root / "db" / f"scribe.db{suffix}")
+    kept = root / "db" / f"scribe.db{suffix}"
     fail_removal(monkeypatch, kept)
+    # Planted once the database is closed for the removal: a journal there before that would be
+    # read as this database's own when delete-all reads it (to remove calendar accounts) and be
+    # played back, as SQLite does; what this test is about is one the removal cannot delete.
+    close = services.db.close
+
+    def close_then_plant() -> None:
+        close()
+        write(kept)
+
+    monkeypatch.setattr(services.db, "close", close_then_plant)
     result = delete_all(services)
     assert (result.ok, result.remaining) == (False, [f"db/scribe.db{suffix}"])
     # SQLite would play it into the new database.
@@ -441,12 +451,22 @@ def test_an_unexpected_credential_failure(
     assert_fresh(services)
 
 
+def release(services: Services) -> None:
+    """Close what the first copy of the services holds, so a second copy can delete it.
+
+    An open log file cannot be deleted on Windows.
+    """
+    services.db.close()
+    assert services.logging is not None
+    services.logging.close()
+
+
 def damage(root: Path) -> None:
     (root / "db" / "scribe.db").write_bytes(b"damaged" * 100)
 
 
 def test_over_a_damaged_database(services: Services, start: Start, root: Path) -> None:
-    services.db.close()
+    release(services)
     damage(root)
     damaged = start()
     assert damaged.db.state is DataState.DAMAGED
@@ -457,7 +477,7 @@ def test_over_a_damaged_database(services: Services, start: Start, root: Path) -
 def test_over_data_from_a_newer_version(services: Services, start: Start) -> None:
     with services.db.transaction() as conn:
         conn.execute("PRAGMA user_version = 99")
-    services.db.close()
+    release(services)
     newer = start()
     assert newer.db.state is DataState.NEWER
     assert delete_all(newer).ok
@@ -467,7 +487,7 @@ def test_over_data_from_a_newer_version(services: Services, start: Start) -> Non
 def test_after_a_restore_that_could_not_be_recovered(
     services: Services, start: Start, root: Path
 ) -> None:
-    services.db.close()
+    release(services)
     write(root / "restore.journal", b"garbled")
     broken = start()
     assert broken.db.state is DataState.UNWRITABLE
@@ -773,3 +793,90 @@ def test_the_tray_update_item_goes_after_an_error_midway(
     with pytest.raises(RuntimeError):
         delete_all(services)
     assert "9.9.9" not in lines[-1]
+
+
+def test_every_calendar_table_is_empty_after_delete_all(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import func, select
+
+    from scribe.core.calendar_types import (
+        CalendarInfo,
+        Platform,
+        RuleAction,
+        RuleScope,
+        SourceEvent,
+    )
+    from scribe.storage.calendar import CalendarStore
+    from scribe.storage.models import Base
+    from tests.storage.helpers import opened
+
+    paths = DataPaths(tmp_path / "data")
+    assert paths.prepare() is None
+    now = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    db = opened(paths.db_dir)
+    calendar = CalendarStore(db)
+    account = calendar.add_account(
+        vendor_id="google",
+        address="me@example.com",
+        display_name="Me",
+        client_id="id",
+        authority=None,
+        registration_source="own",
+        now=now,
+    )
+    calendar.replace_calendars(account.id, [CalendarInfo("cal", "Main", True)])
+    calendar.set_watched(account.id, ["cal"])
+    start = now + timedelta(days=1)
+    calendar.apply_events(
+        account.id,
+        "cal",
+        [
+            SourceEvent(
+                account_id=account.id,
+                calendar_id="cal",
+                event_id="e1",
+                etag=None,
+                ical_uid="u",
+                series_key="u",
+                dedupe_key="u",
+                title="Standup",
+                start=start,
+                end=start + timedelta(hours=1),
+                organiser_name="Org",
+                organiser_address="org@example.com",
+                platform=Platform.NONE,
+                join_url=None,
+            )
+        ],
+        [],
+        replace_all=False,
+    )
+    calendar.add_rule(RuleScope.SERIES, "u", RuleAction.NEVER, now)
+    calendar.add_rule(RuleScope.ORGANISER, "org@example.com", RuleAction.ALWAYS, now)
+    calendar_tables = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name.startswith(("calendar_", "meeting", "reminder_"))
+    ]
+    assert {t.name for t in calendar_tables} == {
+        "calendar_accounts",
+        "calendar_watched",
+        "meetings",
+        "meeting_sources",
+        "reminder_rules",
+    }
+    with db.session() as session:
+        assert all(session.scalar(select(func.count()).select_from(t)) for t in calendar_tables)
+    db.close()
+
+    assert remove_data(paths) == []
+
+    fresh = opened(paths.db_dir)
+    try:
+        with fresh.session() as session:
+            assert [
+                session.scalar(select(func.count()).select_from(t)) for t in calendar_tables
+            ] == [0] * len(calendar_tables)
+    finally:
+        fresh.close()

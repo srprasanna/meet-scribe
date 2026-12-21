@@ -8,7 +8,14 @@ from scribe.core.ports import DataBeingReplaced
 from scribe.server.services import delete_all
 from tests.server.conftest import ClientWith
 
-STEPS = ["credential-store", "start-at-login", "update-checks"]
+STEPS = [
+    "credential-store",
+    "start-at-login",
+    "update-checks",
+    "calendar-accounts",
+    "calendar-choose",
+    "reminder-lead-time",
+]
 
 
 def test_first_run_offers_setup(client_with: ClientWith, tmp_path: Path) -> None:
@@ -115,6 +122,9 @@ def test_restore_brings_back_the_backups_progress(client_with: ClientWith, tmp_p
         "credential-store": "done",
         "start-at-login": "pending",
         "update-checks": "pending",
+        "calendar-accounts": "pending",
+        "calendar-choose": "pending",
+        "reminder-lead-time": "pending",
     }
 
 

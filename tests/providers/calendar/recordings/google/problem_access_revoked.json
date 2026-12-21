@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "headers": {},
+  "body": {
+    "error": "invalid_grant",
+    "error_description": "google-vendor-text-that-must-not-surface"
+  }
+}

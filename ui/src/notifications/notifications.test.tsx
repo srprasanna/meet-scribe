@@ -79,3 +79,20 @@ test('a failed save shows the detail from the core', () => {
   renderWithProviders(<NotificationSettings />)
   expect(screen.getByRole('alert')).toHaveTextContent('Could not save that.')
 })
+
+test('the reminders category appears with the others and saves under its own id', async () => {
+  const save = vi.fn()
+  vi.mocked(queries.useNotificationSettings).mockReturnValue({
+    data: {
+      categories: [
+        { id: 'updates', label: 'Updates', enabled: true },
+        { id: 'reminders', label: 'Reminders', enabled: true },
+      ],
+    },
+  } as never)
+  vi.mocked(queries.useSetNotificationCategory).mockReturnValue({ mutate: save, error: null, isPending: false } as never)
+  renderWithProviders(<NotificationSettings />)
+  expect(screen.getByRole('checkbox', { name: 'Updates' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Reminders' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ category: 'reminders', enabled: false }, expect.anything()))
+})

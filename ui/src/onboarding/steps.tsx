@@ -4,6 +4,7 @@ import { useCore } from '../api/client'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useCheckboxSync } from '../components/useCheckboxSync'
 import StartAtLogin from '../StartAtLogin'
+import { CalendarAccountsStep, CalendarChooseStep, ReminderLeadTimeStep } from './CalendarSteps'
 
 /**
  * What each setup step shows, by the step's id in `scribe.core.onboarding`. A later change adds a
@@ -20,6 +21,9 @@ export const STEP_NAMES: Record<string, string> = {
   'credential-store': 'Credential store',
   'start-at-login': 'Start at login',
   'update-checks': 'Update checks',
+  'calendar-accounts': 'Calendar accounts',
+  'calendar-choose': 'Calendars to watch',
+  'reminder-lead-time': 'Reminder time',
 }
 
 type Store = { usable: boolean; problem: string | null } | 'failed' | undefined
@@ -145,4 +149,7 @@ export const STEP_COMPONENTS: Record<string, (props: StepProps) => JSX.Element> 
   'credential-store': CredentialStoreStep,
   'start-at-login': StartAtLoginStep,
   'update-checks': UpdateChecksStep,
+  'calendar-accounts': CalendarAccountsStep,
+  'calendar-choose': CalendarChooseStep,
+  'reminder-lead-time': ReminderLeadTimeStep,
 }

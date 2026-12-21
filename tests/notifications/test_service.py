@@ -181,7 +181,10 @@ def test_set_enabled_publishes_settings_changed_with_no_text() -> None:
     h = Harness()
     h.service.set_enabled("updates", False)
     assert h.events == [SettingsChanged(area="notifications")]
-    assert h.service.categories_view() == [(BUILTIN_CATEGORIES[0], False)]
+    assert h.service.categories_view() == [
+        (BUILTIN_CATEGORIES[0], False),
+        (BUILTIN_CATEGORIES[1], True),
+    ]
 
 
 def test_events_carry_only_their_type() -> None:
@@ -239,3 +242,45 @@ def test_turning_a_category_on_keeps_notices_and_publishes_no_notice_event() -> 
     h.service.set_enabled("updates", True)
     assert len(h.service.notices()) == 1
     assert h.events == [SettingsChanged(area="notifications")]
+
+
+FOUR = tuple(NotificationAction(f"a{i}", f"A{i}") for i in range(4))
+
+
+def test_reminders_category_listed_and_on_by_default() -> None:
+    h = Harness()
+    view = {c.id: (c.label, on) for c, on in h.service.categories_view()}
+    assert view["reminders"] == ("Reminders", True)
+    assert view["updates"] == ("Updates", True)
+
+
+def test_reminders_off_suppresses_reminders_but_not_updates() -> None:
+    h = Harness()
+    h.service.set_enabled("reminders", False)
+    assert h.service.notify("reminders", "Standup", "in 2 minutes", FOUR) == "suppressed"
+    assert h.service.notify("updates", "Update", "0.2 is ready") == "native"
+    assert [n.title for n in h.sender.sent] == ["Update"]
+
+
+def test_four_actions_sent_natively_when_actions_supported() -> None:
+    h = Harness()
+    assert h.service.notify("reminders", "Standup", "soon", FOUR) == "native"
+    assert len(h.sender.sent[0].actions) == 4
+
+
+def test_four_actions_in_app_when_native_has_no_actions() -> None:
+    h = Harness(FakeNotifier(actions=False))
+    assert h.service.notify("reminders", "Standup", "soon", FOUR) == "in_app"
+    assert h.sender.sent == []
+    assert [a.id for a in h.service.notices()[0].actions] == ["a0", "a1", "a2", "a3"]
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "in-app"])
+def test_lone_surrogates_in_title_and_body_are_replaced(native: bool) -> None:
+    h = Harness(FakeNotifier(available=native))
+    h.service.notify("updates", "Up\ud800date", "body \udfff end", key="k")
+    shown = h.sender.sent if native else h.service.notices()
+    [item] = shown
+    assert (item.title, item.body) == ("Up\ufffddate", "body \ufffd end")
+    item.title.encode("utf-8")
+    item.body.encode("utf-8")

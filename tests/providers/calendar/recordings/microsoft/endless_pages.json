@@ -1,0 +1,45 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "value": [
+      {
+        "@odata.etag": "W/\"etag-AAMkADkeep=\"",
+        "id": "AAMkADkeep=",
+        "subject": "Synthetic meeting AAMkADkeep=",
+        "iCalUId": "040000008200E00074C5B7101A82E008AAMkADkeep=",
+        "isAllDay": false,
+        "isCancelled": false,
+        "start": {
+          "dateTime": "2026-12-17T10:00:00.0000000",
+          "timeZone": "UTC"
+        },
+        "end": {
+          "dateTime": "2026-12-17T10:30:00.0000000",
+          "timeZone": "UTC"
+        },
+        "responseStatus": {
+          "response": "accepted",
+          "time": "2026-12-10T08:00:00Z"
+        },
+        "organizer": {
+          "emailAddress": {
+            "name": "Example Organiser",
+            "address": "organiser@example.com"
+          }
+        },
+        "location": {
+          "displayName": "Conference room 1"
+        },
+        "body": {
+          "contentType": "html",
+          "content": "<html><body>Agenda</body></html>"
+        },
+        "onlineMeeting": {
+          "joinUrl": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_ZXhhbXBsZQ%40thread.v2/0"
+        }
+      }
+    ],
+    "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/calendars/AAMkAGExampleWorkCalendar=/calendarView/delta?$skiptoken=synthetic-page"
+  }
+}

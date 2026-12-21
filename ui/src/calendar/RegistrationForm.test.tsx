@@ -1,0 +1,87 @@
+import { fireEvent, screen, within } from '@testing-library/react'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { renderWithProviders } from '../test-utils'
+import * as q from './queries'
+import RegistrationForm from './RegistrationForm'
+import { google, GUID, microsoft, mutation } from './test-helpers'
+
+vi.mock('./queries')
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(q.useOpenSetupGuide).mockReturnValue(mutation() as never)
+})
+
+const type = (label: RegExp, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+it('labels every declared field and puts the redirect hint beside the Microsoft client ID', () => {
+  renderWithProviders(<RegistrationForm vendor={microsoft} busy={false} error={null} onSubmit={vi.fn()} />)
+  const clientId = screen.getByLabelText(/Application \(client\) ID/)
+  expect(screen.getByLabelText(/Authority/)).toBeInTheDocument()
+  const hint = screen.getByText(/as a Mobile and desktop redirect/)
+  expect(hint).toHaveTextContent('Add http://127.0.0.1 as a Mobile and desktop redirect')
+  expect(clientId).toHaveAccessibleDescription(/as a Mobile and desktop redirect/)
+})
+
+it('has no redirect hint for Google, and its client secret is a password field', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  expect(screen.queryByText(/Mobile and desktop redirect/)).not.toBeInTheDocument()
+  const secret = screen.getByLabelText(/Client secret/)
+  expect(secret).toHaveAttribute('type', 'password')
+  expect(secret).toHaveValue('')
+  expect(screen.getByLabelText(/Client ID/)).toHaveAttribute('type', 'text')
+})
+
+it('shows the error of a missing or invalid value and starts nothing', () => {
+  const onSubmit = vi.fn()
+  renderWithProviders(<RegistrationForm vendor={microsoft} busy={false} error={null} onSubmit={onSubmit} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+  expect(screen.getByText('Application (client) ID is required.')).toBeInTheDocument()
+  expect(screen.getByLabelText(/Application \(client\) ID/)).toBeInvalid()
+  type(/^Application \(client\) ID$/, 'nope')
+  type(/^Authority/, 'a/b')
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+  expect(screen.getByText(/must look like 00000000/)).toBeInTheDocument()
+  expect(screen.getByText(/Authority must be common/)).toBeInTheDocument()
+  expect(onSubmit).not.toHaveBeenCalled()
+})
+
+it('starts the sign-in with the trimmed values, leaving out empty ones', () => {
+  const onSubmit = vi.fn()
+  renderWithProviders(<RegistrationForm vendor={microsoft} busy={false} error={null} onSubmit={onSubmit} />)
+  type(/^Application \(client\) ID$/, `  ${GUID} `)
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+  expect(onSubmit).toHaveBeenCalledWith({ client_id: GUID })
+})
+
+it('clears a typed secret after a successful submit, and keeps the other values', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  type(/^Client ID$/, 'cid')
+  type(/^Client secret$/, 'hunter2')
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+  expect(screen.getByLabelText(/Client secret/)).toHaveValue('')
+  expect(screen.getByLabelText(/^Client ID$/)).toHaveValue('cid')
+})
+
+it('keeps the secret when the input was invalid, and moves focus to the first invalid field', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  type(/^Client secret$/, 'hunter2')
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+  expect(screen.getByLabelText(/^Client ID$/)).toHaveFocus()
+  expect(screen.getByLabelText(/Client secret/)).toHaveValue('hunter2')
+})
+
+it('disables the button while a sign-in starts and shows the core error', () => {
+  renderWithProviders(
+    <RegistrationForm vendor={google} busy error="The app registration was refused." onSubmit={vi.fn()} />,
+  )
+  expect(screen.getByRole('button', { name: 'Sign in with Google Calendar' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent('The app registration was refused.')
+})
+
+it('has the setup guide button', () => {
+  renderWithProviders(<RegistrationForm vendor={google} busy={false} error={null} onSubmit={vi.fn()} />)
+  const form = screen.getByRole('form', { name: 'Google Calendar app registration' })
+  expect(within(form).getByRole('button', { name: 'How to set up an app registration' })).toBeInTheDocument()
+})

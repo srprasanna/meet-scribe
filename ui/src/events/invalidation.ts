@@ -12,10 +12,17 @@ export function keysFor(event: CoreEvent): QueryKey[] {
     case 'job.changed':
       return [['jobs'], ['jobs', event.job_id]]
     case 'settings.changed':
-      return [[event.area]]
+      // Reminder settings live under `settings` (design D9); the other areas are keyed by their name.
+      return event.area === 'reminders' ? [['settings', 'reminders']] : [[event.area]]
     case 'update.changed':
       return [['updates']]
     case 'notices.changed':
       return [['notices']]
+    case 'calendar.accounts.changed':
+      return [['calendar', 'accounts']]
+    case 'calendar.agenda.changed':
+      return [['calendar', 'agenda']]
+    case 'calendar.rules.changed':
+      return [['calendar', 'rules'], ['calendar', 'agenda']]
   }
 }

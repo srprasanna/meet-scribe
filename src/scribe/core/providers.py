@@ -26,7 +26,12 @@ from scribe.core.ports import (
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import ProviderKind, ProviderRegistry, VendorDeclaration
+from scribe.core.registry import (
+    ProviderKind,
+    ProviderRegistry,
+    UnknownVendor,
+    VendorDeclaration,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -57,11 +62,6 @@ class MissingFields(Exception):
     def __init__(self, fields: list[str]) -> None:
         super().__init__("Required values are missing.")
         self.fields = fields
-
-
-class UnknownVendor(Exception):
-    def __init__(self) -> None:
-        super().__init__("This vendor is not available.")
 
 
 class NotConfigured(Exception):
@@ -126,6 +126,7 @@ class _Attempt:
 
     def _run(self, credentials: dict[str, str]) -> None:
         try:
+            assert self._vendor.tester is not None  # `_vendor` refuses sign-in vendors
             self._vendor.tester.test(credentials, self._timeout)
         except CredentialsRejected:
             self._result = _REJECTED
@@ -182,6 +183,16 @@ class ProviderService:
         saved: delete-all removes the credentials inside this block and the jobs' pause alone (so
         that a job that will not stop refuses it with nothing deleted), and takes the others only
         afterwards. Operations take the database's lock while they hold it.
+
+        Calendar accounts are taken at the same point, right after this one and before
+        `JobRunner.paused`: `CalendarAccountService.paused` also waits on the credential store;
+        delete-all calls its `remove_all` inside it (after jobs are paused, before the vault is
+        emptied), and restore calls its `restored` inside it once the database lock is
+        released. Within it, the order is: its `paused` gate, then one calendar account's lock
+        (`scribe.core.account_locks`; never two at once), then the database. A token refresh
+        takes only the account's lock, and holds it for its one token request and the save. No
+        account lock is held while telling the UI or starting a sync, nor while reading from a
+        vendor other than for a token refresh.
         """
         with self._lock:
             self._pauses += 1
@@ -350,7 +361,8 @@ class ProviderService:
 
     def _vendor(self, vendor_id: str) -> VendorDeclaration:
         vendor = self._registry.get(vendor_id)
-        if vendor is None:
+        # Key-based operations do not apply to a vendor whose accounts sign in.
+        if vendor is None or vendor.sign_in is not None:
             raise UnknownVendor
         return vendor
 

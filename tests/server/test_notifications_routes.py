@@ -14,7 +14,10 @@ def test_settings_list_every_category(client_with: ClientWith, tmp_path: Path) -
     response = client.get("/notifications/settings")
     assert response.status_code == 200
     assert response.json() == {
-        "categories": [{"id": "updates", "label": "Updates", "enabled": True}]
+        "categories": [
+            {"id": "updates", "label": "Updates", "enabled": True},
+            {"id": "reminders", "label": "Reminders", "enabled": True},
+        ]
     }
 
 
@@ -118,3 +121,21 @@ def test_turning_a_category_off_removes_its_notices_and_says_so(
     assert client.put("/notifications/settings/updates", json={"enabled": False}).status_code == 204
     assert client.get("/notices").json() == []
     assert seen == [SettingsChanged(area="notifications"), NoticesChanged()]
+
+
+def test_notice_handlers_are_not_exposed_and_run_through_the_route(
+    client_with: ClientWith, tmp_path: Path
+) -> None:
+    client, services = client_with(tmp_path, sender=FakeNotifier(available=False))
+    ran: list[str] = []
+    services.notifications.notify(
+        "reminders",
+        "Standup",
+        "Starts at 10:00",
+        [NotificationAction("record", "Record")],
+        handlers={"record": lambda: ran.append("own")},
+    )
+    [notice] = client.get("/notices").json()
+    assert set(notice) == {"id", "category", "title", "body", "actions", "page"}
+    assert client.post(f"/notices/{notice['id']}/actions/record").status_code == 204
+    assert ran == ["own"]

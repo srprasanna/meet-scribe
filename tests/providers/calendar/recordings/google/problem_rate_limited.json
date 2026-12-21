@@ -1,0 +1,17 @@
+{
+  "status": 403,
+  "headers": {},
+  "body": {
+    "error": {
+      "code": 403,
+      "message": "google-vendor-text-that-must-not-surface",
+      "errors": [
+        {
+          "domain": "usageLimits",
+          "reason": "rateLimitExceeded",
+          "message": "google-vendor-text-that-must-not-surface"
+        }
+      ]
+    }
+  }
+}

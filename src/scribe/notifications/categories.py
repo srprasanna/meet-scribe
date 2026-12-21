@@ -10,4 +10,7 @@ class NotificationCategory:
     default: bool = True
 
 
-BUILTIN_CATEGORIES = (NotificationCategory("updates", "Updates"),)
+BUILTIN_CATEGORIES = (
+    NotificationCategory("updates", "Updates"),
+    NotificationCategory("reminders", "Reminders"),
+)

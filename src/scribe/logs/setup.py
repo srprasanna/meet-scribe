@@ -88,6 +88,9 @@ def setup_logging(logs_dir: Path | None, redactor: Redactor = REDACTOR) -> Loggi
     logging.raiseExceptions = False
     root = logging.getLogger()
     root.setLevel(logging.INFO)
+    # httpx2 logs every request's full URL at INFO; calendar URLs can hold sync positions and
+    # (Google calendar ids) email addresses, so only its warnings are kept.
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     # With no handler at all Python's last resort writes WARNING and above to stderr, unredacted.
     if not any(isinstance(h, logging.NullHandler) for h in root.handlers):
         root.addHandler(logging.NullHandler())

@@ -19,12 +19,14 @@ const blank: Vendor = {
   id: 'fake-llm',
   name: 'Fake LLM',
   capabilities: ['summaries', 'action items'],
+  auth: 'fields',
   fields: [
     { id: 'api_key', label: 'API key', secret: true, required: true },
     { id: 'proxy_key', label: 'Proxy key', secret: true, required: false },
     { id: 'region', label: 'Region', secret: false, required: true },
     { id: 'project', label: 'Project', secret: false, required: false },
   ],
+  registration: [],
   configured: false,
   values: {},
   masked: {},
@@ -45,6 +47,7 @@ function fakeCore(vendor?: Vendor) {
   const core = {
     vendor,
     problem: null as string | null,
+    calendar: [] as Vendor[],
     listFails: false,
     calls: [] as Call[],
     reply: (() => ({ status: 204 })) as (call: Call) => Reply | Promise<Reply>,
@@ -60,6 +63,7 @@ function fakeCore(vendor?: Vendor) {
         kinds: [
           { kind: 'transcription', vendors: [] },
           { kind: 'llm', vendors: core.vendor ? [core.vendor] : [] },
+          ...(core.calendar.length > 0 ? [{ kind: 'calendar', vendors: core.calendar }] : []),
         ],
       })
     }
@@ -341,4 +345,27 @@ test('keeps showing a vendor that could not be removed', async () => {
   expect(screen.getByRole('alert')).toHaveTextContent('The keyring is locked.')
   expect(vendor).toHaveTextContent(mask)
   expect(button('Remove…')).toBeEnabled()
+})
+
+test('offers no key fields or Save for a vendor that signs in, and says where its accounts are', async () => {
+  const core = fakeCore(blank)
+  core.calendar = [
+    {
+      ...blank,
+      id: 'microsoft',
+      name: 'Microsoft 365',
+      auth: 'sign_in',
+      fields: [],
+      registration: [{ id: 'client_id', label: 'Application (client) ID', secret: false, required: true }],
+    },
+  ]
+  await show()
+  await vendorRegion()
+  const section = (await screen.findByRole('heading', { name: 'Calendars' })).parentElement as HTMLElement
+  expect(section).toHaveTextContent('connected under Settings › Calendars')
+  expect(within(section).queryByRole('region', { name: 'Microsoft 365' })).not.toBeInTheDocument()
+  expect(within(section).queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+  expect(within(section).queryByText('Not configured')).not.toBeInTheDocument()
+  // The key vendor of another kind is unchanged.
+  expect(button('Save')).toBeInTheDocument()
 })

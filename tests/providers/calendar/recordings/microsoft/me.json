@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users/$entity",
+    "displayName": "Example Person",
+    "mail": "person@example.com",
+    "userPrincipalName": "person@example.onmicrosoft.com",
+    "id": "00000000-0000-4000-8000-000000000001"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "status": 400,
+  "headers": {},
+  "body": {
+    "error": "invalid_grant",
+    "error_description": "AADSTS65001: ms-vendor-text-that-must-not-surface\r\nTrace ID: 00000000-0000-4000-8000-000000000002\r\nCorrelation ID: 00000000-0000-4000-8000-000000000003",
+    "error_codes": [
+      65001
+    ],
+    "timestamp": "2026-12-17 09:00:00Z"
+  }
+}

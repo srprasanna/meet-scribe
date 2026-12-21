@@ -92,8 +92,12 @@ def _shut_down(services: Services, logs: LoggingHandle) -> None:
     steps: list[tuple[str, Callable[[], None]]] = [
         # Ends any stream still open, before the server's state is gone.
         ("events", services.events.close),
+        # Watchers, the reminder thread and sign-ins: before what they send through stops.
+        ("calendar", services.stop_calendar),
         ("notifications", services.sender.close if services.sender else lambda: None),
+        ("startup", services.stop_startup),  # the runner must not start after it stopped
         ("jobs", services.jobs.stop),  # before the database it uses is closed
+        ("calendar client", services.close_calendar_http),  # no sync uses it any more
         ("database", services.db.close),
     ]
     for name, step in steps:
@@ -130,7 +134,16 @@ def _run(services: Services) -> int:
     if env_token is not None:
         threading.Thread(target=_watch_stdin, args=(server,), daemon=True).start()
 
-    services.schedule_jobs()
-    services.jobs.start()
+    start_background(services)
     server.run(sockets=[sock])
     return 0
+
+
+def start_background(services: Services) -> None:
+    """Everything that runs beside the HTTP server; returns at once. The recurring jobs are
+    declared; the reminder thread starts, and the wake and network watchers on their own
+    thread; then, on one more thread, calendar removals cut short last time are finished and
+    only then the job runner starts, so that the first sync never sees them."""
+    services.schedule_jobs()
+    services.start_calendar()
+    services.start_jobs()

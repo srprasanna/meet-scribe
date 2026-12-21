@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('00000000-0000-4000-8000-000000000001')/calendars",
+    "value": [
+      {
+        "id": "AAMkAGExampleWorkCalendar=",
+        "name": "Calendar",
+        "isDefaultCalendar": true,
+        "canEdit": true
+      },
+      {
+        "id": "AAMkAGExampleTeamCalendar=",
+        "name": "Team",
+        "isDefaultCalendar": false,
+        "canEdit": false
+      }
+    ]
+  }
+}

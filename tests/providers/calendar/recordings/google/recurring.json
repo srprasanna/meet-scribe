@@ -1,0 +1,160 @@
+{
+  "status": 200,
+  "headers": {},
+  "body": {
+    "kind": "calendar#events",
+    "summary": "Work",
+    "timeZone": "Europe/Berlin",
+    "accessRole": "owner",
+    "items": [
+      {
+        "kind": "calendar#event",
+        "etag": "\"synthetic-etag-series1_20261217T100000Z\"",
+        "id": "series1_20261217T100000Z",
+        "status": "confirmed",
+        "summary": "Synthetic meeting series1_20261217T100000Z",
+        "iCalUID": "series1@google.com",
+        "start": {
+          "dateTime": "2026-12-17T10:00:00Z"
+        },
+        "end": {
+          "dateTime": "2026-12-17T10:30:00Z"
+        },
+        "organizer": {
+          "email": "organiser@example.com",
+          "displayName": "Example Organiser"
+        },
+        "attendees": [
+          {
+            "email": "organiser@example.com",
+            "organizer": true,
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "person@example.com",
+            "self": true,
+            "responseStatus": "accepted"
+          }
+        ],
+        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        "conferenceData": {
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc-defg-hij"
+            },
+            {
+              "entryPointType": "phone",
+              "uri": "tel:+10000000000"
+            }
+          ]
+        },
+        "location": "Conference room 1",
+        "description": "Agenda",
+        "recurringEventId": "series1",
+        "originalStartTime": {
+          "dateTime": "2026-12-17T10:00:00Z"
+        }
+      },
+      {
+        "kind": "calendar#event",
+        "etag": "\"synthetic-etag-series1_20261218T100000Z\"",
+        "id": "series1_20261218T100000Z",
+        "status": "confirmed",
+        "summary": "Synthetic meeting series1_20261218T100000Z",
+        "iCalUID": "series1@google.com",
+        "start": {
+          "dateTime": "2026-12-18T10:00:00Z"
+        },
+        "end": {
+          "dateTime": "2026-12-18T10:30:00Z"
+        },
+        "organizer": {
+          "email": "organiser@example.com",
+          "displayName": "Example Organiser"
+        },
+        "attendees": [
+          {
+            "email": "organiser@example.com",
+            "organizer": true,
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "person@example.com",
+            "self": true,
+            "responseStatus": "accepted"
+          }
+        ],
+        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        "conferenceData": {
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc-defg-hij"
+            },
+            {
+              "entryPointType": "phone",
+              "uri": "tel:+10000000000"
+            }
+          ]
+        },
+        "location": "Conference room 1",
+        "description": "Agenda",
+        "recurringEventId": "series1",
+        "originalStartTime": {
+          "dateTime": "2026-12-18T10:00:00Z"
+        }
+      },
+      {
+        "kind": "calendar#event",
+        "etag": "\"synthetic-etag-series1_20261221T100000Z\"",
+        "id": "series1_20261221T100000Z",
+        "status": "confirmed",
+        "summary": "Synthetic meeting series1_20261221T100000Z",
+        "iCalUID": "series1@google.com",
+        "start": {
+          "dateTime": "2026-12-21T10:00:00Z"
+        },
+        "end": {
+          "dateTime": "2026-12-21T10:30:00Z"
+        },
+        "organizer": {
+          "email": "organiser@example.com",
+          "displayName": "Example Organiser"
+        },
+        "attendees": [
+          {
+            "email": "organiser@example.com",
+            "organizer": true,
+            "responseStatus": "accepted"
+          },
+          {
+            "email": "person@example.com",
+            "self": true,
+            "responseStatus": "accepted"
+          }
+        ],
+        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+        "conferenceData": {
+          "entryPoints": [
+            {
+              "entryPointType": "video",
+              "uri": "https://meet.google.com/abc-defg-hij"
+            },
+            {
+              "entryPointType": "phone",
+              "uri": "tel:+10000000000"
+            }
+          ]
+        },
+        "location": "Conference room 1",
+        "description": "Agenda",
+        "recurringEventId": "series1",
+        "originalStartTime": {
+          "dateTime": "2026-12-21T10:00:00Z"
+        }
+      }
+    ],
+    "nextSyncToken": "synthetic-sync-1"
+  }
+}
