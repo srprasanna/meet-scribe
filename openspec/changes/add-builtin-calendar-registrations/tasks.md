@@ -18,7 +18,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 
 - [x] 3.1 Admin-consent text by registration source (names "Meet Scribe", the three permissions, IT/own-registration suggestion for built-in). Verify: state tests for both sources, vendor text never present.
 - [x] 3.2 Best-effort Google `USER_CAP_REACHED` classification in `google.py`/base (redirect and token paths; other `access_denied` stays a cancel) and its state text; `invalid_grant` text by source. Nothing else depends on it. Verify: contract tests with recorded responses for a recognisable cap error, a plain cancel and invalid_grant; the vendor's description is not logged at INFO.
-- [ ] 3.3 Build constant `GOOGLE_BUILTIN_VERIFIED` read from the generated module / `MEET_SCRIBE_GOOGLE_VERIFIED`; exposed to the UI only as a boolean on the vendor info. Verify: holder test.
+- [x] 3.3 Build constant `GOOGLE_BUILTIN_VERIFIED` read from the generated module / `MEET_SCRIBE_GOOGLE_VERIFIED`; exposed to the UI only as a boolean on the vendor info. Verify: holder test.
 
 ## 4. API
 

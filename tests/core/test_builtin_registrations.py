@@ -9,6 +9,7 @@ import pytest
 from scribe.core.builtin_registrations import (
     GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET,
+    GOOGLE_VERIFIED,
     MS_CLIENT_ID,
     VALUES_MODULE,
     BuiltinRegistrations,
@@ -114,3 +115,45 @@ def test_the_google_secret_is_redacted_from_a_log_line() -> None:
     BuiltinRegistrations.load(FAKE_BUILTIN_ENV, redactor)
 
     assert FAKE_GOOGLE_SECRET not in redactor.redact(f"x {FAKE_GOOGLE_SECRET} y", logging.INFO)
+
+
+@pytest.mark.parametrize("flag", [None, "", "0", "true"])
+def test_google_warns_until_verified(flag: str | None) -> None:
+    env = dict(FAKE_BUILTIN_ENV)
+    if flag is not None:
+        env[GOOGLE_VERIFIED] = flag
+
+    assert fake_builtins(env).warns_unverified("google") is True
+
+
+@pytest.mark.parametrize("flag", ["1", " 1\n"])
+def test_a_verified_google_registration_does_not_warn(flag: str) -> None:
+    held = fake_builtins({**FAKE_BUILTIN_ENV, GOOGLE_VERIFIED: flag})
+
+    assert held.warns_unverified("google") is False
+
+
+@pytest.mark.parametrize("vendor_id", ["microsoft", "nobody"])
+def test_only_google_ever_warns(vendor_id: str) -> None:
+    assert fake_builtins().warns_unverified(vendor_id) is False
+
+
+def test_google_without_a_builtin_registration_does_not_warn() -> None:
+    assert fake_builtins({}).warns_unverified("google") is False
+
+
+@pytest.mark.parametrize(("flag", "warns"), [("1", False), ("", True)])
+def test_the_verified_flag_is_read_from_the_generated_module(
+    monkeypatch: pytest.MonkeyPatch, flag: str, warns: bool
+) -> None:
+    module = ModuleType(VALUES_MODULE)
+    setattr(module, GOOGLE_CLIENT_ID, FAKE_GOOGLE_CLIENT_ID)
+    setattr(module, GOOGLE_CLIENT_SECRET, FAKE_GOOGLE_SECRET)
+    setattr(module, GOOGLE_VERIFIED, flag)
+    monkeypatch.setitem(sys.modules, VALUES_MODULE, module)
+    # The environment says the opposite, so only the module can give the answer.
+    env = {**FAKE_BUILTIN_ENV, GOOGLE_VERIFIED: "" if flag == "1" else "1"}
+
+    held = BuiltinRegistrations.load(env, Redactor())
+
+    assert held.warns_unverified("google") is warns

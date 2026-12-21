@@ -33,6 +33,7 @@ class BuiltinRegistrations:
         )
         if google_secret:
             redactor.add_secret(google_secret)
+        self._google_verified = given.get(GOOGLE_VERIFIED, "").strip() == "1"
         self._registrations: dict[str, Registration] = {}
         if ms_id:
             self._registrations["microsoft"] = Registration(
@@ -59,3 +60,9 @@ class BuiltinRegistrations:
 
     def for_vendor(self, vendor_id: str) -> Registration | None:
         return self._registrations.get(vendor_id)
+
+    def warns_unverified(self, vendor_id: str) -> bool:
+        """Whether signing in built-in may show Google's unverified-app warning."""
+        return (
+            vendor_id == "google" and "google" in self._registrations and not self._google_verified
+        )
