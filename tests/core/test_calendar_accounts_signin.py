@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx2
 import pytest
 
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_accounts import (
     FINISHED_TTL,
     MAX_FINISHED,
@@ -36,6 +37,7 @@ from scribe.core.calendar_types import AccountState, StoredTokens
 from scribe.core.ports import ChangeArea, StoreLocked
 from scribe.core.providers import MissingFields
 from scribe.core.registry import (
+    BuiltinRegistrationUnavailable,
     InvalidRegistration,
     ProviderRegistry,
     UnknownVendor,
@@ -49,6 +51,7 @@ from scribe.secrets.account_secrets import VaultAccountSecrets, secret_names
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database
+from tests.fakes.builtins import FAKE_MS_CLIENT_ID, fake_builtins
 from tests.fakes.calendar_vendor import (
     FAKE_VENDOR_TEXT,
     FakeCalendarProvider,
@@ -188,7 +191,14 @@ class LockedOn:
 
 
 class Harness:
-    def __init__(self, db: Database, *, vault: Any = None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        vault: Any = None,
+        builtins: BuiltinRegistrations | None = None,
+    ) -> None:
+        self.builtins = builtins or fake_builtins()
         self.backend = FakeBackend()
         self.base_vault = KeyringVault(self.backend, Redactor())
         self.vault = vault(self.base_vault) if vault else self.base_vault
@@ -236,6 +246,7 @@ class Harness:
             self.trigger,
             listener_factory=self.listener_factory,
             start_worker=self.start_worker,
+            builtins=self.builtins,
         )
 
     def run(self) -> None:
@@ -617,6 +628,35 @@ def test_user_denies_means_cancelled_and_no_account(h: Harness) -> None:
     assert status.state == "cancelled" and status.code == "sign_in_cancelled"
     assert status.account is None and h.store.list_accounts() == []
     assert h.vendor.requests == [] and h.notifier.areas == [] and h.synced == []
+
+
+def test_a_builtin_sign_in_uses_the_holder_and_authority_common(h: Harness) -> None:
+    session = h.service().begin_sign_in("microsoft", {}, use_own_registration=False)
+    url = urlsplit(session.url)
+    assert session.url.startswith("https://login.microsoftonline.com/common/")
+    assert parse_qs(url.query)["client_id"] == [FAKE_MS_CLIENT_ID]
+
+
+def test_blank_values_may_come_with_the_builtin(h: Harness) -> None:
+    h.service().begin_sign_in("microsoft", {"client_id": "  "}, use_own_registration=False)
+    assert len(h.opener.urls) == 1
+
+
+def test_builtin_with_values_is_refused_and_nothing_is_opened(h: Harness) -> None:
+    with pytest.raises(InvalidRegistration) as caught:
+        h.service().begin_sign_in("microsoft", VALUES, use_own_registration=False)
+    assert str(caught.value) == (
+        "Values were sent with the built-in registration. "
+        "Choose your own app registration to use them."
+    )
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
+
+
+def test_builtin_unavailable_starts_nothing(db: Database) -> None:
+    h = Harness(db, builtins=fake_builtins({}))
+    with pytest.raises(BuiltinRegistrationUnavailable):
+        h.service().begin_sign_in("microsoft", {}, use_own_registration=False)
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
 
 
 MS_VALUES = {"client_id": "ms-client", "authority": "contoso.onmicrosoft.com"}

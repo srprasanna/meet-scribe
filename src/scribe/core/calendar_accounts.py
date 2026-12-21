@@ -37,6 +37,7 @@ from datetime import datetime
 from typing import Protocol
 
 from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_account_writes import (
     AUTHORITY,
     CLIENT_ID,
@@ -129,6 +130,9 @@ MAX_REGISTRATION_VALUES = 16
 MAX_REGISTRATION_KEY = 64
 MAX_REGISTRATION_VALUE = 2048
 _TOO_MANY = "Too many app registration values were sent."
+_VALUES_WITH_BUILTIN = (
+    "Values were sent with the built-in registration. Choose your own app registration to use them."
+)
 _UNUSABLE = "An app registration value is too long or holds characters that cannot be used."
 
 
@@ -264,10 +268,12 @@ class CalendarAccountService:
         listener_factory: Callable[[float], RedirectListener],
         start_worker: Callable[[Callable[[], None]], None] | None = None,
         account_locks: AccountLocks = ACCOUNT_LOCKS,
+        builtins: BuiltinRegistrations | None = None,
     ) -> None:
         """`listener_factory(timeout_s)` makes an unstarted loopback listener. `start_worker`
         runs a sign-in's worker; by default on a daemon thread (tests may queue it instead).
         `account_locks` must be the ones the providers `make_provider` builds use.
+        `builtins` are Meet Scribe's own registrations; by default there are none.
         """
         self._registry = registry
         self._store = store
@@ -279,6 +285,7 @@ class CalendarAccountService:
         self._clock = clock
         self._trigger_sync = trigger_sync
         self._locks = account_locks
+        self._builtins = BuiltinRegistrations() if builtins is None else builtins
         self._writer = AccountWriter(store, secrets, clock)
         # Held by `paused` for its whole block, and by every write that `paused` keeps out.
         self._gate = threading.Lock()
@@ -310,17 +317,30 @@ class CalendarAccountService:
 
     # --- Sign-in. ---
 
-    def begin_sign_in(self, vendor_id: str, values: Mapping[str, str]) -> SignInSession:
+    def begin_sign_in(
+        self,
+        vendor_id: str,
+        values: Mapping[str, str],
+        *,
+        use_own_registration: bool = True,
+    ) -> SignInSession:
         """Start a sign-in and ask the browser to open the vendor's page.
 
+        `values` are the user's own registration; with `use_own_registration` False the
+        built-in one is used and no value may be given.
+
         Raises `UnknownVendor`, `MissingFields`, `InvalidRegistration` (a value out of
-        bounds, see `checked_registration_values`, or one the vendor refuses), `StoreError` (no
+        bounds, see `checked_registration_values`, one the vendor refuses, or any with the
+        built-in registration), `BuiltinRegistrationUnavailable`, `StoreError` (no
         usable credential store) or `SignInUnavailable` (the loopback address or the vendor's
         address could not be made), each with nothing started or opened. A browser that does
         not open is not an error: `opened` is then False.
         """
         vendor = self._calendar_vendor(vendor_id)
-        return self._begin(vendor, checked_registration_values(values), None)
+        own = checked_registration_values(values)
+        if own and not use_own_registration:
+            raise InvalidRegistration(_VALUES_WITH_BUILTIN)
+        return self._begin(vendor, own, None, use_own=use_own_registration)
 
     def reconnect(self, account_id: str) -> SignInSession:
         """Sign in to a connected account again, with its own registration.
@@ -343,7 +363,7 @@ class CalendarAccountService:
                 values[AUTHORITY] = account.authority
             if secret := self._secrets.client_secret(account.id):
                 values[CLIENT_SECRET] = secret
-        return self._begin(vendor, values, account.id)
+        return self._begin(vendor, values, account.id, use_own=True)
 
     def sign_in_status(self, session_id: str) -> SignInStatus:
         """Raises `UnknownSignIn` for an id never given or one that ended too long ago."""
@@ -639,13 +659,20 @@ class CalendarAccountService:
         return vendor
 
     def _begin(
-        self, vendor: VendorDeclaration, values: Mapping[str, str], account_id: str | None
+        self,
+        vendor: VendorDeclaration,
+        values: Mapping[str, str],
+        account_id: str | None,
+        *,
+        use_own: bool,
     ) -> SignInSession:
         """Start a sign-in (a reconnect of `account_id`, if given) and open the browser."""
         if self._pauses % 2:
             raise DataBeingReplaced
         try:
-            registration, source = registration_for(vendor, values)
+            registration, source = registration_for(
+                vendor, values, use_own=use_own, builtin=self._builtins
+            )
         except MissingRegistration as missing:
             raise MissingFields(missing.fields) from None
         problem = self._vault.problem()
