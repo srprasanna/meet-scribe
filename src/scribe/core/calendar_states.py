@@ -11,7 +11,7 @@ problems about access or the network as a state; it ends any other as a plain si
 
 from collections.abc import Mapping
 from types import MappingProxyType
-from typing import assert_never
+from typing import Final, assert_never
 
 from scribe.core.calendar_types import AccountState, VendorProblem
 
@@ -56,6 +56,20 @@ STATE_TEXT: Mapping[AccountState, str] = MappingProxyType(
     }
 )
 """The plain explanation and next step for each state. Safe to show."""
+
+BUILTIN_MISSING_TEXT: Final = (
+    "Reconnect needed. This build of Meet Scribe has no built-in registration for this account. "
+    "Connect the account again with your own app registration. Its meetings are kept."
+)
+
+
+def state_text(state: AccountState, source: str = "own", *, builtin_missing: bool = False) -> str:
+    """The text of a connected account's state. `source` is the account's registration source;
+    `builtin_missing`: this build has no built-in registration for its vendor."""
+    if state is AccountState.NEEDS_RECONNECT and source == "builtin" and builtin_missing:
+        return BUILTIN_MISSING_TEXT
+    return STATE_TEXT[state]
+
 
 FAILURE_CODE: Mapping[AccountState, str] = MappingProxyType(
     {

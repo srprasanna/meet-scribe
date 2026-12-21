@@ -118,6 +118,15 @@ class CredentialsRejected(Exception):
     retry_after: float | None = None
 
 
+class BuiltinRegistrationMissing(CredentialsRejected):
+    """An account uses the built-in app registration and this build has none for its vendor."""
+
+    problem = VendorProblem.ACCESS_REVOKED
+
+    def __init__(self) -> None:
+        super().__init__("This build has no built-in registration for this account.")
+
+
 class VendorUnreachable(Exception):
     """The vendor could not be reached, or did not answer in time.
 

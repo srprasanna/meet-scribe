@@ -24,7 +24,7 @@ from scribe.core.calendar_accounts import (
     SignInStatus,
     UnknownAccount,
 )
-from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_states import BUILTIN_MISSING_TEXT, STATE_TEXT
 from scribe.core.calendar_types import (
     AccountState,
     ChangeSummary,
@@ -55,6 +55,7 @@ from tests.core.test_calendar_accounts_signin import (
     sign_in,
     state_of,
 )
+from tests.fakes.builtins import fake_builtins
 from tests.fakes.calendar_vendor import FAKE_VENDOR_TEXT, fake_calendar_declaration
 from tests.storage.helpers import opened
 
@@ -1177,3 +1178,26 @@ def test_restored_with_unreadable_data_never_raises(
     with service.paused():
         service.restored(["0" * 32])
     assert "were not tidied" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("env_empty", "expected"),
+    [(True, BUILTIN_MISSING_TEXT), (False, STATE_TEXT[AccountState.NEEDS_RECONNECT])],
+    ids=["no-builtin", "builtin"],
+)
+def test_a_builtin_account_to_reconnect_says_when_the_build_has_no_registration(
+    db: Database, env_empty: bool, expected: str
+) -> None:
+    h = Harness(db, builtins=fake_builtins({}) if env_empty else fake_builtins())
+    account = h.store.add_account(
+        vendor_id="microsoft",
+        address="person@example.com",
+        display_name="Example Person",
+        client_id="",
+        authority=None,
+        registration_source="builtin",
+        now=NOW,
+    )
+    h.store.set_state(account.id, AccountState.NEEDS_RECONNECT, NOW)
+    (view,) = h.service().accounts()
+    assert view.state_text == expected

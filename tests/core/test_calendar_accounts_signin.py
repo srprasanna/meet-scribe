@@ -223,7 +223,13 @@ class Harness:
     def make_provider(self, vendor: VendorDeclaration) -> CalendarProvider:
         client = httpx2.Client(transport=httpx2.MockTransport(self.vendor))
         cls = MicrosoftCalendar if vendor.id == MICROSOFT.id else FakeCalendarProvider
-        return cls(client, self.secrets, lambda: self.now, sleep=lambda _s: None)
+        return cls(
+            client,
+            self.secrets,
+            lambda: self.now,
+            sleep=lambda _s: None,
+            builtins=self.builtins,
+        )
 
     def trigger(self, account_id: str | None) -> None:
         self.synced.append(account_id)

@@ -50,13 +50,19 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.ports import (
     AccountSecrets,
+    BuiltinRegistrationMissing,
     CredentialsRejected,
     NotSupported,
     StoreError,
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import Registration, UnknownVendor, VendorDeclaration
+from scribe.core.registry import (
+    BuiltinSource,
+    Registration,
+    UnknownVendor,
+    VendorDeclaration,
+)
 from scribe.core.text_checks import without_lone_surrogates
 from scribe.providers._common.join_links import extract_join
 from scribe.providers._common.merge_keys import dedupe_key
@@ -75,8 +81,8 @@ _BACKOFF_S = 1.0
 _MAX_WAIT_S = 30.0
 """A longer `Retry-After` is not waited for: the call fails and the next sync tries again."""
 
-# The keys of the `Registration` the base builds for a token refresh from the account row and
-# the vault. A vendor's registration fields use these ids.
+# The keys of the `Registration` a token refresh uses (the account's own, from its row and the
+# vault, or the built-in one). A vendor's registration fields use these ids.
 CLIENT_ID = "client_id"
 AUTHORITY = "authority"
 CLIENT_SECRET = "client_secret"
@@ -188,15 +194,19 @@ class CalendarProvider(abc.ABC):
         *,
         sleep: Callable[[float], None] = time.sleep,
         account_locks: AccountLocks = ACCOUNT_LOCKS,
+        builtins: BuiltinSource | None = None,
     ) -> None:
-        """`account_locks` are the locks the account service also takes (providers are built
-        per call, so refreshes of one account are serialised across instances through them).
+        """`builtins` holds the app's own registrations, asked when a built-in account's token
+        is refreshed; without it there are none. `account_locks` are the locks the account
+        service also takes (providers are built per call, so refreshes of one account are
+        serialised across instances through them).
         """
         self.__client = http
         self.__secrets = secrets
         self.__clock = clock
         self.__sleep = sleep
         self.__locks = account_locks
+        self.__builtins = builtins
         self.__http = ReadOnlyHttp(http, self.__exchange)
 
     # --- Public: callers use only these. Never overridden. ---
@@ -522,9 +532,17 @@ class CalendarProvider(abc.ABC):
         )
 
     def __registration(self, account: AccountRecord) -> Registration:
-        """The account's app registration: client ID and authority from its row, the client
-        secret (if any) from the vault. Passed to `_token_request` only; never logged.
+        """The account's app registration. A built-in account takes the holder's values as they
+        are now (raising `BuiltinRegistrationMissing` if there are none): its row and the vault
+        hold none. Otherwise client ID and authority come from the row and the client secret
+        (if any) from the vault. Passed to `_token_request` only; never logged.
         """
+        if account.registration_source == "builtin":
+            builtins = self.__builtins
+            found = None if builtins is None else builtins.for_vendor(account.vendor_id)
+            if found is None:
+                raise BuiltinRegistrationMissing
+            return found
         values = {CLIENT_ID: account.client_id}
         if account.authority:
             values[AUTHORITY] = account.authority
@@ -699,6 +717,7 @@ def provider_for(
     clock: Callable[[], datetime],
     *,
     account_locks: AccountLocks = ACCOUNT_LOCKS,
+    builtins: BuiltinSource | None = None,
 ) -> CalendarProvider:
     """The provider of `vendor`, built from its declaration: the app's way to build one without
     importing a vendor module. Raises `UnknownVendor` if no class serves the declaration's id.
@@ -706,4 +725,4 @@ def provider_for(
     cls = _BY_VENDOR.get(vendor.id)
     if cls is None:
         raise UnknownVendor
-    return cls(http, secrets, clock, account_locks=account_locks)
+    return cls(http, secrets, clock, account_locks=account_locks, builtins=builtins)

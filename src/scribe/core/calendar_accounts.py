@@ -60,7 +60,7 @@ from scribe.core.calendar_sign_in import (
     UnknownSignIn,
     start_daemon,
 )
-from scribe.core.calendar_states import STATE_TEXT, state_for
+from scribe.core.calendar_states import state_for, state_text
 from scribe.core.calendar_types import (
     AccountIdentity,
     AccountRecord,
@@ -428,7 +428,11 @@ class CalendarAccountService:
                     address=account.address,
                     display_name=account.display_name,
                     state=account.state,
-                    state_text=STATE_TEXT[account.state],
+                    state_text=state_text(
+                        account.state,
+                        account.registration_source,
+                        builtin_missing=self._builtins.for_vendor(account.vendor_id) is None,
+                    ),
                     last_sync_at=account.last_sync_at,
                     removing=account.removing,
                     calendars_unreachable=notes.unreachable,

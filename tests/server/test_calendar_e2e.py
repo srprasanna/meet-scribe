@@ -515,6 +515,8 @@ def test_the_calendar_services_are_wired_once_over_the_shared_pieces(world: Worl
     assert accounts.locks is ACCOUNT_LOCKS
     provider = services.calendar_provider(fake_calendar_declaration())
     assert provider.account_locks is accounts.locks
+    # Built-in values are looked up in the services' holder.
+    assert provider._CalendarProvider__builtins is services.builtins  # type: ignore[attr-defined]
     # One RuleService: the routes', the sync's auto-record and the scheduler's.
     assert sync._auto_record is rules  # pyright: ignore[reportPrivateUsage]
     assert reminders._rules is rules  # pyright: ignore[reportPrivateUsage]

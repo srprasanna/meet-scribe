@@ -346,6 +346,7 @@ class Services:
             self._calendar_secrets,
             self.clock,
             account_locks=self.calendar_accounts.locks,
+            builtins=self.builtins,
         )
 
     def _shared_http(self) -> httpx2.Client:

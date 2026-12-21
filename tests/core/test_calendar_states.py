@@ -2,7 +2,13 @@
 
 import pytest
 
-from scribe.core.calendar_states import FAILURE_CODE, STATE_TEXT, state_for
+from scribe.core.calendar_states import (
+    BUILTIN_MISSING_TEXT,
+    FAILURE_CODE,
+    STATE_TEXT,
+    state_for,
+    state_text,
+)
 from scribe.core.calendar_types import AccountState, VendorProblem
 
 
@@ -54,3 +60,18 @@ def test_codes_are_the_api_codes() -> None:
     assert FAILURE_CODE[AccountState.BLOCKED] == "blocked_by_policy"
     assert FAILURE_CODE[AccountState.NEEDS_RECONNECT] == "reconnect_needed"
     assert FAILURE_CODE[AccountState.UNREACHABLE] == "vendor_unreachable"
+
+
+def test_builtin_missing_text_offers_an_own_registration() -> None:
+    text = state_text(AccountState.NEEDS_RECONNECT, "builtin", builtin_missing=True)
+    assert text == BUILTIN_MISSING_TEXT
+    assert "your own app registration" in text and "meetings are kept" in text
+
+
+@pytest.mark.parametrize("state", list(AccountState))
+def test_any_other_case_shows_the_states_own_text(state: AccountState) -> None:
+    assert state_text(state) == STATE_TEXT[state]
+    assert state_text(state, "own", builtin_missing=True) == STATE_TEXT[state]
+    assert state_text(state, "builtin") == STATE_TEXT[state]
+    if state is not AccountState.NEEDS_RECONNECT:
+        assert state_text(state, "builtin", builtin_missing=True) == STATE_TEXT[state]
