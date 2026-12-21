@@ -174,6 +174,12 @@ def d8_text() -> str:
     return text[start : text.index("### D9.", start)]
 
 
+def later_design_text() -> str:
+    """The design of the later change that added codes, before and after it is archived."""
+    found = (ROOT / "openspec" / "changes").glob("**/*add-builtin-calendar-registrations/design.md")
+    return "".join(path.read_text(encoding="utf-8") for path in found)
+
+
 def coded_error_codes() -> set[str]:
     """The codes of `errors._CODED` (a constant), those `coded_response` answers directly (found
     in its source, as they are literals in code, not a table) and the sign-in failure codes."""
@@ -191,7 +197,7 @@ def test_the_code_collection_is_not_empty() -> None:
 
 @pytest.mark.parametrize("code", sorted(coded_error_codes()))
 def test_design_d8_lists_the_code(code: str) -> None:
-    assert f"`{code}`" in d8_text(), code
+    assert f"`{code}`" in d8_text() + later_design_text(), code
 
 
 def test_design_d8_names_the_join_route() -> None:

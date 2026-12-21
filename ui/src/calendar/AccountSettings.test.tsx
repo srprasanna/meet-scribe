@@ -59,7 +59,7 @@ describe.each(['light', 'dark'])('account settings, smoke test under the %s clas
     fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
     await waitFor(() =>
-      expect(start.mutateAsync).toHaveBeenCalledWith({ vendor_id: 'microsoft', values: { client_id: GUID } }),
+      expect(start.mutateAsync).toHaveBeenCalledWith({ vendor_id: 'microsoft', values: { client_id: GUID }, use_own_registration: true }),
     )
     expect(await screen.findByText('https://login.example.test/auth?state=z')).toBeInTheDocument()
     expect(useSignInStore.getState().sessionId).toBe('s1')

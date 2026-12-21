@@ -42,7 +42,7 @@ At use time `CalendarProviderBase.__registration(account)` branches on `registra
 
 ### D4. API
 
-`CalendarVendorInfo.builtin_registration: bool` already exists and keeps its meaning, now true only when this build has the values. The connect request gains `use_own_registration: bool = False` (default builtin). `AccountInfo` gains `registration_source` (the existing masked registration info continues for own accounts; empty for built-in). A built-in request with registration values in it is a 422 (`invalid_registration`) rather than ignored, so values are never silently dropped. `pnpm gen:api` regenerates `schema.d.ts`.
+`CalendarVendorInfo.builtin_registration: bool` already exists and keeps its meaning, now true only when this build has the values. `CalendarVendorInfo.builtin_warns_unverified: bool` says whether a built-in sign-in may show Google's unverified-app warning (D6). The connect request gains `use_own_registration: bool = False` (default builtin). `AccountInfo` gains `registration_source` (`own`/`builtin`; the existing masked registration info continues for own accounts; empty for built-in). A built-in request with registration values in it is a 422 (`invalid_registration`) rather than ignored, so values are never silently dropped. Asking for a built-in registration the build does not have, on connect or reconnect, is a 409 (`builtin_registration_unavailable`). `pnpm gen:api` regenerates `schema.d.ts`.
 
 ### D5. UI
 

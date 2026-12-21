@@ -113,7 +113,7 @@ export default function CalendarConnect({
                 onSubmit={(values) => {
                   setProblem(null)
                   start
-                    .mutateAsync({ vendor_id: vendor.id, values })
+                    .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: true })
                     .then(began, (error: unknown) => setProblem(messageOf(error)))
                 }}
               />

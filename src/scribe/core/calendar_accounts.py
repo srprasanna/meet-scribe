@@ -34,7 +34,7 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
 from scribe.core.builtin_registrations import BuiltinRegistrations
@@ -216,6 +216,7 @@ class AccountView:
     state_text: str = field(repr=False)
     last_sync_at: datetime | None
     removing: bool
+    registration_source: Literal["own", "builtin"]
     calendars_unreachable: bool = False
     missing_calendars: tuple[str, ...] = field(default=(), repr=False)
 
@@ -437,6 +438,9 @@ class CalendarAccountService:
                     ),
                     last_sync_at=account.last_sync_at,
                     removing=account.removing,
+                    registration_source="builtin"
+                    if account.registration_source == "builtin"
+                    else "own",
                     calendars_unreachable=notes.unreachable,
                     missing_calendars=notes.missing,
                 )

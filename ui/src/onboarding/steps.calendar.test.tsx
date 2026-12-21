@@ -66,7 +66,7 @@ describe('calendar accounts step', () => {
     const { done } = show('calendar-accounts', core)
     const dialog = await signInWithMicrosoft()
     expect(await within(dialog).findByText(/Account connected/)).toBeInTheDocument()
-    expect(core.made('POST', '/calendar/sign-ins')[0]?.body).toEqual({ vendor_id: 'microsoft', values: { client_id: GUID } })
+    expect(core.made('POST', '/calendar/sign-ins')[0]?.body).toEqual({ vendor_id: 'microsoft', values: { client_id: GUID }, use_own_registration: true })
     await click('Close')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(await screen.findByText('ana@example.com')).toBeInTheDocument()

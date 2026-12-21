@@ -156,7 +156,8 @@ class World:
     def connect(self, who: str) -> str:
         """Sign in through the routes; the fake loopback listener delivers the code."""
         started = self.client.post(
-            "/calendar/sign-ins", json={"vendor_id": FAKE, "values": {"client_id": "app"}}
+            "/calendar/sign-ins",
+            json={"vendor_id": FAKE, "values": {"client_id": "app"}, "use_own_registration": True},
         )
         assert started.status_code == 200, started.text
         session = started.json()
@@ -790,7 +791,8 @@ def test_shutdown_stops_every_calendar_thread_listener_and_client(
 ) -> None:
     services = world.services
     started = world.client.post(
-        "/calendar/sign-ins", json={"vendor_id": FAKE, "values": {"client_id": "app"}}
+        "/calendar/sign-ins",
+        json={"vendor_id": FAKE, "values": {"client_id": "app"}, "use_own_registration": True},
     )
     assert started.status_code == 200
     waiting = LISTENERS[-1]
