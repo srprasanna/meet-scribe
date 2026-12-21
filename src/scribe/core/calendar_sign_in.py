@@ -74,7 +74,9 @@ class SignInProvider(Protocol):
         self, registration: Registration, code: str, verifier: str, redirect_uri: str
     ) -> tuple[AccountIdentity, TokenResponse]: ...
 
-    def redirect_problem(self, error: str | None, subcode: str | None) -> VendorProblem | None:
+    def redirect_problem(
+        self, error: str | None, subcode: str | None, description: str | None = None
+    ) -> VendorProblem | None:
         """None: the user cancelled at the vendor."""
         ...
 
@@ -306,7 +308,9 @@ class SignIns:
                 case "code" if result.code:
                     self._complete(session, result.code)
                 case "denied":
-                    problem = session.provider.redirect_problem(result.error, result.error_subcode)
+                    problem = session.provider.redirect_problem(
+                        result.error, result.error_subcode, result.error_description
+                    )
                     self._finish(
                         session, _CANCELLED if problem is None else _failed(problem, session.source)
                     )
@@ -354,6 +358,8 @@ def _failed(problem: VendorProblem, source: Literal["own", "builtin"]) -> SignIn
     if problem in _ACCOUNT_PROBLEMS:
         failure = state_for(problem)
         return SignInStatus("failed", None, failure, FAILURE_CODE[failure], source)
+    if problem is VendorProblem.USER_CAP_REACHED and source == "builtin":
+        return SignInStatus("failed", code="registration_full", source=source)
     # Most often a client ID or secret the vendor does not accept: not a state of an account,
     # and not the network.
     return SignInStatus("failed", code="sign_in_failed")

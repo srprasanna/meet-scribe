@@ -29,6 +29,7 @@ def state_for(problem: VendorProblem) -> AccountState:
             VendorProblem.UNREACHABLE
             | VendorProblem.RATE_LIMITED
             | VendorProblem.POSITION_INVALID
+            | VendorProblem.USER_CAP_REACHED
             | VendorProblem.OTHER
         ):
             return AccountState.UNREACHABLE

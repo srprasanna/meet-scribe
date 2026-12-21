@@ -197,6 +197,8 @@ class VendorProblem(StrEnum):
     POSITION_INVALID = "position_invalid"
     RATE_LIMITED = "rate_limited"
     UNREACHABLE = "unreachable"
+    USER_CAP_REACHED = "user_cap_reached"
+    """A shared app registration takes no more users."""
     OTHER = "other"
 
 

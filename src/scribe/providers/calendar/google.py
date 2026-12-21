@@ -16,7 +16,8 @@ built here from the Google API host, and every token is checked for safe charact
 used. Callers treat a position as opaque; it is never logged.
 
 Nothing here logs: the base logs counts and problem names only. Vendor error text is read only in
-`_classify_error`.
+`_classify_error` and `_classify_redirect_error`, to recognise a full shared registration (best
+effort: Google mostly shows that in the browser and never comes back).
 """
 
 import base64
@@ -69,6 +70,7 @@ _UNSAFE_URL = re.compile(r"[\x00-\x20\x7f\\]")
 # What a sync token or page token may hold. "|" is left out: it separates a cursor's parts.
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-=.~+/]{1,2048}")
 _RATE_LIMIT_REASONS = frozenset({"ratelimitexceeded", "userratelimitexceeded"})
+_USER_CAP = re.compile(r"user cap|user limit|maximum number of users|too many users", re.IGNORECASE)
 
 _RESPONSES = {
     "accepted": ResponseStatus.ACCEPTED,
@@ -222,6 +224,13 @@ class GoogleCalendar(CalendarProvider, vendor="google"):
             description=item.get("description"),
         )
 
+    def _classify_redirect_error(
+        self, error: str | None, subcode: str | None, description: str | None
+    ) -> VendorProblem | None:
+        if _is_user_cap(error, description):
+            return VendorProblem.USER_CAP_REACHED
+        return super()._classify_redirect_error(error, subcode, description)
+
     def _classify_error(self, response: httpx2.Response) -> VendorProblem:
         status = response.status_code
         if status in (429, 503):
@@ -233,6 +242,8 @@ class GoogleCalendar(CalendarProvider, vendor="google"):
         error = body.get("error")
         if error == "invalid_grant":
             return VendorProblem.ACCESS_REVOKED
+        if _is_user_cap(error, body.get("error_description")):
+            return VendorProblem.USER_CAP_REACHED
         if status == 410:
             return VendorProblem.POSITION_INVALID
         if status == 403:
@@ -248,6 +259,15 @@ class GoogleCalendar(CalendarProvider, vendor="google"):
 def _obj(value: object) -> dict[str, Any]:
     """`value` if it is a JSON object, else an empty one (Google leaves absent parts out)."""
     return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def _is_user_cap(error: object, description: object) -> bool:
+    """Only with `access_denied`, so that a wrong match cannot lose an account's access."""
+    return (
+        error == "access_denied"
+        and isinstance(description, str)
+        and _USER_CAP.search(description) is not None
+    )
 
 
 def _auth(token: str) -> dict[str, str]:

@@ -87,6 +87,10 @@ _SIGN_IN_TEXT: dict[str, str] = {
     "sign_in_failed": (
         "Sign-in did not succeed. Check the app registration values, then try again."
     ),
+    "registration_full": (
+        "Meet Scribe's shared Google registration is full. "
+        "Use your own app registration to connect."
+    ),
     "different_account": (
         "You signed in to a different account. Nothing was changed: sign in as the account "
         "you are reconnecting."

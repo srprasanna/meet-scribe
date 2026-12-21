@@ -303,15 +303,18 @@ class CalendarProvider(abc.ABC):
             raise NotSupported
 
     @final
-    def redirect_problem(self, error: str | None, subcode: str | None) -> VendorProblem | None:
+    def redirect_problem(
+        self, error: str | None, subcode: str | None, description: str | None = None
+    ) -> VendorProblem | None:
         """What an error on the sign-in redirect means: None when the user cancelled, else the
-        problem (`OTHER` when nothing more is known). `error` is the redirect's OAuth error code
-        and `subcode` a vendor detail code from its description; either may be None. Never
-        raises, sends nothing, and logs the problem name only.
+        problem (`OTHER` when nothing more is known). `error` is the redirect's OAuth error code,
+        `subcode` a vendor detail code from its description and `description` that description
+        (vendor text: read by the hook, never logged or kept); any may be None. Never raises,
+        sends nothing, and logs the problem name only.
         """
         try:
             # A vendor's hook is not trusted to answer with a problem (or to answer at all).
-            found = cast(object, self._classify_redirect_error(error, subcode))
+            found = cast(object, self._classify_redirect_error(error, subcode, description))
         except Exception:
             found = VendorProblem.OTHER
         problem: VendorProblem | None
@@ -377,11 +380,12 @@ class CalendarProvider(abc.ABC):
     # --- Hooks with a default: a vendor overrides them only to know more. ---
 
     def _classify_redirect_error(
-        self, error: str | None, subcode: str | None
+        self, error: str | None, subcode: str | None, description: str | None
     ) -> VendorProblem | None:
         """An error on the sign-in redirect: `access_denied` (the user said no) is a cancel
         (None); anything else is `OTHER`. A vendor whose redirect carries codes that say more
         (an administrator must approve, a policy blocks) maps them first and defers to this.
+        `description` is ignored here; a vendor that reads it keeps nothing of it.
         """
         return None if error == "access_denied" else VendorProblem.OTHER
 

@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.calendar_links import SETUP_GUIDE_URL
+from scribe.core.calendar_sign_in import SignInStatus
 from scribe.core.calendar_states import STATE_TEXT, state_text
 from scribe.core.calendar_types import AccountState
 from scribe.core.meetings import MeetingNotFound
@@ -959,3 +960,14 @@ def test_an_unexpected_error_is_not_answered_with_its_text(w: World) -> None:
     response = client.get("/coded-crash")
     assert response.status_code == 500
     assert SECRET_VENDOR not in response.text
+
+
+def test_a_full_shared_registration_is_explained(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    full = SignInStatus("failed", code="registration_full", source="builtin")
+    monkeypatch.setattr(w.accounts, "sign_in_status", lambda _id: full)
+    status = w.client.get("/calendar/sign-ins/any").json()
+    assert (status["code"], status["detail"]) == (
+        "registration_full",
+        "Meet Scribe's shared Google registration is full. "
+        "Use your own app registration to connect.",
+    )

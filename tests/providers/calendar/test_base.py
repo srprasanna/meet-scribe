@@ -1049,12 +1049,16 @@ def test_lone_surrogates_in_the_signed_in_identity_are_replaced() -> None:
 
 
 class _RedirectHookRaises(FakeCalendarProvider):
-    def _classify_redirect_error(self, error: str | None, subcode: str | None) -> VendorProblem:
+    def _classify_redirect_error(
+        self, error: str | None, subcode: str | None, description: str | None
+    ) -> VendorProblem:
         raise RuntimeError("vendor bug")
 
 
 class _RedirectHookAnswersNonsense(FakeCalendarProvider):
-    def _classify_redirect_error(self, error: str | None, subcode: str | None) -> Any:
+    def _classify_redirect_error(
+        self, error: str | None, subcode: str | None, description: str | None
+    ) -> Any:
         return "admin"
 
 

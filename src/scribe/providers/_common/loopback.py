@@ -16,8 +16,9 @@ nothing: ``code`` and ``state`` are secrets.
 ``LoopbackResult.error`` holds the redirect's ``error`` code only when it is a plain code (ASCII
 letters, digits, ``_``, ``.``, ``-``; at most 64), else None. ``error_subcode`` holds only a
 leading ``AADSTS<digits>`` token of ``error_description`` (the code Microsoft's sign-in puts first,
-for example ``AADSTS65001``), else None; the rest of the description is never kept. Both are for
-the vendor's classification hook: callers must not log or display them.
+for example ``AADSTS65001``), else None. ``error_description`` holds the first 500 characters of
+the description, in memory only, else None. All three are vendor text for the vendor's
+classification hook: callers must not log, store or display them.
 """
 
 import contextlib
@@ -35,6 +36,7 @@ Outcome = Literal["code", "denied", "timeout", "cancelled"]
 _HOST = "127.0.0.1"
 _ERROR_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _SUBCODE_RE = re.compile(r"[ \t]*(AADSTS[0-9]{1,10})(?![0-9])")
+_DESCRIPTION_CHARS = 500
 
 _OK_PAGE = (
     b"<!doctype html><html><head><meta charset='utf-8'><title>Signed in</title></head>"
@@ -58,6 +60,7 @@ class LoopbackResult:
     error: str | None = field(repr=False)
     outcome: Outcome
     error_subcode: str | None = field(default=None, repr=False)
+    error_description: str | None = field(default=None, repr=False)
 
 
 class LoopbackListener:
@@ -174,12 +177,13 @@ class LoopbackListener:
                 codes = query.get("code", [])
                 errors = query.get("error", [])
                 if errors:
-                    descriptions = query.get("error_description", [])
+                    description = query.get("error_description", [""])[0]
                     result = LoopbackResult(
                         None,
                         _plain_error(errors[0]),
                         "denied",
-                        _subcode(descriptions[0] if descriptions else ""),
+                        _subcode(description),
+                        description[:_DESCRIPTION_CHARS] or None,
                     )
                     page = _DENIED_PAGE
                 elif len(codes) == 1 and codes[0]:
