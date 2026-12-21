@@ -1,5 +1,6 @@
 import http.client
 import socket
+import sys
 import threading
 
 import pytest
@@ -182,6 +183,11 @@ def _status(raw: bytes) -> int:
     return int(raw.split(b" ", 2)[1])
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows drops a request still unread when the client resets the connection, so "
+    "whether the code arrives is a race the app cannot win; a browser does not do this",
+)
 def test_client_disconnect_still_delivers_code() -> None:
     import struct
 

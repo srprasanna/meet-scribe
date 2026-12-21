@@ -451,12 +451,22 @@ def test_an_unexpected_credential_failure(
     assert_fresh(services)
 
 
+def release(services: Services) -> None:
+    """Close what the first copy of the services holds, so a second copy can delete it.
+
+    An open log file cannot be deleted on Windows.
+    """
+    services.db.close()
+    assert services.logging is not None
+    services.logging.close()
+
+
 def damage(root: Path) -> None:
     (root / "db" / "scribe.db").write_bytes(b"damaged" * 100)
 
 
 def test_over_a_damaged_database(services: Services, start: Start, root: Path) -> None:
-    services.db.close()
+    release(services)
     damage(root)
     damaged = start()
     assert damaged.db.state is DataState.DAMAGED
@@ -467,7 +477,7 @@ def test_over_a_damaged_database(services: Services, start: Start, root: Path) -
 def test_over_data_from_a_newer_version(services: Services, start: Start) -> None:
     with services.db.transaction() as conn:
         conn.execute("PRAGMA user_version = 99")
-    services.db.close()
+    release(services)
     newer = start()
     assert newer.db.state is DataState.NEWER
     assert delete_all(newer).ok
@@ -477,7 +487,7 @@ def test_over_data_from_a_newer_version(services: Services, start: Start) -> Non
 def test_after_a_restore_that_could_not_be_recovered(
     services: Services, start: Start, root: Path
 ) -> None:
-    services.db.close()
+    release(services)
     write(root / "restore.journal", b"garbled")
     broken = start()
     assert broken.db.state is DataState.UNWRITABLE

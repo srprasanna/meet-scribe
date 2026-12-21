@@ -32,6 +32,7 @@ from scribe.notifications.service import NotificationService
 from tests.core.meeting_helpers import SECRET_TITLE, SECRET_URL, START, World
 from tests.fakes.notifier import FakeNotifier
 from tests.fakes.settings import FakeSettings
+from tests.zones import reapply_zone, set_zone
 
 MIN = timedelta(minutes=1)
 UTC_ZONE = ZoneInfo("UTC")
@@ -1016,7 +1017,6 @@ def test_a_raising_wait_is_survived(mw: World, caplog: pytest.LogCaptureFixture)
     assert len(calls) == 1  # no busy loop: the fallback sleep is RETRY_S
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
 def test_body_follows_a_change_of_the_system_time_zone(
     mw: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1025,17 +1025,16 @@ def test_body_follows_a_change_of_the_system_time_zone(
     h.world.put("uid-1")
     h.world.put("uid-2", start=START + 30 * MIN)
     try:
-        monkeypatch.setenv("TZ", "Asia/Tokyo")
-        time.tzset()
+        set_zone(monkeypatch, "Asia/Tokyo")
         h.at(START - 2 * MIN)
         assert scheduler.run_once() == 1
         # The user moves to New York; nothing in the process calls tzset but the scheduler.
-        monkeypatch.setenv("TZ", "America/New_York")
+        set_zone(monkeypatch, "America/New_York")
         h.at(START + 28 * MIN)
         assert scheduler.run_once() == 1
     finally:
         monkeypatch.undo()
-        time.tzset()
+        reapply_zone()
     tokyo, new_york = h.sender.sent
     assert tokyo.body == "Starts at " + START.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%H:%M")
     later = START + 30 * MIN

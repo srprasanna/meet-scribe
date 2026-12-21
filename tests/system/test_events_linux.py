@@ -304,7 +304,11 @@ class FakeConnection:
         self._cv = threading.Condition()
 
     def send_and_get_reply(self, message: Any, timeout: float | None = None) -> Any:
-        from jeepney import MessageType, new_error, new_method_return
+        from jeepney import (  # pyright: ignore[reportMissingImports]
+            MessageType,
+            new_error,
+            new_method_return,
+        )
 
         self.sent.append(message)
         if self.reply_error:
@@ -331,7 +335,7 @@ class FakeConnection:
 
 
 def signal(interface: str, member: str, path: str, signature: str, body: tuple[Any, ...]) -> Any:
-    from jeepney import DBusAddress, new_signal
+    from jeepney import DBusAddress, new_signal  # pyright: ignore[reportMissingImports]
 
     return new_signal(
         DBusAddress(path, bus_name=":1.1", interface=interface), member, signature, body
@@ -504,7 +508,7 @@ def test_jeepney_bus_dispatch_filters() -> None:
     bus.subscribe(SignalRule(LOGIN1, "PrepareForSleep"), power.append)
     bus.subscribe(SignalRule(PROPS, "PropertiesChanged", path="/p", arg0=NETWORKD), networkd.append)
     bus.start()
-    from jeepney import DBusAddress, new_error, new_method_call, new_method_return
+    from jeepney import DBusAddress, new_error, new_method_call, new_method_return  # pyright: ignore[reportMissingImports]
 
     call = new_method_call(DBusAddress("/p", bus_name="a.b", interface=LOGIN1), "PrepareForSleep")
     wrong_interface = signal("org.example.Other", "PrepareForSleep", "/x", "b", (False,))
@@ -615,7 +619,7 @@ def test_jeepney_bus_callback_may_stop_the_bus() -> None:
 
 @pytest.mark.usefixtures("jeepney_installed")
 def test_jeepney_bus_survives_a_malformed_message(caplog: pytest.LogCaptureFixture) -> None:
-    from jeepney import DBusAddress, new_signal
+    from jeepney import DBusAddress, new_signal  # pyright: ignore[reportMissingImports]
 
     conn = FakeConnection()
     bus = JeepneyBus(connect=lambda: conn, poll_s=0.01)

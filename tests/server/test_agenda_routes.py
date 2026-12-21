@@ -7,7 +7,6 @@ data: the URL, the organiser's address, a rule key and an account address.
 """
 
 import logging
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -41,6 +40,7 @@ from tests.core.meeting_helpers import (
 from tests.core.meeting_helpers import World as Meetings
 from tests.fakes.openers import FakeUrlOpener
 from tests.server.conftest import TOKEN, ClientWith
+from tests.zones import CAN_SET_ZONE, reapply_zone, require_utc_zone, set_zone
 
 SECRET_KEY = "SECRET-series-key-4c1d"
 ADDRESS = "a1@example.com"
@@ -109,8 +109,8 @@ def a(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[Agenda]:
     caplog.set_level(logging.DEBUG)
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
+    if CAN_SET_ZONE:
+        set_zone(monkeypatch, "UTC")
     client, services = client_with(tmp_path, clock=lambda: NOW)
     store, meetings = _wire(services)
     responses: list[httpx2.Response] = []
@@ -130,7 +130,8 @@ def a(
     for message in shown:
         for private in (SECRET_URL, SECRET_ORGANISER, SECRET_KEY, ADDRESS, "https://"):
             assert private not in message, message
-    time.tzset()
+    monkeypatch.undo()
+    reapply_zone()
 
 
 # --- Authorization and shape. ---
@@ -288,6 +289,7 @@ def test_the_range_is_overlap_and_a_meeting_in_progress_is_listed(a: Agenda) -> 
 
 
 def test_the_default_window_is_today_to_14_days(a: Agenda) -> None:
+    require_utc_zone()
     earlier = a.put("earlier", start=NOW.replace(hour=1), title="Earlier today")
     a.put("yesterday", start=NOW - DAY)
     inside = a.put("inside", start=NOW + 13 * DAY)
@@ -302,8 +304,7 @@ def test_the_default_window_is_today_to_14_days(a: Agenda) -> None:
 def test_the_default_window_follows_the_users_day(
     a: Agenda, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TZ", "Asia/Kolkata")  # 17:30 on the 14th when it is 12:00 UTC
-    time.tzset()
+    set_zone(monkeypatch, "Asia/Kolkata")  # 17:30 on the 14th when it is 12:00 UTC
     early = a.put("early", start=NOW.replace(hour=0))  # 05:30 on the 14th there
     a.put("before", start=NOW - DAY)  # the 13th there
 
@@ -438,8 +439,7 @@ def test_the_default_window_starts_at_the_users_local_midnight(
     included: str,
     left_out: str,
 ) -> None:
-    monkeypatch.setenv("TZ", zone)
-    time.tzset()
+    set_zone(monkeypatch, zone)
     a.services.clock = lambda: datetime.fromisoformat(clock)
     wanted = a.put("in", start=datetime.fromisoformat(included))
     a.put("out", start=datetime.fromisoformat(left_out))
