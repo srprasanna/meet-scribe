@@ -1,5 +1,8 @@
 """Storing a signed-in calendar account: its secrets in the vault, then its row (design D4).
 
+An account on the built-in registration stores no registration value: its row holds an empty
+client ID and no authority, and the vault holds no client secret.
+
 A new account's client secret and tokens are written first, then its row; if either fails,
 nothing from the attempt is kept. The same account signed in again gets its new secrets, then its
 new registration and state `working` in one write; if that fails, its previous secrets are
@@ -23,7 +26,6 @@ from scribe.core.calendar_types import (
     TokenResponse,
 )
 from scribe.core.ports import AccountVault
-from scribe.core.registry import Registration
 
 _log = logging.getLogger(__name__)
 
@@ -66,6 +68,16 @@ class AccountStore(Protocol):
     ) -> None: ...
 
 
+def _stored_registration(session: PendingSignIn) -> tuple[str, str | None, str | None]:
+    """The client ID, authority and client secret to keep for the sign-in's account: none of
+    them for the built-in registration, whose values are never stored (design D2).
+    """
+    if session.source == "builtin":
+        return "", None, None
+    values = session.registration.values
+    return values[CLIENT_ID], values.get(AUTHORITY), values.get(CLIENT_SECRET)
+
+
 class AccountWriter:
     """Writes a signed-in account's secrets and row, and undoes them when that fails."""
 
@@ -85,18 +97,18 @@ class AccountWriter:
             # Without one the account would stop working within the hour.
             raise SignInFailed("sign_in_failed")
         account_id = uuid4().hex
-        values = session.registration.values
+        client_id, authority, client_secret = _stored_registration(session)
         added: AccountRecord | None = None
         try:
-            self.write_secrets(account_id, session.registration, tokens, tokens.refresh_token)
+            self.write_secrets(account_id, client_secret, tokens, tokens.refresh_token)
             try:
                 added = self._store.add_account(
                     account_id=account_id,
                     vendor_id=session.vendor.id,
                     address=address,
                     display_name=display_name or address,
-                    client_id=values[CLIENT_ID],
-                    authority=values.get(AUTHORITY),
+                    client_id=client_id,
+                    authority=authority,
                     registration_source=session.source,
                     now=self._clock(),
                 )
@@ -123,13 +135,13 @@ class AccountWriter:
         refresh = tokens.refresh_token or (previous.refresh_token if previous else None)
         if not refresh:
             raise SignInFailed("sign_in_failed")
-        values = session.registration.values
+        client_id, authority, client_secret = _stored_registration(session)
         try:
-            self.write_secrets(existing.id, session.registration, tokens, refresh)
+            self.write_secrets(existing.id, client_secret, tokens, refresh)
             self._store.set_signed_in(
                 existing.id,
-                client_id=values[CLIENT_ID],
-                authority=values.get(AUTHORITY),
+                client_id=client_id,
+                authority=authority,
                 registration_source=session.source,
                 now=self._clock(),
             )
@@ -196,12 +208,12 @@ class AccountWriter:
     def write_secrets(
         self,
         account_id: str,
-        registration: Registration,
+        client_secret: str | None,
         tokens: TokenResponse,
         refresh: str,
     ) -> None:
         """`refresh` is the refresh token to keep: the new one, else the account's old one."""
-        self._secrets.save_client_secret(account_id, registration.values.get(CLIENT_SECRET))
+        self._secrets.save_client_secret(account_id, client_secret)
         self._secrets.save_tokens(
             account_id,
             StoredTokens(
