@@ -24,7 +24,7 @@ from scribe.core.calendar_accounts import (
     SignInStatus,
     UnknownAccount,
 )
-from scribe.core.calendar_states import BUILTIN_MISSING_TEXT, STATE_TEXT
+from scribe.core.calendar_states import BUILTIN_MISSING_TEXT, STATE_TEXT, state_text
 from scribe.core.calendar_types import (
     AccountState,
     ChangeSummary,
@@ -1301,7 +1301,7 @@ def test_restored_with_unreadable_data_never_raises(
 
 @pytest.mark.parametrize(
     ("env_empty", "expected"),
-    [(True, BUILTIN_MISSING_TEXT), (False, STATE_TEXT[AccountState.NEEDS_RECONNECT])],
+    [(True, BUILTIN_MISSING_TEXT), (False, state_text(AccountState.NEEDS_RECONNECT, "builtin"))],
     ids=["no-builtin", "builtin"],
 )
 def test_a_builtin_account_to_reconnect_says_when_the_build_has_no_registration(

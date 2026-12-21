@@ -68,10 +68,29 @@ def test_builtin_missing_text_offers_an_own_registration() -> None:
     assert "your own app registration" in text and "meetings are kept" in text
 
 
+BUILTIN_ADMIN_TEXT = (
+    'Administrator approval needed. An administrator of your organisation must approve "Meet '
+    'Scribe" before it can read your calendar. It asks for these permissions: Calendars.Read, '
+    "User.Read and offline_access. Ask your IT team to approve it, or connect with your own app "
+    "registration."
+)
+BUILTIN_RECONNECT_TEXT = (
+    "Reconnect needed. Access was revoked, or the sign-in expired. Reconnect to continue."
+)
+BUILTIN_TEXTS = {
+    AccountState.ADMIN_APPROVAL_NEEDED: BUILTIN_ADMIN_TEXT,
+    AccountState.NEEDS_RECONNECT: BUILTIN_RECONNECT_TEXT,
+}
+
+
 @pytest.mark.parametrize("state", list(AccountState))
-def test_any_other_case_shows_the_states_own_text(state: AccountState) -> None:
+def test_an_own_registration_shows_the_states_own_text(state: AccountState) -> None:
     assert state_text(state) == STATE_TEXT[state]
     assert state_text(state, "own", builtin_missing=True) == STATE_TEXT[state]
-    assert state_text(state, "builtin") == STATE_TEXT[state]
+
+
+@pytest.mark.parametrize("state", list(AccountState))
+def test_a_builtin_registration_has_its_own_admin_and_reconnect_texts(state: AccountState) -> None:
+    assert state_text(state, "builtin") == BUILTIN_TEXTS.get(state, STATE_TEXT[state])
     if state is not AccountState.NEEDS_RECONNECT:
-        assert state_text(state, "builtin", builtin_missing=True) == STATE_TEXT[state]
+        assert state_text(state, "builtin", builtin_missing=True) == state_text(state, "builtin")

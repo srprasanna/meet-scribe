@@ -27,7 +27,7 @@ from scribe.core.calendar_accounts import (
     SignInStatus,
 )
 from scribe.core.calendar_links import SETUP_GUIDE_URL
-from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_states import state_text
 from scribe.core.calendar_sync import WINDOW_DAYS
 from scribe.core.calendar_types import (
     AccountState,
@@ -80,7 +80,7 @@ _BAD_RANGE = "The agenda range must end after it starts and cover at most 31 day
 _JOIN_FAILED = "The meeting link did not open. Open the meeting from your calendar instead."
 
 # What the user is told about a sign-in that ended without an account. A failure that is an
-# account state is told with that state's text (`STATE_TEXT`). Fixed texts: never vendor text.
+# account state is told with that state's text (`state_text`). Fixed texts: never vendor text.
 _SIGN_IN_TEXT: dict[str, str] = {
     "sign_in_cancelled": "Sign-in was cancelled. No account was added.",
     "sign_in_timeout": "Sign-in did not finish within 10 minutes. No account was added.",
@@ -297,7 +297,7 @@ def _status(status: SignInStatus) -> SignInStatusInfo:
     detail: str | None = None
     if status.state in ("failed", "cancelled"):
         if status.failure is not None:
-            detail = STATE_TEXT[status.failure]
+            detail = state_text(status.failure, status.source)
         else:
             detail = _SIGN_IN_TEXT.get(status.code or "", _SIGN_IN_FALLBACK)
     return SignInStatusInfo(

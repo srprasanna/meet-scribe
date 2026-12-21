@@ -57,6 +57,21 @@ STATE_TEXT: Mapping[AccountState, str] = MappingProxyType(
 )
 """The plain explanation and next step for each state. Safe to show."""
 
+_BUILTIN_STATE_TEXT: Mapping[AccountState, str] = MappingProxyType(
+    {
+        AccountState.ADMIN_APPROVAL_NEEDED: (
+            "Administrator approval needed. An administrator of your organisation must approve "
+            '"Meet Scribe" before it can read your calendar. It asks for these permissions: '
+            "Calendars.Read, User.Read and offline_access. Ask your IT team to approve it, or "
+            "connect with your own app registration."
+        ),
+        AccountState.NEEDS_RECONNECT: (
+            "Reconnect needed. Access was revoked, or the sign-in expired. Reconnect to continue."
+        ),
+    }
+)
+"""The states of a built-in registration that read differently from `STATE_TEXT`."""
+
 BUILTIN_MISSING_TEXT: Final = (
     "Reconnect needed. This build of Meet Scribe has no built-in registration for this account. "
     "Connect the account again with your own app registration. Its meetings are kept."
@@ -64,11 +79,13 @@ BUILTIN_MISSING_TEXT: Final = (
 
 
 def state_text(state: AccountState, source: str = "own", *, builtin_missing: bool = False) -> str:
-    """The text of a connected account's state. `source` is the account's registration source;
+    """The text of an account's or a sign-in's state. `source` is its registration source;
     `builtin_missing`: this build has no built-in registration for its vendor."""
-    if state is AccountState.NEEDS_RECONNECT and source == "builtin" and builtin_missing:
+    if source != "builtin":
+        return STATE_TEXT[state]
+    if state is AccountState.NEEDS_RECONNECT and builtin_missing:
         return BUILTIN_MISSING_TEXT
-    return STATE_TEXT[state]
+    return _BUILTIN_STATE_TEXT.get(state, STATE_TEXT[state])
 
 
 FAILURE_CODE: Mapping[AccountState, str] = MappingProxyType(

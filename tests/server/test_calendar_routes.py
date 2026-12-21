@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.calendar_links import SETUP_GUIDE_URL
-from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_states import STATE_TEXT, state_text
 from scribe.core.calendar_types import AccountState
 from scribe.core.meetings import MeetingNotFound
 from scribe.core.ports import DataBeingReplaced, StoreLocked
@@ -38,6 +38,7 @@ from scribe.server.services import Services
 from scribe.server.wording import data_problem
 from scribe.storage.calendar import CalendarStore
 from tests.core.test_calendar_accounts_signin import NOW, FakeListener
+from tests.fakes.builtins import fake_builtins
 from tests.fakes.calendar_vendor import (
     FAKE_VENDOR_TEXT,
     FakeCalendarProvider,
@@ -115,6 +116,8 @@ class World:
         self.synced: list[str | None] = []
         self.responses: list[httpx2.Response] = []
 
+    accounts: CalendarAccountService
+
     def build(self, services: Services) -> CalendarAccountService:
         secrets = VaultAccountSecrets(services.vault)
         self.store = CalendarStore(services.db)
@@ -129,7 +132,7 @@ class World:
             self.listeners.append(made)
             return made
 
-        return CalendarAccountService(
+        self.accounts = CalendarAccountService(
             services.registry,
             self.store,
             secrets,
@@ -141,7 +144,9 @@ class World:
             self.synced.append,
             listener_factory=listener,
             start_worker=self.workers.append,
+            builtins=fake_builtins(),
         )
+        return self.accounts
 
     @property
     def opener(self) -> FakeUrlOpener:
@@ -640,6 +645,22 @@ def test_a_coded_microsoft_redirect_error_reaches_the_status_as_its_state(
         "account_id": None,
     }
     assert subcode not in json.dumps(status)
+
+
+def test_a_builtin_sign_in_that_needs_an_administrator_shows_the_builtin_text(w: World) -> None:
+    session = w.accounts.begin_sign_in(MICROSOFT.id, {}, use_own_registration=False)
+    state = parse_qs(urlsplit(session.url).query)["state"][0]
+    assert w.listeners[-1].callback(state, error="access_denied", subcode="AADSTS65001")
+    w.run()
+    status = w.client.get(f"/calendar/sign-ins/{session.id}").json()
+    assert status == {
+        "state": "failed",
+        "code": "admin_approval_needed",
+        "detail": state_text(AccountState.ADMIN_APPROVAL_NEEDED, "builtin"),
+        "account_id": None,
+    }
+    assert '"Meet Scribe"' in status["detail"]
+    assert "AADSTS" not in json.dumps(status)
 
 
 @pytest.mark.parametrize(

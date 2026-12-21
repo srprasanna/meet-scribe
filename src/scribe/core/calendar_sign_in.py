@@ -93,13 +93,15 @@ class SignInSession:
 @dataclass(frozen=True)
 class SignInStatus:
     """How a sign-in stands. `failure` is the state a failure shows as (its text is
-    `STATE_TEXT[failure]`); `code` is the API error code of a failure or cancel.
+    `state_text(failure, source)`, `source` being the registration signed in with); `code` is
+    the API error code of a failure or cancel.
     """
 
     state: SignInState
     account: AccountRecord | None = field(default=None, repr=False)
     failure: AccountState | None = None
     code: str | None = None
+    source: Literal["own", "builtin"] = "own"
 
 
 class UnknownSignIn(Exception):
@@ -305,7 +307,9 @@ class SignIns:
                     self._complete(session, result.code)
                 case "denied":
                     problem = session.provider.redirect_problem(result.error, result.error_subcode)
-                    self._finish(session, _CANCELLED if problem is None else _failed(problem))
+                    self._finish(
+                        session, _CANCELLED if problem is None else _failed(problem, session.source)
+                    )
                 case "timeout":
                     self._finish(session, _TIMED_OUT)
                 case _:
@@ -320,7 +324,8 @@ class SignIns:
                 session.registration, code, session.verifier, session.redirect_uri
             )
         except (CredentialsRejected, VendorUnreachable, VendorFailed) as error:
-            self._finish(session, _failed(error.problem or VendorProblem.OTHER))
+            problem = error.problem or VendorProblem.OTHER
+            self._finish(session, _failed(problem, session.source))
             return
         with self._lock:
             if session.status.state != "waiting":
@@ -344,11 +349,11 @@ class SignIns:
             self._announce(status.account.id)
 
 
-def _failed(problem: VendorProblem) -> SignInStatus:
+def _failed(problem: VendorProblem, source: Literal["own", "builtin"]) -> SignInStatus:
     """A sign-in the vendor ended with `problem` (at the code exchange or on the redirect)."""
     if problem in _ACCOUNT_PROBLEMS:
         failure = state_for(problem)
-        return SignInStatus("failed", None, failure, FAILURE_CODE[failure])
+        return SignInStatus("failed", None, failure, FAILURE_CODE[failure], source)
     # Most often a client ID or secret the vendor does not accept: not a state of an account,
     # and not the network.
     return SignInStatus("failed", code="sign_in_failed")
