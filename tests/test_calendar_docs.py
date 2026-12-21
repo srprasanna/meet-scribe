@@ -15,7 +15,14 @@ from scribe.server import errors
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs" / "calendar-setup.md"
-DESIGN = ROOT / "openspec" / "changes" / "add-calendar-and-reminders" / "design.md"
+DESIGN = (
+    ROOT
+    / "openspec"
+    / "changes"
+    / "archive"
+    / "2026-12-21-add-calendar-and-reminders"
+    / "design.md"
+)
 
 REQUIRED_HEADINGS = (
     "What leaves the machine",
