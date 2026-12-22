@@ -171,10 +171,22 @@ describe('before a sign-in', () => {
     expect(reconnect.mutateAsync).not.toHaveBeenCalled()
   })
 
-  it('does not offer Reconnect before it is known whether to warn', () => {
-    vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
-    accountIs({ registration_source: 'builtin' })
+  it.each([
+    ['are loading', { data: undefined, error: null, isPending: true }],
+    ['could not be loaded', { data: undefined, error: new Error('down'), isPending: false }],
+  ])('blocks only a built-in Reconnect while the vendors %s', (_, result) => {
+    vi.mocked(q.useVendors).mockReturnValue(result as never)
+    vi.mocked(q.useAccounts).mockReturnValue(
+      queryResult({
+        accounts: [
+          account({ vendor_id: 'google', registration_source: 'builtin' }),
+          account({ id: 'a2', vendor_id: 'google', address: 'bo@example.org', registration_source: 'own' }),
+        ],
+      }) as never,
+    )
     renderWithProviders(<CalendarConnect />)
     expect(screen.getByRole('button', { name: 'Reconnect ana@example.com' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect bo@example.org' }))
+    expect(reconnect.mutateAsync).toHaveBeenCalledExactlyOnceWith('a2')
   })
 })

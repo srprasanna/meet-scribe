@@ -99,8 +99,7 @@ export default function CalendarConnect({
         choices={choices}
         headingAs={headingAs}
         onReconnect={reconnectAccount}
-        // Until the vendors are known, it is not known whether to warn first.
-        reconnecting={reconnect.isPending || vendors.isPending}
+        reconnecting={reconnect.isPending}
       />
       <Card.Root variant="outline">
         <Card.Body gap="3">

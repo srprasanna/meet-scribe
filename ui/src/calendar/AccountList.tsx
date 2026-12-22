@@ -121,7 +121,8 @@ export default function AccountList({
                     type="button"
                     size="sm"
                     aria-label={`Reconnect ${account.address}`}
-                    disabled={reconnecting}
+                    // Without the vendors it is not known whether a built-in sign-in must warn first.
+                    disabled={reconnecting || (account.registration_source === 'builtin' && !vendors.data)}
                     onClick={() => reconnectAccount(account)}
                   >
                     Reconnect
