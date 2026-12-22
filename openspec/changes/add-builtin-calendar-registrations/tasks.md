@@ -47,7 +47,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 
 ## 8. Verification
 
-- [ ] 8.1 `uv run ruff check`, `ruff format --check`, `pyright`, `uv run pytest` (default markers), `cargo` checks untouched, `pnpm check`.
+- [x] 8.1 `uv run ruff check`, `ruff format --check`, `pyright`, `uv run pytest` (default markers), `cargo` checks untouched, `pnpm check`.
 - [ ] 8.2 Manual (documented in `docs/calendar-manual-test.md`, not CI): personal Microsoft, a work Microsoft tenant (admin consent), Google built-in (the warning, the waiting-time help, and, if the cap can be reached, what Google shows and whether it redirects, recorded into the design and the contract fixtures), own registration still works, reconnect of each.
 - [ ] 8.3 `openspec validate add-builtin-calendar-registrations --strict` passes; `superpowers:verification-before-completion` evidence in the PR.
 
