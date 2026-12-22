@@ -43,7 +43,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 ## 7. Docs
 
 - [x] 7.1 Restructure `docs/calendar-setup.md` per D8 (default needs no setup; states, including "Seeing an error from Google?" with the steps to use an own registration; Advanced section keeps the own-registration steps; "What leaves the machine" updated). Verify: read-through against the spec scenarios; links resolve.
-- [ ] 7.2 Add `PRIVACY.md` and link it from README and the setup guide; add the stable URL constant in `calendar_links.py`. Verify: the policy lists every permission in the spec and matches `microsoft.py`/`google.py` scopes (a test compares the scopes quoted in `PRIVACY.md` to the declarations).
+- [x] 7.2 Add `PRIVACY.md` and link it from README and the setup guide; add the stable URL constant in `calendar_links.py`. Verify: the policy lists every permission in the spec and matches `microsoft.py`/`google.py` scopes (a test compares the scopes quoted in `PRIVACY.md` to the declarations).
 
 ## 8. Verification
 
