@@ -4,10 +4,15 @@
 # Secrets (Settings > Secrets and variables > Actions > Secrets):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   updater signing (required)
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_CLIENT_SECRET            Windows code signing (optional)
+#   MEET_SCRIBE_MS_CLIENT_ID                                          built-in Microsoft registration (optional)
+#   MEET_SCRIBE_GOOGLE_CLIENT_ID, MEET_SCRIBE_GOOGLE_CLIENT_SECRET    built-in Google registration (optional;
+#                                                                     both or neither)
 # Variables (same page > Variables) — Windows code signing is enabled only when all three are set:
 #   AZURE_SIGNING_ENDPOINT  e.g. https://eus.codesigning.azure.net
 #   AZURE_SIGNING_ACCOUNT   Artifact Signing account name
 #   AZURE_SIGNING_PROFILE   certificate profile name
+# Variable (same page > Variables) for the built-in Google registration:
+#   MEET_SCRIBE_GOOGLE_VERIFIED  1 once Google has verified the app
 name: release
 on:
   push:
@@ -70,7 +75,14 @@ jobs:
         with: { workspaces: src-tauri }
 
       - run: pnpm install --frozen-lockfile
+      # The only step that gets the built-in app registrations: they are compiled into the core.
+      # Never cache or upload build/, which holds them after this step.
       - run: pnpm build:sidecar
+        env:
+          MEET_SCRIBE_MS_CLIENT_ID: ${{ secrets.MEET_SCRIBE_MS_CLIENT_ID }}
+          MEET_SCRIBE_GOOGLE_CLIENT_ID: ${{ secrets.MEET_SCRIBE_GOOGLE_CLIENT_ID }}
+          MEET_SCRIBE_GOOGLE_CLIENT_SECRET: ${{ secrets.MEET_SCRIBE_GOOGLE_CLIENT_SECRET }}
+          MEET_SCRIBE_GOOGLE_VERIFIED: ${{ vars.MEET_SCRIBE_GOOGLE_VERIFIED }}
 
       - name: Build config args (+ Windows code signing when configured)
         id: cfg
