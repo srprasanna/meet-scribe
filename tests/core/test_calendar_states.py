@@ -94,3 +94,7 @@ def test_a_builtin_registration_has_its_own_admin_and_reconnect_texts(state: Acc
     assert state_text(state, "builtin") == BUILTIN_TEXTS.get(state, STATE_TEXT[state])
     if state is not AccountState.NEEDS_RECONNECT:
         assert state_text(state, "builtin", builtin_missing=True) == state_text(state, "builtin")
+
+
+def test_a_full_registration_is_not_a_state_the_user_can_fix_by_reconnecting() -> None:
+    assert state_for(VendorProblem.USER_CAP_REACHED) is AccountState.UNREACHABLE

@@ -20,6 +20,7 @@ from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
 from scribe.core.calendar_accounts import (
     AccountView,
     CalendarAccountService,
+    MaskedRegistration,
     SignInSession,
     SignInStatus,
     UnknownAccount,
@@ -1320,3 +1321,21 @@ def test_a_builtin_account_to_reconnect_says_when_the_build_has_no_registration(
     h.store.set_state(account.id, AccountState.NEEDS_RECONNECT, NOW)
     (view,) = h.service().accounts()
     assert view.state_text == expected
+
+
+def test_a_builtin_account_is_shown_blank_and_its_vault_secret_is_never_read(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness(db)
+    account_id = connect_microsoft(h, h.service())
+    h.secrets.save_client_secret(account_id, "fake-leftover-secret")
+
+    def refuse(_account_id: str) -> str | None:
+        raise AssertionError("the vault must not be read for a built-in account")
+
+    monkeypatch.setattr(h.secrets, "client_secret", refuse)
+    service = h.service()
+
+    blank = MaskedRegistration(client_id="", authority=None, client_secret=None)
+    assert service.masked_registrations()[account_id] == blank
+    assert service.masked_registration(account_id) == blank

@@ -157,3 +157,16 @@ def test_the_verified_flag_is_read_from_the_generated_module(
     held = BuiltinRegistrations.load(env, Redactor())
 
     assert held.warns_unverified("google") is warns
+
+
+def test_load_falls_back_to_the_process_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, VALUES_MODULE, None)  # not a build with values
+    for name, value in FAKE_BUILTIN_ENV.items():
+        monkeypatch.setenv(name, value)
+
+    builtins = BuiltinRegistrations.load(redactor=Redactor())
+
+    google = builtins.for_vendor("google")
+    assert google is not None and google.values["client_id"] == FAKE_GOOGLE_CLIENT_ID
+    microsoft = builtins.for_vendor("microsoft")
+    assert microsoft is not None and microsoft.values["client_id"] == FAKE_MS_CLIENT_ID

@@ -158,7 +158,7 @@ class SignInStart(BaseModel):
     vendor_id: str
     values: Annotated[dict[str, SecretStr], Field(default_factory=dict), hide_keys]
     """The app registration values by field id. A blank value is no value."""
-    use_own_registration: bool = False
+    use_own_registration: StrictBool = False
     """Sign in with the values given instead of the built-in registration, which takes none."""
 
 

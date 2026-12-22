@@ -132,10 +132,12 @@ class AccountWriter:
         """
         previous_secret = self._secrets.client_secret(existing.id)
         previous = self._secrets.tokens(existing.id)
-        refresh = tokens.refresh_token or (previous.refresh_token if previous else None)
+        client_id, authority, client_secret = _stored_registration(session)
+        # A refresh token works only with the registration that was given it.
+        same = (existing.registration_source, existing.client_id) == (session.source, client_id)
+        refresh = tokens.refresh_token or (previous.refresh_token if previous and same else None)
         if not refresh:
             raise SignInFailed("sign_in_failed")
-        client_id, authority, client_secret = _stored_registration(session)
         try:
             self.write_secrets(existing.id, client_secret, tokens, refresh)
             self._store.set_signed_in(

@@ -1,6 +1,7 @@
 """What `AccountWriter` stores for a signed-in account, over a real store and vault."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, cast
@@ -8,12 +9,13 @@ from typing import Literal, cast
 import pytest
 
 from scribe.core.calendar_account_writes import AccountWriter
-from scribe.core.calendar_sign_in import PendingSignIn, SignInProvider
+from scribe.core.calendar_sign_in import PendingSignIn, SignInFailed, SignInProvider
 from scribe.core.calendar_types import AccountRecord, TokenResponse
 from scribe.core.ports import RedirectListener, StoreAccessFailed, StoreError
 from scribe.core.registry import Registration
 from scribe.logs.redact import Redactor
 from scribe.providers.calendar.google import GOOGLE
+from scribe.providers.calendar.microsoft import MICROSOFT
 from scribe.secrets.account_secrets import VaultAccountSecrets
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.calendar import CalendarStore
@@ -165,3 +167,109 @@ def test_a_failed_vault_write_leaves_nothing(
     assert not any("calendar/" in name for name in h.backend.items)
     assert OWN_SECRET not in "".join(h.backend.items.values())
     assert_no_builtin_value(h.backend)
+
+
+def without_refresh(label: str) -> TokenResponse:
+    return TokenResponse(
+        access_token=f"fake-access-{label}",
+        refresh_token=None,
+        expires_at=NOW + timedelta(hours=1),
+    )
+
+
+@pytest.mark.parametrize("source", ["own", "builtin"])
+def test_the_same_registration_keeps_the_refresh_token_when_none_is_sent(
+    store: CalendarStore, source: Literal["own", "builtin"]
+) -> None:
+    h = Harness(store)
+    existing = h.add(source)
+
+    account = h.writer.replace(pending(source), existing, without_refresh("second"))
+
+    stored = h.secrets.tokens(account.id)
+    assert stored is not None
+    assert (stored.access_token, stored.refresh_token) == (
+        "fake-access-second",
+        "fake-refresh-first",
+    )
+
+
+@pytest.mark.parametrize(("before", "after"), [("own", "builtin"), ("builtin", "own")])
+def test_another_registration_source_does_not_keep_the_refresh_token(
+    store: CalendarStore,
+    before: Literal["own", "builtin"],
+    after: Literal["own", "builtin"],
+) -> None:
+    h = Harness(store)
+    existing = h.add(before)
+    items = dict(h.backend.items)
+
+    with pytest.raises(SignInFailed):
+        h.writer.replace(pending(after), existing, without_refresh("second"))
+
+    assert h.backend.items == items
+    assert store.get_account(existing.id) == existing
+
+
+def test_another_client_id_does_not_keep_the_refresh_token(store: CalendarStore) -> None:
+    h = Harness(store)
+    existing = h.add("own")
+    other = replace(pending("own"), registration=Registration({"client_id": "fake-other-client"}))
+
+    with pytest.raises(SignInFailed):
+        h.writer.replace(other, existing, without_refresh("second"))
+
+    assert store.get_account(existing.id) == existing
+
+
+def test_builtin_reconnects_to_builtin_and_still_holds_no_builtin_value(
+    store: CalendarStore,
+) -> None:
+    h = Harness(store)
+    existing = h.add("builtin")
+
+    account = h.writer.replace(pending("builtin"), existing, tokens("second"))
+
+    assert_row(account, "builtin", "")
+    assert h.secrets.client_secret(account.id) is None
+    stored = h.secrets.tokens(account.id)
+    assert stored is not None and stored.refresh_token == "fake-refresh-second"
+    assert_no_builtin_value(h.backend)
+
+
+def test_a_failed_switch_from_builtin_to_own_leaves_the_builtin_account(
+    store: CalendarStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = Harness(store)
+    existing = h.add("builtin")
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("no write")
+
+    monkeypatch.setattr(store, "set_signed_in", fail)
+
+    with pytest.raises(RuntimeError):
+        h.writer.replace(pending("own"), existing, tokens("second"))
+
+    assert h.secrets.client_secret(existing.id) is None
+    assert OWN_SECRET not in "".join(h.backend.items.values())
+    stored = h.secrets.tokens(existing.id)
+    assert stored is not None and stored.refresh_token == "fake-refresh-first"
+    assert store.get_account(existing.id) == existing
+
+
+def test_an_own_microsoft_authority_is_kept(store: CalendarStore) -> None:
+    h = Harness(store)
+    session = replace(
+        pending("own"),
+        vendor=MICROSOFT,
+        registration=Registration(
+            {"client_id": OWN_CLIENT_ID, "authority": "contoso.example.invalid"}
+        ),
+    )
+    existing = h.writer.add(session, ADDRESS, "A Person", tokens("first"))
+    assert existing is not None and existing.authority == "contoso.example.invalid"
+
+    account = h.writer.replace(session, existing, tokens("second"))
+
+    assert account.authority == "contoso.example.invalid"

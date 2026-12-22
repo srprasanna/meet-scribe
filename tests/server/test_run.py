@@ -261,4 +261,5 @@ def test_build_services_gives_sign_in_the_builtin_registrations_of_its_environme
         )
     finally:
         services.calendar_accounts.close()
+    assert opener.urls == [session.url]
     assert parse_qs(urlsplit(session.url).query)["client_id"] == [FAKE_MS_CLIENT_ID]

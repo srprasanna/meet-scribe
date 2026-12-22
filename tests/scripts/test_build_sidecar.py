@@ -1,6 +1,7 @@
 """The sidecar build writes the built-in registration values into the frozen core only."""
 
 import importlib.util
+import signal
 import subprocess
 from pathlib import Path
 
@@ -41,10 +42,15 @@ class FakePyInstaller:
         self.args: list[str] = []
         self.seen: str | None = None
         self.fails = False
+        self.signal: int | None = None
 
     def __call__(self, args: list[str], **kwargs: object) -> None:
         self.args = args
         self.seen = self.module.read_text(encoding="utf-8") if self.module.exists() else None
+        if self.signal is not None:
+            # Without a handler the signal would end the test run itself.
+            assert callable(signal.getsignal(self.signal))
+            signal.raise_signal(self.signal)
         if self.fails:
             raise subprocess.CalledProcessError(1, "PyInstaller")
 
@@ -126,6 +132,36 @@ def test_half_a_google_registration_stops_the_build(
     assert not any(value in message for value in FAKE_VALUES)
     assert not pyinstaller.args
     assert not pyinstaller.module.exists()
+
+
+def test_a_stale_module_goes_when_half_a_google_registration_stops_the_build(
+    pyinstaller: FakePyInstaller,
+) -> None:
+    pyinstaller.module.write_text("stale = 1\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        build_sidecar.main({GOOGLE_CLIENT_ID: FAKE_GOOGLE_CLIENT_ID})
+
+    assert not pyinstaller.module.exists()
+
+
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_the_module_is_removed_when_the_build_is_told_to_stop(
+    pyinstaller: FakePyInstaller, name: str
+) -> None:
+    number = getattr(signal, name, None)
+    if number is None:
+        pytest.skip(f"no {name} here")
+    before = signal.getsignal(number)
+    pyinstaller.signal = number
+
+    with pytest.raises(SystemExit) as stopped:
+        build_sidecar.main(FAKE_BUILTIN_ENV)
+
+    assert stopped.value.code == 128 + number
+    assert pyinstaller.seen is not None
+    assert not pyinstaller.module.exists()
+    assert signal.getsignal(number) == before
 
 
 def test_quotes_and_backslashes_survive() -> None:

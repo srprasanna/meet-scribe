@@ -6,6 +6,7 @@ client secret, the vendor's error text, the authorization code), and every log r
 or above for those and the user's address and the sign-in URL.
 """
 
+import base64
 import json
 import logging
 from collections.abc import Callable, Iterator
@@ -84,6 +85,7 @@ class Vendor:
     name: str = "Example Person"
     token_error: str | None = None
     calendars_error: tuple[int, str] | None = None
+    id_token: str | None = None  # Google says who signed in here
     calendars: list[dict[str, Any]] = field(
         default_factory=lambda: [
             {"id": "cal-1", "name": "Work", "primary": True},
@@ -104,6 +106,8 @@ class Vendor:
                 "refresh_token": SECRET_REFRESH,
                 "expires_in": 3600,
             }
+            if self.id_token is not None:
+                body["id_token"] = self.id_token
             return httpx2.Response(200, json=body)
         if path == "/v1.0/me":
             return httpx2.Response(200, json={"mail": self.address, "displayName": self.name})
@@ -1104,4 +1108,76 @@ def test_the_new_paths_require_the_token(w: World, method: str, path: str) -> No
         method, path, headers={"Authorization": ""}, json={"vendor_id": "microsoft"}
     )
     assert response.status_code == 401
+    assert w.listeners == []
+
+
+def connect_builtin_google(w: World) -> str:
+    claims = json.dumps({"email": ADDRESS, "name": "Example Person"}).encode()
+    payload = base64.urlsafe_b64encode(claims).decode().rstrip("=")
+    w.vendor.id_token = f"header.{payload}.signature"
+    status = w.finish(w.post_start({"vendor_id": GOOGLE.id}))
+    assert status["state"] == "done", status
+    return status["account_id"]
+
+
+@pytest.mark.parametrize(
+    ("vendor_id", "error", "expected_code"),
+    [
+        ("microsoft", {"error": "invalid_grant", "error_codes": [65001]}, "admin_approval_needed"),
+        (
+            "google",
+            {"error": "access_denied", "error_description": "The user cap has been reached."},
+            "registration_full",
+        ),
+    ],
+)
+def test_a_builtin_sign_in_that_fails_at_the_code_exchange_has_the_builtin_text(
+    w: World,
+    monkeypatch: pytest.MonkeyPatch,
+    vendor_id: str,
+    error: dict[str, Any],
+    expected_code: str,
+) -> None:
+    def refuse(_vendor: Vendor, _request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json=error)
+
+    monkeypatch.setattr(Vendor, "__call__", refuse)
+    started = w.post_start({"vendor_id": vendor_id})
+
+    status = w.finish(started)
+
+    assert status["code"] == expected_code
+    if expected_code == "admin_approval_needed":
+        assert status["detail"] == state_text(AccountState.ADMIN_APPROVAL_NEEDED, "builtin")
+    else:
+        assert "shared Google registration is full" in status["detail"]
+
+
+def test_a_builtin_google_account_is_listed_without_any_builtin_value(w: World) -> None:
+    account_id = connect_builtin_google(w)
+    (account,) = w.client.get("/calendar/accounts").json()["accounts"]
+    assert (account["id"], account["vendor_id"]) == (account_id, "google")
+    assert account["registration"] == {"client_id": "", "authority": None, "client_secret": None}
+    response = w.client.get("/calendar/accounts")
+    assert not any(value in response.text for value in BUILTIN_VALUES)
+
+
+def test_a_builtin_reconnect_response_holds_no_builtin_secret(w: World) -> None:
+    account_id = connect_builtin_google(w)
+    response = w.client.post(f"/calendar/accounts/{account_id}/reconnect")
+    assert response.status_code == 200, response.text
+    assert FAKE_GOOGLE_CLIENT_ID in response.json()["url"]
+    assert FAKE_GOOGLE_SECRET not in response.text
+
+
+# Each would start a sign-in if it were read as the boolean it resembles.
+@pytest.mark.parametrize(("value", "values"), [("true", VALUES), (1, VALUES), ("no", {})])
+def test_use_own_registration_must_be_a_boolean(
+    w: World, value: object, values: dict[str, str]
+) -> None:
+    response = w.client.post(
+        "/calendar/sign-ins",
+        json={"vendor_id": "microsoft", "values": values, "use_own_registration": value},
+    )
+    assert response.status_code == 422
     assert w.listeners == []

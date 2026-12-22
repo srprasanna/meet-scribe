@@ -48,7 +48,7 @@ class OAuthSignIn:
 
     scopes: tuple[str, ...]
     registration: tuple[CredentialField, ...]
-    builtin: bool = False  # Meet Scribe has its own registration design for this vendor
+    builtin: bool = False  # Meet Scribe can supply its own app registration for this vendor
 
 
 @dataclass(frozen=True)

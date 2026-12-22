@@ -185,6 +185,9 @@ class MaskedRegistration:
     client_secret: str | None
 
 
+_BLANK_REGISTRATION = MaskedRegistration(client_id="", authority=None, client_secret=None)
+
+
 class SignInUnavailable(Exception):
     """A sign-in could not be started on this computer (its loopback address could not be
     opened, or the vendor's address could not be built). Nothing was started or opened. The
@@ -383,10 +386,14 @@ class CalendarAccountService:
         self._sign_ins.close()
 
     def masked_registration(self, account_id: str) -> MaskedRegistration:
-        """The account's client ID and authority as stored; whether it has a client secret."""
+        """The account's client ID and authority as stored; whether it has a client secret.
+        Blank for a built-in account, whose secrets are not read (design D4).
+        """
         account = self._store.get_account(account_id)
         if account is None:
             raise UnknownAccount
+        if account.registration_source == "builtin":
+            return _BLANK_REGISTRATION
         stored = self._secrets.client_secret(account.id)
         return MaskedRegistration(
             client_id=account.client_id,
@@ -402,6 +409,9 @@ class CalendarAccountService:
         masked: dict[str, MaskedRegistration] = {}
         closed = False
         for account in self._store.list_accounts():
+            if account.registration_source == "builtin":
+                masked[account.id] = _BLANK_REGISTRATION
+                continue
             stored: str | None = None
             if not closed:
                 try:

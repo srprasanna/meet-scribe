@@ -305,12 +305,28 @@ def test_a_builtin_account_refreshes_with_the_holders_values(builtin_case: Contr
 def test_an_own_account_keeps_its_registration_when_there_is_a_builtin_one(
     builtin_case: ContractCase,
 ) -> None:
-    provider, recorder, account, _ = _build(
-        builtin_case, "calendars", expired=True, builtins=fake_builtins()
+    recorder = Recorder(builtin_case.transport("calendars"))
+    secrets = provider_secrets(expired=True)
+    secrets.secrets[ACCOUNT_ID] = "fake-own-secret"
+    provider = builtin_case.make(
+        httpx2.Client(transport=recorder),
+        secrets,
+        lambda: NOW,
+        lambda _: None,
+        builtins=fake_builtins(),
     )
+    _, _, account, _ = _build(builtin_case, "calendars")
+    microsoft = builtin_case.declaration.id == "microsoft"
+    if microsoft:
+        account = account.model_copy(update={"authority": "contoso.example.invalid"})
     provider.list_calendars(account)
-    _, body = _token_post(recorder)
+    path, body = _token_post(recorder)
     assert body["client_id"] == [builtin_case.registration.values["client_id"]]
+    if microsoft:
+        assert path.startswith("/contoso.example.invalid/")
+        assert FAKE_GOOGLE_SECRET not in body.get("client_secret", [])
+    else:
+        assert body["client_secret"] == ["fake-own-secret"]
 
 
 @pytest.mark.parametrize("holder", [fake_builtins({}), None], ids=["empty", "none"])

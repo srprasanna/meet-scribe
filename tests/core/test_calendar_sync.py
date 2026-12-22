@@ -20,6 +20,7 @@ import httpx2
 import pytest
 
 from scribe.core.calendar_accounts import CalendarAccountService
+from scribe.core.calendar_states import BUILTIN_MISSING_TEXT
 from scribe.core.calendar_sync import (
     MAX_RETRY_DELAY,
     PRUNE_AFTER,
@@ -34,6 +35,7 @@ from scribe.core.calendar_types import (
     MeetingRecord,
     RemindState,
     SourceEvent,
+    StoredTokens,
     SyncResult,
     VendorProblem,
     WatchedCalendar,
@@ -41,6 +43,7 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.ports import CredentialsRejected, VendorFailed, VendorUnreachable
 from scribe.core.registry import ProviderRegistry, VendorDeclaration
+from scribe.providers.calendar.microsoft import MICROSOFT
 from scribe.storage.database import Database
 from tests.core.calendar_helpers import (
     FAKE,
@@ -62,6 +65,7 @@ from tests.core.test_calendar_accounts_manage import (
     vault_names,
 )
 from tests.core.test_calendar_accounts_signin import NOW, Harness
+from tests.fakes.builtins import fake_builtins
 from tests.fakes.calendar_vendor import fake_calendar_declaration
 from tests.storage.helpers import opened
 
@@ -1028,3 +1032,30 @@ def test_accounts_are_tried_least_recently_tried_first(w: World) -> None:
     w.sync.sync_all()
 
     assert [c.account_id for c in w.script.calls] == [first, second, first]
+
+
+def test_a_builtin_account_without_a_holder_value_needs_reconnect_through_sync_and_listing(
+    db: Database,
+) -> None:
+    h = Harness(db, builtins=fake_builtins({}))
+    account = h.store.add_account(
+        vendor_id="microsoft",
+        address="person@example.com",
+        display_name="Person",
+        client_id="",
+        authority=None,
+        registration_source="builtin",
+        now=NOW - timedelta(days=1),
+    )
+    h.store.replace_calendars(account.id, [CalendarInfo("cal-1", "cal-1", True)])
+    h.store.set_watched(account.id, ["cal-1"])
+    h.secrets.save_tokens(account.id, StoredTokens("old-access", "old-refresh", NOW))
+    w = make_world(h, make_provider=h.make_provider, vendors=(MICROSOFT,))
+
+    report = w.sync.sync_all()
+
+    assert report.accounts_failed == 1
+    assert state(w, account.id) is AccountState.NEEDS_RECONNECT
+    assert h.vendor.requests == []
+    (view,) = w.accounts.accounts()
+    assert view.state_text == BUILTIN_MISSING_TEXT
