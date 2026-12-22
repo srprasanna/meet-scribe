@@ -38,7 +38,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 
 - [x] 6.1 `scripts/build_sidecar.py`: read the variables, write `src/scribe/_builtin_values.py` before PyInstaller, delete in `finally`, fail on a partly set vendor, never print values; add the file to `.gitignore`. Verify: `tests/scripts/test_build_sidecar.py` for the write/clean/partial/none paths with PyInstaller stubbed.
 - [x] 6.2 Release workflow passes the three secrets to the sidecar build step only. Verify: workflow diff review; a release dry run on a branch shows the build message about built-in registrations and no value in the log (GitHub masks secrets; check anyway).
-- [ ] 6.3 A packaged-build smoke check: build locally with fake values, start the core, `GET` the vendor list shows `builtin_registration: true`, and grep the response and log for the fake values finds none. Verify: command output recorded in the PR.
+- [x] 6.3 A packaged-build smoke check: build locally with fake values, start the core, `GET` the vendor list shows `builtin_registration: true`, and grep the response and log for the fake values finds none. Verify: command output recorded in the PR.
 
 ## 7. Docs
 
