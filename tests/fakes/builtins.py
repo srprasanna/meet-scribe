@@ -23,6 +23,8 @@ FAKE_BUILTIN_ENV: Mapping[str, str] = MappingProxyType(
 )
 
 
-def fake_builtins(env: Mapping[str, str] = FAKE_BUILTIN_ENV) -> BuiltinRegistrations:
-    """A holder of `env`'s values, with a redactor of its own."""
-    return BuiltinRegistrations(env, Redactor())
+def fake_builtins(
+    env: Mapping[str, str] = FAKE_BUILTIN_ENV, redactor: Redactor | None = None
+) -> BuiltinRegistrations:
+    """A holder of `env`'s values, with `redactor` or one of its own."""
+    return BuiltinRegistrations(env, redactor or Redactor())

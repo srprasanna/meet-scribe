@@ -24,7 +24,7 @@ Plan file: `docs/plans/2026-12-21-add-builtin-calendar-registrations.md` (writte
 
 - [x] 4.1 Vendor info `builtin_registration` reflects the holder; connect request gains `use_own_registration`; account info gains `registration_source`; built-in request carrying registration values is a 422. Verify: `tests/server/test_calendar_routes.py`; vendor list and account list responses contain no built-in value (assert against a known fake value); token required on the new paths.
 - [x] 4.2 Run `pnpm gen:api` and commit `ui/src/api/schema.d.ts`. Verify: `pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts`.
-- [ ] 4.3 Diagnostics bundle: add a test that builds a bundle with the holder loaded and asserts no built-in value appears. Verify: `tests/diagnostics/`.
+- [x] 4.3 Diagnostics bundle: add a test that builds a bundle with the holder loaded and asserts no built-in value appears. Verify: `tests/diagnostics/`.
 
 ## 5. UI (Chakra, TanStack Query, per CLAUDE.md)
 
