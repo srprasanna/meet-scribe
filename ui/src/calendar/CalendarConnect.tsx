@@ -36,6 +36,8 @@ export default function CalendarConnect({
   const closeSignIn = useSignInStore((s) => s.close)
   const [vendorId, setVendorId] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  // Whether "use my own app registration" is open for the chosen vendor.
+  const [ownOpen, setOwnOpen] = useState(false)
   // The sign-in address lives here while its dialog is open, and nowhere else.
   const [launch, setLaunch] = useState<Launch | null>(null)
 
@@ -100,6 +102,7 @@ export default function CalendarConnect({
                     items={list.map((v) => ({ value: v.id, label: v.name }))}
                     onChange={(event) => {
                       setProblem(null)
+                      setOwnOpen(false)
                       setVendorId(event.target.value)
                     }}
                   />
@@ -110,10 +113,12 @@ export default function CalendarConnect({
                 vendor={vendor}
                 busy={start.isPending}
                 error={problem}
-                onSubmit={(values) => {
+                ownOpen={ownOpen}
+                onOwnOpenChange={setOwnOpen}
+                onSubmit={({ useOwn, values }) => {
                   setProblem(null)
                   start
-                    .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: true })
+                    .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: useOwn })
                     .then(began, (error: unknown) => setProblem(messageOf(error)))
                 }}
               />

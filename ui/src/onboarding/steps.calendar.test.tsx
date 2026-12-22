@@ -55,6 +55,9 @@ describe('calendar accounts step', () => {
     const { done } = show('calendar-accounts', core)
     expect(await screen.findByText('No calendar accounts are connected yet.')).toBeInTheDocument()
     expect(core.made('POST', '/calendar/sign-ins')).toEqual([])
+    expect(
+      screen.getByText(/Each account signs in with Meet Scribe's registration, or with your own if you choose\./),
+    ).toBeInTheDocument()
     expect(useSignInStore.getState().sessionId).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     expect(done).not.toHaveBeenCalled()

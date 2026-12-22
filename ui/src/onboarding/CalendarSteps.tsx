@@ -25,8 +25,8 @@ export function CalendarAccountsStep({ done }: StepProps) {
       </Heading>
       <Text>
         Meet Scribe can read your calendar (read-only) to show your meetings and remind you before they start. It
-        does not record anything. Each account uses your own app registration. You can skip this and do it later in
-        Settings.
+        does not record anything. Each account signs in with Meet Scribe's registration, or with your own if you
+        choose. You can skip this and do it later in Settings.
       </Text>
       <CalendarConnect choices={false} headingAs="h4" />
       {!connected && <Text>Connect an account to continue, or skip this step.</Text>}
