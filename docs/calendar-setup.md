@@ -6,7 +6,7 @@ You can instead use an app registration that you create in your own Microsoft or
 
 ## What leaves the machine
 
-Only requests to Microsoft (sign-in endpoints and Microsoft Graph) and to Google (sign-in endpoints and the Google Calendar API), made by your own computer under your own accounts. There is no Meet Scribe server. The requests carry your OAuth tokens and ask for calendar events (title, time, organiser, attendees' response, join link) and the signed-in account's name and email. Event data is stored only in the local database.
+Only requests to Microsoft (sign-in endpoints and Microsoft Graph) and to Google (sign-in endpoints and the Google Calendar API), made by your own computer under your own accounts. There is no Meet Scribe server. The requests carry your OAuth tokens and ask for calendar events and the signed-in account's name and email. Microsoft and Google send each event as a whole; Meet Scribe uses its title, time, organiser, your own response and join link. Event data is stored only in the local database.
 
 Each account signs in with one app registration, which is how Microsoft or Google knows which app is asking:
 

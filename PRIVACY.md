@@ -8,7 +8,7 @@ In short: your calendar data is kept on your own computer, there is no Meet Scri
 
 Only from accounts you connect:
 
-- **The account:** its email address and, where the vendor gives one, its name.
+- **The account:** its email address and, where the vendor gives one, its name. Microsoft answers this with your basic profile, which can hold more (such as a job title or phone number); only the address and name are used.
 - **The calendar list:** the name and identifier of each calendar, and which one is the primary calendar. At first only the primary calendar is watched; you choose the others.
 - **Events in watched calendars:** Meet Scribe asks for the events of the next 14 days, and afterwards for what changed. It uses each event's title, time, organiser (name and address), your attendance response, and join link.
 
@@ -16,14 +16,14 @@ Microsoft and Google send each event as a whole, so the reply can also hold deta
 
 ## Where it is kept
 
-Only on your device. There is no Meet Scribe server, and your calendar data and tokens are never sent to the developer.
+On your device (the one exception, on some Windows work accounts, is noted below). There is no Meet Scribe server, and your calendar data and tokens are never sent to the developer.
 
-- A database in the app's data folder for your user account holds each account's address, name, state and registration choice, the calendar list, and the upcoming meetings: title, start and end time, organiser name and address, join link and meeting platform, the event identifiers used to keep it up to date, and your reminder and recording choices. All-day, declined and cancelled events are not kept.
+- A database in the app's data folder for your user account holds each account's address, name, state and registration choice, the calendar list, and upcoming and recently ended meetings (up to 7 days after they end): title, start and end time, organiser name and address, join link and meeting platform, the event identifiers used to keep it up to date, and your reminder and recording choices. All-day, declined and cancelled events are not kept.
 - A reminder rule you create for an organiser or a meeting series stores that organiser's address or the series identifier.
-- Sign-in tokens, and the client secret of your own Google registration, are kept in your operating system's credential store (keyring), not in the database, a config file or a log.
+- Sign-in tokens, and the client secret of your own Google registration, are kept in your operating system's credential store (keyring), not in the database, a config file or a log. On Windows, if you sign in with a domain account and your organisation roams credentials, Windows may copy these entries to your other computers.
 - The database is **not encrypted** by Meet Scribe. Anyone who can read your user account's files can read it.
 - Reminders show the meeting title in your operating system's notifications, which your system may keep in its notification history.
-- Logs stay on your computer and are removed after about 14 days. Meet Scribe is designed to keep tokens, secrets and meeting titles out of them. A diagnostics bundle is a file you choose to save; the app does not send it.
+- Logs stay on your computer. A log file is removed about 14 days after it was last written to, or sooner if logs grow too large; the file in use can hold older entries. Meet Scribe is designed to keep tokens, secrets and meeting titles out of them. A diagnostics bundle is a file you choose to save; the app does not send it.
 
 ## Nothing is written to a calendar
 
@@ -61,7 +61,8 @@ Each account signs in with one app registration, which is how the vendor knows w
 
 - **Remove one account:** in Settings, Calendars, choose **Remove** on the account. This deletes its tokens and client secret from the keyring, and the account, its calendar list and its meetings from the database. A meeting that another connected account also has is kept. Reminder rules you created stay until you delete them.
 - **Delete everything:** in Settings, Data, choose **Delete all data**. This deletes the database, files, logs and stored credentials. If something cannot be deleted, the app says what remains.
-- **Copies:** backups you save yourself hold your calendar data (not your tokens), and **Delete all data** does not touch those you saved outside the data folder; delete them yourself. Before an upgrade changes the database, the app keeps a copy of it in the data folder, and **Delete all data** removes that copy. If you restore a backup over a damaged database, the damaged one is also kept in the data folder until **Delete all data**.
+- **Copies:** backups you save yourself hold your calendar data (not your tokens). Restoring one made before you removed an account brings the account and its meetings back (its tokens stay deleted). **Delete all data** does not touch backups you saved outside the data folder; delete them yourself. Before an upgrade changes the database, the app keeps a copy of it in the data folder, and **Delete all data** removes that copy. If you restore a backup over a damaged database, the damaged one is also kept in the data folder until **Delete all data**.
+- **Before uninstalling:** use **Delete all data** first. Uninstalling does not remove the keyring entries and may leave the data folder behind.
 - **Revoke access at the vendor:** removing an account deletes Meet Scribe's copy of the sign-in but does not tell Microsoft or Google. To revoke the permission, use:
   - Microsoft personal account: <https://account.live.com/consent/Manage>
   - Microsoft work or school account: <https://myapps.microsoft.com> (if an administrator approved the app, ask them)
