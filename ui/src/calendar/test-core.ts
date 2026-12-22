@@ -16,6 +16,7 @@ export type Call = { method: string; path: string; body: unknown }
 export function fakeCalendarCore() {
   const core = {
     accounts: [] as Account[],
+    vendors: [microsoft, google],
     calendars: [
       { id: 'c-primary', name: 'Calendar', primary: true, watched: false },
       { id: 'c-team', name: 'Team', primary: false, watched: false },
@@ -42,7 +43,7 @@ export function fakeCalendarCore() {
     const body: unknown = text ? JSON.parse(text) : undefined
     if (request.method !== 'GET') core.calls.push({ method: request.method, path, body })
     else core.calls.push({ method: 'GET', path, body: undefined })
-    if (path === '/calendar/vendors') return Response.json({ vendors: [microsoft, google] })
+    if (path === '/calendar/vendors') return Response.json({ vendors: core.vendors })
     if (path === '/calendar/accounts') return Response.json({ accounts: core.accounts })
     if (path === '/calendar/accounts/a1/calendars') {
       if (request.method === 'PUT') {
@@ -57,8 +58,17 @@ export function fakeCalendarCore() {
       }
       return Response.json({ id: 's1', url: SIGN_IN_URL, opened: core.signInOpened })
     }
+    if (path === '/calendar/accounts/a1/reconnect') {
+      return Response.json({ id: 's1', url: SIGN_IN_URL, opened: core.signInOpened })
+    }
     if (path === '/calendar/sign-ins/s1') {
-      if (request.method === 'DELETE') return new Response(null, { status: 204 })
+      if (request.method === 'DELETE') {
+        // As the core does: a waiting sign-in becomes cancelled, one that ended stays as it ended.
+        if (core.signIn.state === 'waiting') {
+          core.signIn = { state: 'cancelled', code: 'sign_in_cancelled', detail: null, account_id: null }
+        }
+        return new Response(null, { status: 204 })
+      }
       if (core.signIn.state === 'done' && core.accounts.length === 0) core.connect()
       return Response.json(core.signIn)
     }

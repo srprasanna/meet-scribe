@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Banner } from '../components/Banner'
+import GoogleSignInHelp from './GoogleSignInHelp'
 import { useCancelSignIn, useSignInStatus } from './queries'
 import SetupGuideButton from './SetupGuideButton'
 import StateAlert, { type AccountState } from './StateAlert'
@@ -80,7 +81,8 @@ function failureOf(code: string | null, detail: string | null): Failure {
 
 /**
  * The sign-in in progress (its id is in `useSignInStore`): waiting with Cancel and, when the
- * browser did not open, the address to copy; then success or a failure in fixed words.
+ * browser did not open, the address to copy; then success or a failure in fixed words. A built-in
+ * Google sign-in that has not returned also offers help, and stays open when cancelled.
  */
 export default function SignInDialog({
   launch,
@@ -106,6 +108,19 @@ export default function SignInDialog({
     void cancel.mutateAsync(sessionId).then(onClose, onClose)
   }
   const failure = state === 'failed' || state === 'cancelled' ? failureOf(status.data?.code ?? null, status.data?.detail ?? null) : null
+  const notReturned =
+    waiting || state === 'cancelled' || (state === 'failed' && status.data?.code === 'sign_in_timeout')
+  const googleHelp = notReturned && launch?.vendorId === 'google' && launch.builtin && onUseOwn !== undefined
+  // With the help showing, Cancel keeps the dialog: the next status is `cancelled`, with the help.
+  const cancelWaiting = () => {
+    if (googleHelp) void cancel.mutateAsync(sessionId).catch(onClose)
+    else stopWaiting()
+  }
+  const leaveForOwn = () => {
+    if (!onUseOwn) return
+    if (waiting) void cancel.mutateAsync(sessionId).then(onUseOwn, onUseOwn)
+    else onUseOwn()
+  }
 
   return (
     <DialogRoot
@@ -114,7 +129,7 @@ export default function SignInDialog({
       closeOnInteractOutside={false}
       initialFocusEl={() => cancelRef.current}
       onOpenChange={(event) => {
-        if (!event.open) (waiting || unreadable ? stopWaiting : onClose)()
+        if (!event.open) (waiting ? cancelWaiting : unreadable ? stopWaiting : onClose)()
       }}
     >
       <DialogContent>
@@ -167,11 +182,12 @@ export default function SignInDialog({
                 Use my own app registration
               </Button>
             )}
+            {googleHelp && <GoogleSignInHelp onUseOwn={leaveForOwn} />}
           </Stack>
         </DialogBody>
         <DialogFooter>
           {waiting ? (
-            <Button type="button" autoFocus ref={cancelRef} onClick={stopWaiting}>
+            <Button type="button" autoFocus ref={cancelRef} onClick={cancelWaiting}>
               Cancel
             </Button>
           ) : unreadable && state === 'waiting' ? (

@@ -121,6 +121,7 @@ export function useStartSignIn() {
 
 export function useCancelSignIn() {
   const core = useCore()
+  const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (signInId: string) =>
       orThrow(
@@ -128,6 +129,10 @@ export function useCancelSignIn() {
           params: { path: { sign_in_id: signInId } },
         }),
       ),
+    // A dialog that stays open reads `cancelled` at once. Not awaited: one that closes must not wait for it.
+    onSuccess: (_data, signInId) => {
+      void queryClient.invalidateQueries({ queryKey: ['calendar', 'sign-ins', signInId] })
+    },
   })
 }
 
