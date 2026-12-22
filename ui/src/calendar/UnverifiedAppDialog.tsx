@@ -1,5 +1,5 @@
 import { Button, HStack } from '@chakra-ui/react'
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import {
   DialogBody,
   DialogContent,
@@ -13,12 +13,16 @@ import {
 /** Says what Google may show for an unverified registration, before anything is sent. */
 export default function UnverifiedAppDialog({ onCancel, onContinue }: { onCancel: () => void; onContinue: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null)
+  // Read while first rendering, before Cancel takes the focus. The dialog's own record of what had
+  // the focus is made after that, so without this the focus would be lost when it closes.
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null))
   return (
     <DialogRoot
       open
       lazyMount
       closeOnInteractOutside={false}
       initialFocusEl={() => cancelRef.current}
+      finalFocusEl={() => opener}
       onOpenChange={(event) => !event.open && onCancel()}
     >
       <DialogContent>

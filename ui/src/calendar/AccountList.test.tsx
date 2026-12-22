@@ -82,8 +82,7 @@ describe('listing', () => {
   })
 
   it('falls back to the vendor id when the vendors are not known', () => {
-    onUseOwn = vi.fn<(vendorId: string) => void>()
-  vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
+    vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
     list(account({ vendor_id: 'newvendor' }))
     renderList()
     expect(screen.getByText('newvendor')).toBeInTheDocument()

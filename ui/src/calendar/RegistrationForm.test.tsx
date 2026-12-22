@@ -8,12 +8,20 @@ import { google, GUID, microsoft, mutation } from './test-helpers'
 
 vi.mock('./queries')
 
-type FormProps = Omit<ComponentProps<typeof RegistrationForm>, 'ownOpen' | 'onOwnOpenChange'>
+type FormProps = Omit<ComponentProps<typeof RegistrationForm>, 'ownOpen' | 'onOwnOpenChange' | 'focusOwn' | 'onOwnFocused'>
 
 /** The form with an owner for whether the own-registration part is open, as `CalendarConnect` is. */
 function Form(props: FormProps) {
   const [ownOpen, setOwnOpen] = useState(false)
-  return <RegistrationForm {...props} ownOpen={ownOpen} onOwnOpenChange={setOwnOpen} />
+  return (
+    <RegistrationForm
+      {...props}
+      ownOpen={ownOpen}
+      onOwnOpenChange={setOwnOpen}
+      focusOwn={false}
+      onOwnFocused={() => {}}
+    />
+  )
 }
 
 const builtinMicrosoft = { ...microsoft, builtin_registration: true }

@@ -1,6 +1,8 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import createClient from 'openapi-fetch'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { CoreContext } from '../api/client'
+import type { paths } from '../api/schema'
 import { renderWithProviders } from '../test-utils'
 import CalendarConnect from './CalendarConnect'
 import { useSignInStore } from './store'
@@ -105,6 +107,26 @@ describe('a built-in Google sign-in', () => {
     expect(useSignInStore.getState().sessionId).toBeNull()
     expect(await screen.findByRole('form', { name: 'Google Calendar app registration' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Calendar service' })).toHaveValue('google')
+    expect(screen.getByText('No calendar accounts are connected yet.')).toBeInTheDocument()
+    expect(core.accounts).toHaveLength(0)
+  })
+
+  it('opens the own-registration form even when the sign-in cannot be cancelled', async () => {
+    const core = builtinCore()
+    const answer = core.fetch
+    const failing = createClient<paths>({
+      baseUrl: 'http://127.0.0.1:1',
+      fetch: async (request: Request) =>
+        request.method === 'DELETE'
+          ? Response.json({ code: 'data_busy', detail: 'Busy', missing: [] }, { status: 409 })
+          : answer(request),
+    })
+    show({ ...core, client: failing })
+    const dialog = await signIn()
+    fireEvent.click(within(dialog).getByRole('button', useOwn))
+    await noDialog()
+    expect(useSignInStore.getState().sessionId).toBeNull()
+    expect(await screen.findByRole('form', { name: 'Google Calendar app registration' })).toBeInTheDocument()
   })
 
   it('opens the form after a timeout without cancelling anything', async () => {

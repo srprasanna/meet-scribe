@@ -39,6 +39,8 @@ export default function CalendarConnect({
   const [problem, setProblem] = useState<string | null>(null)
   // Whether "use my own app registration" is open for the chosen vendor.
   const [ownOpen, setOwnOpen] = useState(false)
+  // Set when the own form is asked for from elsewhere, until it has taken the focus.
+  const [focusOwn, setFocusOwn] = useState(false)
   // A built-in sign-in held until the unverified-app warning is answered.
   const [pending, setPending] = useState<{ proceed: () => void; cancel: () => void } | null>(null)
   // The sign-in address lives here while its dialog is open, and nowhere else.
@@ -81,11 +83,12 @@ export default function CalendarConnect({
   const list = vendors.data?.vendors ?? []
   const vendor = list.find((v) => v.id === vendorId) ?? list[0]
 
-  // Chooses the vendor in the form and opens its own-registration part.
+  // Chooses the vendor in the form, opens its own-registration part and takes the user there.
   const chooseOwnRegistration = (id: string) => {
     setProblem(null)
     setVendorId(id)
     setOwnOpen(true)
+    setFocusOwn(true)
   }
 
   const reconnectAccount = (account: components['schemas']['AccountInfo']) => {
@@ -143,7 +146,12 @@ export default function CalendarConnect({
                 busy={start.isPending}
                 error={problem}
                 ownOpen={ownOpen}
-                onOwnOpenChange={setOwnOpen}
+                onOwnOpenChange={(open) => {
+                  if (!open) setProblem(null)
+                  setOwnOpen(open)
+                }}
+                focusOwn={focusOwn}
+                onOwnFocused={() => setFocusOwn(false)}
                 onSubmit={({ useOwn, values }) => {
                   setProblem(null)
                   const go = () =>

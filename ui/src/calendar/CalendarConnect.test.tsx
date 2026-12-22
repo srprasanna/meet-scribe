@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { CoreApiError } from '../api/query-client'
 import { renderWithProviders } from '../test-utils'
 import CalendarConnect from './CalendarConnect'
@@ -83,4 +83,95 @@ describe('use my own app registration', () => {
       expect(chosen()).toHaveValue('google')
     },
   )
+})
+
+describe('use my own app registration brings the form to the user', () => {
+  let scroll: Mock<Element['scrollIntoView']>
+  beforeEach(() => {
+    // jsdom has no layout, so no scrollIntoView of its own.
+    scroll = vi.fn<Element['scrollIntoView']>()
+    Element.prototype.scrollIntoView = scroll
+  })
+  afterEach(() => {
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
+  const firstField = () => screen.getByRole('textbox', { name: 'Client ID' })
+  const fromCard = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Use my own app registration for ana@example.com' }))
+  const arrived = async () => {
+    await waitFor(() => expect(firstField()).toHaveFocus())
+    expect(scroll).toHaveBeenCalled()
+  }
+
+  it('when the vendor is already chosen, and again when its form is already open', async () => {
+    vendorsAre(google)
+    builtinGoogle()
+    renderWithProviders(<CalendarConnect />)
+    fromCard()
+    await arrived()
+    screen.getByRole('button', { name: 'Reconnect ana@example.com' }).focus()
+    scroll.mockClear()
+    fromCard()
+    await arrived()
+  })
+
+  it('when the build has no built-in registration and the form is always shown', async () => {
+    vendorsAre(google)
+    builtinGoogle()
+    renderWithProviders(<CalendarConnect />)
+    expect(firstField()).not.toHaveFocus()
+    expect(scroll).not.toHaveBeenCalled()
+    fromCard()
+    await arrived()
+  })
+
+  it('from the sign-in dialog', async () => {
+    vendorsAre({ ...google, builtin_registration: true })
+    vi.mocked(q.useSignInStatus).mockReturnValue(
+      queryResult({ state: 'failed', code: 'registration_full', detail: null, account_id: null }) as never,
+    )
+    renderWithProviders(<CalendarConnect />)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Google Calendar' }))
+    await screen.findByRole('dialog', { name: 'Sign in' })
+    fireEvent.click(screen.getByRole('button', { name: 'Use my own app registration' }))
+    await arrived()
+  })
+
+  it('but not when Advanced is opened by hand, or the service is changed afterwards', async () => {
+    vendorsAre(google, microsoft)
+    builtinGoogle()
+    renderWithProviders(<CalendarConnect />)
+    fromCard()
+    await arrived()
+    scroll.mockClear()
+    fireEvent.change(chosen(), { target: { value: 'microsoft' } })
+    fireEvent.change(chosen(), { target: { value: 'google' } })
+    expect(firstField()).not.toHaveFocus()
+    expect(scroll).not.toHaveBeenCalled()
+  })
+})
+
+describe('closing Advanced', () => {
+  const trigger = () => screen.getByRole('button', { name: 'Advanced: use my own app registration' })
+  const secret = () => screen.getByLabelText(/Client secret/)
+
+  it('clears the typed secret and the problem', async () => {
+    vendorsAre({ ...google, builtin_registration: true })
+    start.mutateAsync.mockRejectedValue(new CoreApiError('invalid_registration', 'Not valid.'))
+    renderWithProviders(<CalendarConnect />)
+    fireEvent.click(trigger())
+    fireEvent.change(await screen.findByLabelText(/^Client ID$/), { target: { value: 'cid' } })
+    fireEvent.change(secret(), { target: { value: 'fake-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Google Calendar' }))
+    expect(await screen.findByText('Not valid.')).toBeInTheDocument()
+    fireEvent.change(secret(), { target: { value: 'fake-secret-again' } })
+    fireEvent.click(trigger())
+    // jsdom never ends the exit animation, so the closing part is still in the document.
+    await waitFor(() => expect(screen.queryByText('Not valid.')).not.toBeInTheDocument())
+    fireEvent.click(trigger())
+    await waitFor(() => expect(secret()).toHaveValue(''))
+    // What is not secret stays.
+    expect(screen.getByLabelText(/^Client ID$/)).toHaveValue('cid')
+  })
 })

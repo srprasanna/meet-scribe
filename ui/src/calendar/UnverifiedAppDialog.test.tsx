@@ -91,6 +91,26 @@ describe('before a sign-in', () => {
     expect(start.mutateAsync).not.toHaveBeenCalled()
   })
 
+  it.each(['Cancel', 'Escape'] as const)('gives the focus back to the button that opened it on %s', async (how) => {
+    accountIs({ registration_source: 'builtin' })
+    renderWithProviders(<CalendarConnect />)
+    for (const name of ['Connect Google Calendar', 'Reconnect ana@example.com']) {
+      const opener = screen.getByRole('button', { name })
+      // A keyboard press is on the focused button; fireEvent.click does not focus it.
+      opener.focus()
+      fireEvent.click(opener)
+      const dialog = await warning()
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
+      // The dialog has taken the focus, and its focus trap is in place.
+      await waitFor(() => expect(cancel).toHaveFocus())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      if (how === 'Cancel') fireEvent.click(cancel)
+      else fireEvent.keyDown(dialog, { key: 'Escape' })
+      await gone()
+      await waitFor(() => expect(opener).toHaveFocus())
+    }
+  })
+
   it('connects once on Continue', async () => {
     renderWithProviders(<CalendarConnect />)
     connect()
