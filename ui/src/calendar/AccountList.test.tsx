@@ -11,11 +11,13 @@ vi.mock('./queries')
 vi.mock('./CalendarChoice', () => ({ default: ({ accountId }: { accountId: string }) => <p>Calendars of {accountId}</p> }))
 
 let onReconnect: Mock<(account: Account) => Promise<unknown>>
+let onUseOwn: Mock<(vendorId: string) => void>
 let remove: ReturnType<typeof mutation>
 let guide: ReturnType<typeof mutation>
 beforeEach(() => {
   vi.resetAllMocks()
   onReconnect = vi.fn<(account: Account) => Promise<unknown>>().mockResolvedValue({ id: 's9', url: 'https://x.example.test/', opened: false })
+  onUseOwn = vi.fn<(vendorId: string) => void>()
   vi.mocked(q.useVendors).mockReturnValue(queryResult({ vendors: [microsoft, google] }) as never)
   remove = mutation()
   guide = mutation()
@@ -24,7 +26,7 @@ beforeEach(() => {
 })
 
 const renderList = (props: Partial<ComponentProps<typeof AccountList>> = {}) =>
-  renderWithProviders(<AccountList onReconnect={onReconnect} reconnecting={false} {...props} />)
+  renderWithProviders(<AccountList onReconnect={onReconnect} onUseOwn={onUseOwn} reconnecting={false} {...props} />)
 
 const list = (...accounts: ReturnType<typeof account>[]) =>
   vi.mocked(q.useAccounts).mockReturnValue(queryResult({ accounts }) as never)
@@ -80,7 +82,8 @@ describe('listing', () => {
   })
 
   it('falls back to the vendor id when the vendors are not known', () => {
-    vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
+    onUseOwn = vi.fn<(vendorId: string) => void>()
+  vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never)
     list(account({ vendor_id: 'newvendor' }))
     renderList()
     expect(screen.getByText('newvendor')).toBeInTheDocument()
@@ -187,5 +190,75 @@ describe('remove', () => {
     expect(screen.getByText('Removing…')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Remove ana@example.com' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Reconnect ana@example.com' })).not.toBeInTheDocument()
+  })
+})
+
+describe('the registration used', () => {
+  const builtin = { registration_source: 'builtin', registration: { client_id: '', authority: null, client_secret: null } } as const
+  const useOwn = () => screen.queryByRole('button', { name: /^Use my own app registration/ })
+  const vendorsHaveBuiltin = () =>
+    vi.mocked(q.useVendors).mockReturnValue(
+      queryResult({ vendors: [{ ...microsoft, builtin_registration: true }, google] }) as never,
+    )
+
+  it("says an account uses Meet Scribe's built-in one, with no values", () => {
+    vendorsHaveBuiltin()
+    list(account(builtin))
+    renderList()
+    const card = screen.getByRole('listitem')
+    expect(card).toHaveTextContent("Registration: Meet Scribe's built-in")
+    expect(card).not.toHaveTextContent(/Client ID|Authority|Client secret/)
+    expect(useOwn()).not.toBeInTheDocument()
+  })
+
+  it('says an account uses its own, above its values', () => {
+    list(account())
+    renderList()
+    const card = screen.getByRole('listitem')
+    expect(card).toHaveTextContent(/Registration: your own.*Client ID: .*Authority: common/)
+    expect(useOwn()).not.toBeInTheDocument()
+  })
+
+  it('offers the own registration where this build has no built-in one', () => {
+    list(account(builtin))
+    renderList()
+    const button = screen.getByRole('button', { name: 'Use my own app registration for ana@example.com' })
+    expect(button).toHaveTextContent('Use my own app registration')
+    fireEvent.click(button)
+    expect(onUseOwn).toHaveBeenCalledExactlyOnceWith('microsoft')
+  })
+
+  it.each([
+    ['the vendors are not known', () => vi.mocked(q.useVendors).mockReturnValue({ data: undefined, error: null, isPending: true } as never), {}],
+    ['the account is being removed', () => {}, { removing: true }],
+  ])('does not offer it while %s', (_, arrange, over) => {
+    arrange()
+    list(account({ ...builtin, ...over }))
+    renderList()
+    expect(useOwn()).not.toBeInTheDocument()
+  })
+
+  it('offers it beside the error when Reconnect finds no built-in registration', async () => {
+    vendorsHaveBuiltin()
+    list(account(builtin))
+    onReconnect.mockRejectedValue(
+      new CoreApiError('builtin_registration_unavailable', 'This build has no built-in registration for Microsoft 365.'),
+    )
+    renderList()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
+    expect(await screen.findByText(/This build has no built-in registration/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Use my own app registration' }))
+    expect(onUseOwn).toHaveBeenCalledExactlyOnceWith('microsoft')
+    expect(screen.queryByText(/This build has no built-in registration/)).not.toBeInTheDocument()
+  })
+
+  it('does not offer it beside another error', async () => {
+    vendorsHaveBuiltin()
+    list(account(builtin))
+    onReconnect.mockRejectedValue(new CoreApiError('sign_in_unavailable', 'Sign-in cannot start now.'))
+    renderList()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
+    expect(await screen.findByText('Sign-in cannot start now.')).toBeInTheDocument()
+    expect(useOwn()).not.toBeInTheDocument()
   })
 })

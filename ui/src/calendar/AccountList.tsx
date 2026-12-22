@@ -1,5 +1,6 @@
 import { Badge, Button, Card, Heading, HStack, Stack, Text } from '@chakra-ui/react'
 import { useState } from 'react'
+import { CoreApiError } from '../api/query-client'
 import type { components } from '../api/schema'
 import { Banner } from '../components/Banner'
 import Confirmation from '../Confirmation'
@@ -19,10 +20,12 @@ const lastSync = (iso: string | null) => {
 
 /**
  * The connected accounts with their state, address and last sync, each with Reconnect and Remove
- * (which asks first) and, once working, the choice of calendars to watch.
+ * (which asks first) and, once working, the choice of calendars to watch. An account on a built-in
+ * registration this build does not have is also offered the user's own.
  */
 export default function AccountList({
   onReconnect,
+  onUseOwn,
   reconnecting,
   choices = true,
   headingAs = 'h5',
@@ -30,6 +33,8 @@ export default function AccountList({
   /** Starts a sign-in for the account (and shows it), or nothing if the user declines; rejects with the core's error. */
   onReconnect: (account: Account) => Promise<unknown>
   reconnecting: boolean
+  /** Opens the form for the user's own app registration with this vendor. */
+  onUseOwn: (vendorId: string) => void
   /** Whether a working account also offers its choice of calendars (the setup has a step of its own). */
   choices?: boolean
   headingAs?: 'h4' | 'h5'
@@ -38,7 +43,7 @@ export default function AccountList({
   const vendors = useVendors()
   const remove = useRemoveAccount()
   const [removing, setRemoving] = useState<Account | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
+  const [problem, setProblem] = useState<{ text: string; useOwn?: string } | null>(null)
 
   if (accounts.error) {
     return (
@@ -47,26 +52,43 @@ export default function AccountList({
       </Banner>
     )
   }
+  const withoutBuiltin = new Set(
+    (vendors.data?.vendors ?? []).filter((v) => !v.builtin_registration).map((v) => v.id),
+  )
   const vendorNames = new Map((vendors.data?.vendors ?? []).map((v) => [v.id, boundedText(v.name, 60)]))
   if (!accounts.data) return <Text>Loading accounts…</Text>
   if (accounts.data.accounts.length === 0) return <Text>No calendar accounts are connected yet.</Text>
 
   const reconnectAccount = (account: Account) => {
     setProblem(null)
-    onReconnect(account).catch((error: unknown) => setProblem(messageOf(error)))
+    onReconnect(account).catch((error: unknown) => {
+      const unavailable = error instanceof CoreApiError && error.code === 'builtin_registration_unavailable'
+      setProblem({ text: messageOf(error), useOwn: unavailable ? account.vendor_id : undefined })
+    })
+  }
+  const chooseOwn = (vendorId: string) => {
+    setProblem(null)
+    onUseOwn(vendorId)
   }
   const removeAccount = (account: Account) => {
     setProblem(null)
     setRemoving(null)
-    remove.mutateAsync(account.id).catch((error: unknown) => setProblem(messageOf(error)))
+    remove.mutateAsync(account.id).catch((error: unknown) => setProblem({ text: messageOf(error) }))
   }
 
   return (
     <Stack gap="3">
       {problem && (
-        <Banner role="alert" status="error">
-          {problem}
-        </Banner>
+        <Stack gap="2" alignItems="flex-start">
+          <Banner role="alert" status="error">
+            {problem.text}
+          </Banner>
+          {problem.useOwn !== undefined && (
+            <Button type="button" size="sm" variant="outline" onClick={() => chooseOwn(problem.useOwn!)}>
+              Use my own app registration
+            </Button>
+          )}
+        </Stack>
       )}
       <Stack as="ul" gap="3" listStyleType="none" m="0" p="0">
         {accounts.data.accounts.map((account) => (
@@ -96,10 +118,19 @@ export default function AccountList({
                 {lastSync(account.last_sync_at)}
               </Text>
               <Stack gap="0" fontSize="sm" color="fg.muted">
-                <Text>Client ID: {boundedText(account.registration.client_id)}</Text>
-                {account.registration.authority && <Text>Authority: {boundedText(account.registration.authority)}</Text>}
-                {account.registration.client_secret && (
-                  <Text>Client secret: {boundedText(account.registration.client_secret, 40)}</Text>
+                {account.registration_source === 'builtin' ? (
+                  <Text>Registration: Meet Scribe's built-in</Text>
+                ) : (
+                  <>
+                    <Text>Registration: your own</Text>
+                    <Text>Client ID: {boundedText(account.registration.client_id)}</Text>
+                    {account.registration.authority && (
+                      <Text>Authority: {boundedText(account.registration.authority)}</Text>
+                    )}
+                    {account.registration.client_secret && (
+                      <Text>Client secret: {boundedText(account.registration.client_secret, 40)}</Text>
+                    )}
+                  </>
                 )}
               </Stack>
               {account.calendars_unreachable && <Text>Some calendars could not be reached.</Text>}
@@ -116,7 +147,7 @@ export default function AccountList({
               {account.removing ? (
                 <Text>Removing…</Text>
               ) : (
-                <HStack gap="2">
+                <HStack gap="2" flexWrap="wrap">
                   <Button
                     type="button"
                     size="sm"
@@ -137,6 +168,17 @@ export default function AccountList({
                   >
                     Remove
                   </Button>
+                  {account.registration_source === 'builtin' && withoutBuiltin.has(account.vendor_id) && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-label={`Use my own app registration for ${account.address}`}
+                      onClick={() => chooseOwn(account.vendor_id)}
+                    >
+                      Use my own app registration
+                    </Button>
+                  )}
                 </HStack>
               )}
             </Card.Footer>

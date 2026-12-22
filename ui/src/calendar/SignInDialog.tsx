@@ -15,15 +15,24 @@ import StateAlert, { type AccountState } from './StateAlert'
 import { useSignInStore } from './store'
 
 /** The address of a sign-in, held by the component that started it (never in a store). */
-export type Launch = { url: string; opened: boolean }
+export type Launch = { url: string; opened: boolean; vendorId: string; builtin: boolean }
 
-type Failure = { text: string; state: AccountState | null; guide?: boolean }
+type Failure = {
+  text: string
+  state: AccountState | null
+  guide?: boolean
+  /** The core's text is shown when it sends one: it differs by registration, and `text` is the own one. */
+  coreText?: boolean
+  /** Offers the user's own app registration. */
+  useOwn?: boolean
+}
 
 /** Fixed words for each way a sign-in ends without an account (design D8); vendor text is never shown. */
 const FAILURES: Record<string, Failure> = {
   admin_approval_needed: {
     state: 'adminApprovalNeeded',
     guide: true,
+    coreText: true,
     text:
       'Administrator approval needed. An administrator of your organisation must approve this app before it ' +
       'can read your calendar. It asks for these permissions: Calendars.Read, User.Read and offline_access.',
@@ -37,11 +46,17 @@ const FAILURES: Record<string, Failure> = {
   reconnect_needed: {
     state: 'needsReconnect',
     guide: true,
+    coreText: true,
     text:
       'Reconnect needed. Access was revoked, or the sign-in expired. For a Google app left in Testing mode, ' +
       'Google ends sign-ins after 7 days. Reconnect to continue.',
   },
   vendor_unreachable: { state: 'unreachable', text: 'Could not reach the vendor. Try again in a moment.' },
+  registration_full: {
+    state: null,
+    useOwn: true,
+    text: "Meet Scribe's shared Google registration is full. Use your own app registration to connect.",
+  },
   different_account: {
     state: null,
     text:
@@ -58,17 +73,25 @@ const GENERIC = 'Sign-in did not succeed. No account was added.'
 
 function failureOf(code: string | null, detail: string | null): Failure {
   // The code is an open string: an unknown one is told with the core's own text.
-  return (code !== null && Object.hasOwn(FAILURES, code) ? FAILURES[code] : undefined) ?? {
-    state: null,
-    text: detail || GENERIC,
-  }
+  const known = code !== null && Object.hasOwn(FAILURES, code) ? FAILURES[code] : undefined
+  if (known === undefined) return { state: null, text: detail || GENERIC }
+  return known.coreText && detail ? { ...known, text: detail } : known
 }
 
 /**
  * The sign-in in progress (its id is in `useSignInStore`): waiting with Cancel and, when the
  * browser did not open, the address to copy; then success or a failure in fixed words.
  */
-export default function SignInDialog({ launch, onClose }: { launch: Launch | null; onClose: () => void }) {
+export default function SignInDialog({
+  launch,
+  onClose,
+  onUseOwn,
+}: {
+  launch: Launch | null
+  onClose: () => void
+  /** Leaves this sign-in for the form of the user's own app registration. */
+  onUseOwn?: () => void
+}) {
   const sessionId = useSignInStore((s) => s.sessionId)
   const status = useSignInStatus(sessionId)
   const cancel = useCancelSignIn()
@@ -139,6 +162,11 @@ export default function SignInDialog({ launch, onClose }: { launch: Launch | nul
                   {failure.text}
                 </Banner>
               ))}
+            {failure?.useOwn && onUseOwn && (
+              <Button type="button" variant="outline" alignSelf="flex-start" onClick={onUseOwn}>
+                Use my own app registration
+              </Button>
+            )}
           </Stack>
         </DialogBody>
         <DialogFooter>

@@ -54,9 +54,9 @@ export default function CalendarConnect({
     ended.current = signInState !== undefined && signInState !== 'waiting'
   })
 
-  const began = (started: components['schemas']['SignInStarted']) => {
+  const began = (started: components['schemas']['SignInStarted'], vendorId: string, builtin: boolean) => {
     mine.current = started.id
-    setLaunch({ url: started.url, opened: started.opened })
+    setLaunch({ url: started.url, opened: started.opened, vendorId, builtin })
     openSignIn(started.id)
   }
   const finished = () => {
@@ -81,10 +81,19 @@ export default function CalendarConnect({
   const list = vendors.data?.vendors ?? []
   const vendor = list.find((v) => v.id === vendorId) ?? list[0]
 
+  // Chooses the vendor in the form and opens its own-registration part.
+  const chooseOwnRegistration = (id: string) => {
+    setProblem(null)
+    setVendorId(id)
+    setOwnOpen(true)
+  }
+
   const reconnectAccount = (account: components['schemas']['AccountInfo']) => {
-    const go = () => reconnect.mutateAsync(account.id).then(began)
+    const builtin = account.registration_source === 'builtin'
+    const go = () =>
+      reconnect.mutateAsync(account.id).then((started) => began(started, account.vendor_id, builtin))
     const warns =
-      account.registration_source === 'builtin' &&
+      builtin &&
       list.some((v) => v.id === account.vendor_id && v.builtin_warns_unverified)
     if (!warns) return go()
     return new Promise<void>((resolve, reject) =>
@@ -99,6 +108,7 @@ export default function CalendarConnect({
         choices={choices}
         headingAs={headingAs}
         onReconnect={reconnectAccount}
+        onUseOwn={chooseOwnRegistration}
         reconnecting={reconnect.isPending}
       />
       <Card.Root variant="outline">
@@ -139,7 +149,10 @@ export default function CalendarConnect({
                   const go = () =>
                     void start
                       .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: useOwn })
-                      .then(began, (error: unknown) => setProblem(messageOf(error)))
+                      .then(
+                        (started) => began(started, vendor.id, !useOwn),
+                        (error: unknown) => setProblem(messageOf(error)),
+                      )
                   if (!useOwn && vendor.builtin_warns_unverified) setPending({ proceed: go, cancel: () => {} })
                   else go()
                 }}
@@ -149,7 +162,18 @@ export default function CalendarConnect({
           {!vendor && vendors.data && <Text>No calendar services are available.</Text>}
         </Card.Body>
       </Card.Root>
-      <SignInDialog launch={launch} onClose={finished} />
+      <SignInDialog
+        launch={launch}
+        onClose={finished}
+        onUseOwn={
+          launch
+            ? () => {
+                finished()
+                chooseOwnRegistration(launch.vendorId)
+              }
+            : undefined
+        }
+      />
       {pending && (
         <UnverifiedAppDialog
           onCancel={() => {
