@@ -47,6 +47,11 @@ def test_every_builtin_calendar_vendor_has_a_provider() -> None:
         assert provider.scopes == (vendor.sign_in.scopes if vendor.sign_in else ())
 
 
+def test_microsoft_and_google_declare_a_builtin_registration() -> None:
+    declared = {v.id: v.sign_in.builtin for v in BUILTIN_VENDORS if v.sign_in is not None}
+    assert declared == {"microsoft": True, "google": True}
+
+
 def test_the_fake_vendor_is_built_by_its_declaration_id() -> None:
     assert type(_build("fake-calendar")) is FakeCalendarProvider
 

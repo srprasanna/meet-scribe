@@ -34,9 +34,10 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_account_writes import (
     AUTHORITY,
     CLIENT_ID,
@@ -59,7 +60,7 @@ from scribe.core.calendar_sign_in import (
     UnknownSignIn,
     start_daemon,
 )
-from scribe.core.calendar_states import STATE_TEXT, state_for
+from scribe.core.calendar_states import state_for, state_text
 from scribe.core.calendar_types import (
     AccountIdentity,
     AccountRecord,
@@ -129,6 +130,9 @@ MAX_REGISTRATION_VALUES = 16
 MAX_REGISTRATION_KEY = 64
 MAX_REGISTRATION_VALUE = 2048
 _TOO_MANY = "Too many app registration values were sent."
+_VALUES_WITH_BUILTIN = (
+    "Values were sent with the built-in registration. Choose your own app registration to use them."
+)
 _UNUSABLE = "An app registration value is too long or holds characters that cannot be used."
 
 
@@ -181,6 +185,9 @@ class MaskedRegistration:
     client_secret: str | None
 
 
+_BLANK_REGISTRATION = MaskedRegistration(client_id="", authority=None, client_secret=None)
+
+
 class SignInUnavailable(Exception):
     """A sign-in could not be started on this computer (its loopback address could not be
     opened, or the vendor's address could not be built). Nothing was started or opened. The
@@ -212,6 +219,7 @@ class AccountView:
     state_text: str = field(repr=False)
     last_sync_at: datetime | None
     removing: bool
+    registration_source: Literal["own", "builtin"]
     calendars_unreachable: bool = False
     missing_calendars: tuple[str, ...] = field(default=(), repr=False)
 
@@ -264,10 +272,12 @@ class CalendarAccountService:
         listener_factory: Callable[[float], RedirectListener],
         start_worker: Callable[[Callable[[], None]], None] | None = None,
         account_locks: AccountLocks = ACCOUNT_LOCKS,
+        builtins: BuiltinRegistrations | None = None,
     ) -> None:
         """`listener_factory(timeout_s)` makes an unstarted loopback listener. `start_worker`
         runs a sign-in's worker; by default on a daemon thread (tests may queue it instead).
         `account_locks` must be the ones the providers `make_provider` builds use.
+        `builtins` are Meet Scribe's own registrations; by default there are none.
         """
         self._registry = registry
         self._store = store
@@ -279,6 +289,7 @@ class CalendarAccountService:
         self._clock = clock
         self._trigger_sync = trigger_sync
         self._locks = account_locks
+        self._builtins = BuiltinRegistrations() if builtins is None else builtins
         self._writer = AccountWriter(store, secrets, clock)
         # Held by `paused` for its whole block, and by every write that `paused` keeps out.
         self._gate = threading.Lock()
@@ -310,40 +321,55 @@ class CalendarAccountService:
 
     # --- Sign-in. ---
 
-    def begin_sign_in(self, vendor_id: str, values: Mapping[str, str]) -> SignInSession:
+    def begin_sign_in(
+        self,
+        vendor_id: str,
+        values: Mapping[str, str],
+        *,
+        use_own_registration: bool = True,
+    ) -> SignInSession:
         """Start a sign-in and ask the browser to open the vendor's page.
 
+        `values` are the user's own registration; with `use_own_registration` False the
+        built-in one is used and no value may be given.
+
         Raises `UnknownVendor`, `MissingFields`, `InvalidRegistration` (a value out of
-        bounds, see `checked_registration_values`, or one the vendor refuses), `StoreError` (no
+        bounds, see `checked_registration_values`, one the vendor refuses, or any with the
+        built-in registration), `BuiltinRegistrationUnavailable`, `StoreError` (no
         usable credential store) or `SignInUnavailable` (the loopback address or the vendor's
         address could not be made), each with nothing started or opened. A browser that does
         not open is not an error: `opened` is then False.
         """
         vendor = self._calendar_vendor(vendor_id)
-        return self._begin(vendor, checked_registration_values(values), None)
+        own = checked_registration_values(values)
+        if own and not use_own_registration:
+            raise InvalidRegistration(_VALUES_WITH_BUILTIN)
+        return self._begin(vendor, own, None, use_own=use_own_registration)
 
     def reconnect(self, account_id: str) -> SignInSession:
-        """Sign in to a connected account again, with its own registration.
+        """Sign in to a connected account again, with the registration it was connected with:
+        the built-in one, or its stored values.
 
         It completes only for the account's own address (compared as the store does); another
         address ends as failed with code `different_account`, and nothing is changed. On
         success the account keeps its watched calendars, rules and meetings, is `working`, and
         a sync of it starts. Raises `UnknownAccount` (also for one being removed),
-        `UnknownVendor`, `MissingFields`, `StoreError` or `DataBeingReplaced`, each before
-        anything is started.
+        `UnknownVendor`, `MissingFields`, `BuiltinRegistrationUnavailable`, `StoreError` or
+        `DataBeingReplaced`, each before anything is started.
         """
         account = self._store.get_account(account_id)
         if account is None or account.removing:
             raise UnknownAccount
         vendor = self._calendar_vendor(account.vendor_id)
         values: dict[str, str] = {}
-        if account.registration_source == "own":
+        own = account.registration_source == "own"
+        if own:
             values[CLIENT_ID] = account.client_id
             if account.authority:
                 values[AUTHORITY] = account.authority
             if secret := self._secrets.client_secret(account.id):
                 values[CLIENT_SECRET] = secret
-        return self._begin(vendor, values, account.id)
+        return self._begin(vendor, values, account.id, use_own=own)
 
     def sign_in_status(self, session_id: str) -> SignInStatus:
         """Raises `UnknownSignIn` for an id never given or one that ended too long ago."""
@@ -360,10 +386,14 @@ class CalendarAccountService:
         self._sign_ins.close()
 
     def masked_registration(self, account_id: str) -> MaskedRegistration:
-        """The account's client ID and authority as stored; whether it has a client secret."""
+        """The account's client ID and authority as stored; whether it has a client secret.
+        Blank for a built-in account, whose secrets are not read (design D4).
+        """
         account = self._store.get_account(account_id)
         if account is None:
             raise UnknownAccount
+        if account.registration_source == "builtin":
+            return _BLANK_REGISTRATION
         stored = self._secrets.client_secret(account.id)
         return MaskedRegistration(
             client_id=account.client_id,
@@ -379,6 +409,9 @@ class CalendarAccountService:
         masked: dict[str, MaskedRegistration] = {}
         closed = False
         for account in self._store.list_accounts():
+            if account.registration_source == "builtin":
+                masked[account.id] = _BLANK_REGISTRATION
+                continue
             stored: str | None = None
             if not closed:
                 try:
@@ -408,9 +441,16 @@ class CalendarAccountService:
                     address=account.address,
                     display_name=account.display_name,
                     state=account.state,
-                    state_text=STATE_TEXT[account.state],
+                    state_text=state_text(
+                        account.state,
+                        account.registration_source,
+                        builtin_missing=self._builtins.for_vendor(account.vendor_id) is None,
+                    ),
                     last_sync_at=account.last_sync_at,
                     removing=account.removing,
+                    registration_source="builtin"
+                    if account.registration_source == "builtin"
+                    else "own",
                     calendars_unreachable=notes.unreachable,
                     missing_calendars=notes.missing,
                 )
@@ -480,13 +520,16 @@ class CalendarAccountService:
         Accounts of `previous` (the ids held before) that the restored data does not hold lose
         their vault entries, and are retired first so that no refresh saves a token of them
         again. Accounts it holds that were removed earlier in this run are reinstated: their
-        tokens may be saved again (they need a reconnect if their vault entries are gone). What
-        is kept in memory about accounts (stale "unreachable" and missing-calendar notes) is
-        dropped. Does not tell the UI: restore tells every area once. Never raises: what fails
-        is logged by type, and the next restore or delete-all tries again.
+        tokens may be saved again (they need a reconnect if their vault entries are gone). An
+        account whose row and vault disagree about its registration is set to `needsReconnect`:
+        a built-in one with a client secret, or an own one without the secret its vendor
+        requires. What is kept in memory about accounts (stale "unreachable" and missing-calendar
+        notes) is dropped. Does not tell the UI: restore tells every area once. Never raises: what
+        fails is logged by type, and the next restore or delete-all tries again.
         """
         try:
-            now_held = {account.id for account in self._store.list_accounts()}
+            accounts = self._store.list_accounts()
+            now_held = {account.id for account in accounts}
         except Exception as error:
             _log.warning(
                 "Calendar secrets were not tidied after a restore: %s.", type(error).__name__
@@ -506,8 +549,42 @@ class CalendarAccountService:
                         account_id,
                         type(error).__name__,
                     )
+        self._check_restored_registrations(accounts)
         with self._notes_lock:
             self._notes.clear()
+
+    def _check_restored_registrations(self, accounts: Sequence[AccountRecord]) -> None:
+        """Set restored accounts whose sign-in cannot work to `needsReconnect`. Their tokens,
+        secrets and meetings are kept. Never raises; a store that is locked or missing is asked
+        once. An own account left unchecked that lacks a required value is found at its next
+        token refresh; a built-in one with a stale secret only if the vendor then refuses it."""
+        for account in accounts:
+            if account.removing:
+                continue
+            try:
+                with self._locks.lock_for(account.id):
+                    if self._registration_disagrees(account):
+                        self._store.set_state(
+                            account.id, AccountState.NEEDS_RECONNECT, self._clock()
+                        )
+            except Exception as error:
+                _log.warning(
+                    "Calendar account %s was not checked after a restore: %s.",
+                    account.id,
+                    type(error).__name__,
+                )
+                if isinstance(error, StoreLocked | StoreUnavailable):
+                    return
+
+    def _registration_disagrees(self, account: AccountRecord) -> bool:
+        """Whether the vault's client secret does not fit the row's registration."""
+        if account.registration_source == "builtin":
+            return self._secrets.client_secret(account.id) is not None
+        vendor = self._registry.get(account.vendor_id)
+        if vendor is None or vendor.sign_in is None:
+            return False
+        required = any(f.id == CLIENT_SECRET and f.required for f in vendor.sign_in.registration)
+        return required and not self._secrets.client_secret(account.id)
 
     @contextmanager
     def paused(self) -> Generator[None]:
@@ -639,13 +716,20 @@ class CalendarAccountService:
         return vendor
 
     def _begin(
-        self, vendor: VendorDeclaration, values: Mapping[str, str], account_id: str | None
+        self,
+        vendor: VendorDeclaration,
+        values: Mapping[str, str],
+        account_id: str | None,
+        *,
+        use_own: bool,
     ) -> SignInSession:
         """Start a sign-in (a reconnect of `account_id`, if given) and open the browser."""
         if self._pauses % 2:
             raise DataBeingReplaced
         try:
-            registration, source = registration_for(vendor, values)
+            registration, source = registration_for(
+                vendor, values, use_own=use_own, builtin=self._builtins
+            )
         except MissingRegistration as missing:
             raise MissingFields(missing.fields) from None
         problem = self._vault.problem()

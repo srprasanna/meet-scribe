@@ -50,13 +50,20 @@ from scribe.core.calendar_types import (
 )
 from scribe.core.ports import (
     AccountSecrets,
+    BuiltinRegistrationMissing,
     CredentialsRejected,
     NotSupported,
     StoreError,
     VendorFailed,
     VendorUnreachable,
 )
-from scribe.core.registry import Registration, UnknownVendor, VendorDeclaration
+from scribe.core.registry import (
+    BuiltinSource,
+    CredentialField,
+    Registration,
+    UnknownVendor,
+    VendorDeclaration,
+)
 from scribe.core.text_checks import without_lone_surrogates
 from scribe.providers._common.join_links import extract_join
 from scribe.providers._common.merge_keys import dedupe_key
@@ -75,8 +82,8 @@ _BACKOFF_S = 1.0
 _MAX_WAIT_S = 30.0
 """A longer `Retry-After` is not waited for: the call fails and the next sync tries again."""
 
-# The keys of the `Registration` the base builds for a token refresh from the account row and
-# the vault. A vendor's registration fields use these ids.
+# The keys of the `Registration` a token refresh uses (the account's own, from its row and the
+# vault, or the built-in one). A vendor's registration fields use these ids.
 CLIENT_ID = "client_id"
 AUTHORITY = "authority"
 CLIENT_SECRET = "client_secret"
@@ -89,6 +96,8 @@ _REJECTED = frozenset(
     }
 )
 _RETRIED = frozenset({VendorProblem.RATE_LIMITED, VendorProblem.UNREACHABLE})
+_REGISTRATION_REJECTED = frozenset({"invalid_client", "unauthorized_client"})
+"""OAuth token errors (RFC 6749, 5.2) that say the app registration itself is not accepted."""
 _PUBLIC = (
     "sign_in_request",
     "complete_sign_in",
@@ -162,11 +171,13 @@ class CalendarProvider(abc.ABC):
 
     `capabilities` may hold `delta-sync` (positions; without it every read is full),
     `multiple-calendars`, `join-link-data` (the event's structured join link is trusted) and
-    `response-status`. `scopes` are exactly the permissions the sign-in asks for.
+    `response-status`. `scopes` are exactly the permissions the sign-in asks for;
+    `registration` is the declaration's registration fields.
     """
 
     capabilities: ClassVar[frozenset[str]]
     scopes: ClassVar[tuple[str, ...]]
+    registration: ClassVar[tuple[CredentialField, ...]]
 
     def __init_subclass__(cls, vendor: str | None = None, **kwargs: object) -> None:
         """`vendor`: the id of the declaration this class serves, so that `provider_for` can
@@ -188,15 +199,19 @@ class CalendarProvider(abc.ABC):
         *,
         sleep: Callable[[float], None] = time.sleep,
         account_locks: AccountLocks = ACCOUNT_LOCKS,
+        builtins: BuiltinSource | None = None,
     ) -> None:
-        """`account_locks` are the locks the account service also takes (providers are built
-        per call, so refreshes of one account are serialised across instances through them).
+        """`builtins` holds the app's own registrations, asked when a built-in account's token
+        is refreshed; without it there are none. `account_locks` are the locks the account
+        service also takes (providers are built per call, so refreshes of one account are
+        serialised across instances through them).
         """
         self.__client = http
         self.__secrets = secrets
         self.__clock = clock
         self.__sleep = sleep
         self.__locks = account_locks
+        self.__builtins = builtins
         self.__http = ReadOnlyHttp(http, self.__exchange)
 
     # --- Public: callers use only these. Never overridden. ---
@@ -293,15 +308,18 @@ class CalendarProvider(abc.ABC):
             raise NotSupported
 
     @final
-    def redirect_problem(self, error: str | None, subcode: str | None) -> VendorProblem | None:
+    def redirect_problem(
+        self, error: str | None, subcode: str | None, description: str | None = None
+    ) -> VendorProblem | None:
         """What an error on the sign-in redirect means: None when the user cancelled, else the
-        problem (`OTHER` when nothing more is known). `error` is the redirect's OAuth error code
-        and `subcode` a vendor detail code from its description; either may be None. Never
-        raises, sends nothing, and logs the problem name only.
+        problem (`OTHER` when nothing more is known). `error` is the redirect's OAuth error code,
+        `subcode` a vendor detail code from its description and `description` that description
+        (vendor text: read by the hook, never logged or kept); any may be None. Never raises,
+        sends nothing, and logs the problem name only.
         """
         try:
             # A vendor's hook is not trusted to answer with a problem (or to answer at all).
-            found = cast(object, self._classify_redirect_error(error, subcode))
+            found = cast(object, self._classify_redirect_error(error, subcode, description))
         except Exception:
             found = VendorProblem.OTHER
         problem: VendorProblem | None
@@ -367,11 +385,12 @@ class CalendarProvider(abc.ABC):
     # --- Hooks with a default: a vendor overrides them only to know more. ---
 
     def _classify_redirect_error(
-        self, error: str | None, subcode: str | None
+        self, error: str | None, subcode: str | None, description: str | None
     ) -> VendorProblem | None:
         """An error on the sign-in redirect: `access_denied` (the user said no) is a cancel
         (None); anything else is `OTHER`. A vendor whose redirect carries codes that say more
         (an administrator must approve, a policy blocks) maps them first and defers to this.
+        `description` is ignored here; a vendor that reads it keeps nothing of it.
         """
         return None if error == "access_denied" else VendorProblem.OTHER
 
@@ -395,7 +414,8 @@ class CalendarProvider(abc.ABC):
         request = self.__client.build_request(
             "POST", url, data=dict(data), headers={"Accept": "application/json"}, timeout=TIMEOUT_S
         )
-        return self.__exchange(request, follow_redirects=False)
+        refresh = data.get("grant_type") == "refresh_token"
+        return self.__exchange(request, follow_redirects=False, refresh=refresh)
 
     # --- Internals. ---
 
@@ -408,7 +428,11 @@ class CalendarProvider(abc.ABC):
             _token_request_by.reset(allowed)
 
     def __exchange(
-        self, request: httpx2.Request, follow_redirects: bool | None = None
+        self,
+        request: httpx2.Request,
+        follow_redirects: bool | None = None,
+        *,
+        refresh: bool = False,
     ) -> httpx2.Response:
         try:
             if follow_redirects is None:
@@ -425,6 +449,10 @@ class CalendarProvider(abc.ABC):
             problem = self._classify_error(response)
         except Exception:
             problem = VendorProblem.OTHER
+        # The account cannot go on with this sign-in: the user reconnects. A code exchange
+        # stays a plain failure, as no account depends on it yet.
+        if refresh and problem is VendorProblem.OTHER and _rejects_registration(response):
+            problem = VendorProblem.ACCESS_REVOKED
         retry_after = self.__retry_after(response) if problem in _RETRIED else None
         _log.debug("A calendar vendor answered %d: %s.", response.status_code, problem.value)
         raise ProviderProblem(problem, retry_after) from None
@@ -522,15 +550,27 @@ class CalendarProvider(abc.ABC):
         )
 
     def __registration(self, account: AccountRecord) -> Registration:
-        """The account's app registration: client ID and authority from its row, the client
-        secret (if any) from the vault. Passed to `_token_request` only; never logged.
+        """The account's app registration. A built-in account takes the holder's values as they
+        are now (raising `BuiltinRegistrationMissing` if there are none): its row and the vault
+        hold none. Otherwise client ID and authority come from the row and the client secret
+        (if any) from the vault. Passed to `_token_request` only; never logged. An own one
+        lacking a required value cannot be used: `ACCESS_REVOKED` (reconnect), with nothing
+        sent. A vault that cannot be read raises `StoreError` instead.
         """
+        if account.registration_source == "builtin":
+            builtins = self.__builtins
+            found = None if builtins is None else builtins.for_vendor(account.vendor_id)
+            if found is None:
+                raise BuiltinRegistrationMissing
+            return found
         values = {CLIENT_ID: account.client_id}
         if account.authority:
             values[AUTHORITY] = account.authority
         secret = self.__secrets.client_secret(account.id)
         if secret:
             values[CLIENT_SECRET] = secret
+        if any(field.required and not values.get(field.id) for field in self.registration):
+            raise ProviderProblem(VendorProblem.ACCESS_REVOKED)
         return Registration(values)
 
     def __read(
@@ -674,6 +714,17 @@ def _left_out(event: CalendarEvent) -> bool:
     )
 
 
+def _rejects_registration(response: httpx2.Response) -> bool:
+    try:
+        body = cast(object, response.json())
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = cast("dict[str, object]", body).get("error")
+    return isinstance(error, str) and error in _REGISTRATION_REJECTED
+
+
 def _access(tokens: StoredTokens) -> str:
     assert tokens.access_token is not None  # checked by `__usable`
     return tokens.access_token
@@ -699,6 +750,7 @@ def provider_for(
     clock: Callable[[], datetime],
     *,
     account_locks: AccountLocks = ACCOUNT_LOCKS,
+    builtins: BuiltinSource | None = None,
 ) -> CalendarProvider:
     """The provider of `vendor`, built from its declaration: the app's way to build one without
     importing a vendor module. Raises `UnknownVendor` if no class serves the declaration's id.
@@ -706,4 +758,4 @@ def provider_for(
     cls = _BY_VENDOR.get(vendor.id)
     if cls is None:
         raise UnknownVendor
-    return cls(http, secrets, clock, account_locks=account_locks)
+    return cls(http, secrets, clock, account_locks=account_locks, builtins=builtins)

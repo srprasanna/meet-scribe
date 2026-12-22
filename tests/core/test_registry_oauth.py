@@ -9,7 +9,6 @@ from scribe.core.registry import (
     OAuthSignIn,
     ProviderKind,
     ProviderRegistry,
-    Registration,
 )
 from scribe.logs.redact import Redactor
 from scribe.secrets.vault import KeyringVault
@@ -51,11 +50,11 @@ def test_no_calendar_vendors_is_an_empty_list() -> None:
     assert ProviderRegistry([fake_vendor()]).vendors(ProviderKind.CALENDAR) == []
 
 
-def test_a_default_registration_is_kept() -> None:
+def test_builtin_is_kept() -> None:
     sign_in = OAuthSignIn(
         scopes=("read",),
         registration=(CredentialField("client_id", "Client ID", secret=False),),
-        default_registration=Registration({"client_id": "abc"}),
+        builtin=True,
     )
     vendor = fake_calendar_declaration(sign_in=sign_in)
 
@@ -109,6 +108,13 @@ def test_sign_in_with_duplicate_registration_ids_is_not_offered(
 
 def test_a_sign_in_that_is_not_one_is_not_offered(caplog: pytest.LogCaptureFixture) -> None:
     _rejected(caplog, sign_in="oauth")
+
+
+def test_sign_in_with_a_builtin_that_is_not_a_flag_is_not_offered(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bad = OAuthSignIn(scopes=("read",), registration=(), builtin="yes")  # pyright: ignore[reportArgumentType]
+    _rejected(caplog, sign_in=bad)
 
 
 def test_a_fields_vendor_must_not_be_multi_account(caplog: pytest.LogCaptureFixture) -> None:

@@ -18,3 +18,5 @@ src-tauri/binaries/
 src-tauri/gen/
 src-tauri/tauri.windows-signing.conf.json
 ci.db
+# Written by the build with the built-in registration values
+src/scribe/_builtin_values.py

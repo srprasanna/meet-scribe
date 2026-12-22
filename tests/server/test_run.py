@@ -5,14 +5,19 @@ import subprocess
 import sys
 import urllib.request
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from scribe.server import run
-from scribe.server.services import Services
+from scribe.server.services import Services, build_services
+from tests.fakes.builtins import FAKE_BUILTIN_ENV, FAKE_MS_CLIENT_ID
+from tests.fakes.credentials import FakeBackend
+from tests.fakes.openers import FakeUrlOpener
 
 
 @pytest.fixture(autouse=True)
@@ -244,3 +249,17 @@ def test_a_failing_sender_close_does_not_skip_the_rest_of_the_shutdown() -> None
         "db",
         "logs",
     ]
+
+
+def test_build_services_gives_sign_in_the_builtin_registrations_of_its_environment() -> None:
+    opener = FakeUrlOpener()
+    services = replace(build_services(FAKE_BUILTIN_ENV, backend=FakeBackend()), url_opener=opener)
+    assert services.calendar_accounts is not None
+    try:
+        session = services.calendar_accounts.begin_sign_in(
+            "microsoft", {}, use_own_registration=False
+        )
+    finally:
+        services.calendar_accounts.close()
+    assert opener.urls == [session.url]
+    assert parse_qs(urlsplit(session.url).query)["client_id"] == [FAKE_MS_CLIENT_ID]

@@ -104,9 +104,16 @@ def authority_of(registration: Registration) -> str:
     return value
 
 
+REGISTRATION = (
+    CredentialField("client_id", "Application (client) ID", secret=False),
+    CredentialField("authority", "Authority (common, or a tenant)", secret=False, required=False),
+)
+
+
 class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
     capabilities: ClassVar[frozenset[str]] = CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = SCOPES
+    registration: ClassVar[tuple[CredentialField, ...]] = REGISTRATION
 
     def _authorize_url(
         self, registration: Registration, challenge: str, state: str, redirect_uri: str
@@ -233,7 +240,7 @@ class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
         )
 
     def _classify_redirect_error(
-        self, error: str | None, subcode: str | None
+        self, error: str | None, subcode: str | None, description: str | None
     ) -> VendorProblem | None:
         """The sign-in redirect carries the AADSTS code first in its description (for example
         `access_denied` with AADSTS65001 when an administrator must approve the app)."""
@@ -242,7 +249,7 @@ class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
             return VendorProblem.ADMIN_CONSENT_REQUIRED
         if number in _BLOCKED:
             return VendorProblem.BLOCKED_BY_POLICY
-        return super()._classify_redirect_error(error, subcode)
+        return super()._classify_redirect_error(error, subcode, description)
 
     def _classify_error(self, response: httpx2.Response) -> VendorProblem:
         status = response.status_code
@@ -349,12 +356,8 @@ MICROSOFT = VendorDeclaration(
     capabilities=("delta-sync", "multiple-calendars", "join-link-data", "response-status"),
     sign_in=OAuthSignIn(
         scopes=SCOPES,
-        registration=(
-            CredentialField("client_id", "Application (client) ID", secret=False),
-            CredentialField(
-                "authority", "Authority (common, or a tenant)", secret=False, required=False
-            ),
-        ),
+        registration=REGISTRATION,
+        builtin=True,
     ),
     multi_account=True,
 )

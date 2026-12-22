@@ -38,7 +38,7 @@ describe('waiting', () => {
   it('says it is waiting and cancels', async () => {
     status('waiting')
     const onClose = vi.fn()
-    renderWithProviders(<SignInDialog launch={{ url: manual, opened: true }} onClose={onClose} />)
+    renderWithProviders(<SignInDialog launch={{ url: manual, opened: true, vendorId: 'google', builtin: false }} onClose={onClose} />)
     const dialog = await screen.findByRole('dialog', { name: 'Sign in' })
     expect(dialog).toHaveTextContent('Waiting for you to finish signing in in your browser')
     expect(q.useSignInStatus).toHaveBeenCalledWith('s1')
@@ -50,7 +50,7 @@ describe('waiting', () => {
 
   it('shows the address as selectable text when the browser did not open', async () => {
     status('waiting')
-    renderWithProviders(<SignInDialog launch={{ url: manual, opened: false }} onClose={vi.fn()} />)
+    renderWithProviders(<SignInDialog launch={{ url: manual, opened: false, vendorId: 'google', builtin: false }} onClose={vi.fn()} />)
     const address = await screen.findByText(manual)
     expect(address).toHaveStyle({ userSelect: 'all' })
     expect(address.closest('a')).toBeNull()
@@ -59,7 +59,7 @@ describe('waiting', () => {
 
   it('keeps the address in the component only', async () => {
     status('waiting')
-    renderWithProviders(<SignInDialog launch={{ url: manual, opened: false }} onClose={vi.fn()} />)
+    renderWithProviders(<SignInDialog launch={{ url: manual, opened: false, vendorId: 'google', builtin: false }} onClose={vi.fn()} />)
     await screen.findByText(manual)
     expect(JSON.stringify(useSignInStore.getState())).not.toContain('login.example.test')
     expect(JSON.stringify(window.localStorage)).not.toContain('login.example.test')
@@ -181,7 +181,9 @@ describe('end states', () => {
     ['failed', 'sign_in_failed', /Sign-in did not succeed/],
   ]
   it.each(texts)('%s / %s shows its fixed text', async (state, code, text) => {
-    status(state as Status['state'], code, 'VENDOR TEXT that must not be shown')
+    // For the two states the core words by registration, its text is shown when sent: none here.
+    const byCore = code === 'admin_approval_needed' || code === 'reconnect_needed'
+    status(state as Status['state'], code, byCore ? null : 'VENDOR TEXT that must not be shown')
     renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent(text)
     expect(screen.queryByText(/VENDOR TEXT/)).not.toBeInTheDocument()
@@ -236,4 +238,67 @@ it('closes the sign-in session when closed from the end state', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
   expect(onClose).toHaveBeenCalled()
   expect(useSignInStore.getState().sessionId).toBeNull()
+})
+
+describe('failures told by the core', () => {
+  const guideButton = { name: 'How to set up an app registration' }
+  const useOwn = { name: 'Use my own app registration' }
+
+  it.each(['admin_approval_needed', 'reconnect_needed'])("shows the core's own text for %s, with the guide", async (code) => {
+    const detail = 'Ask your IT team to approve "Meet Scribe", or connect with your own app registration.'
+    status('failed', code, detail)
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(detail)
+    expect(within(alert).getByRole('button', guideButton)).toBeInTheDocument()
+  })
+
+  it('says the shared registration is full and offers the own one', async () => {
+    status('failed', 'registration_full')
+    const onUseOwn = vi.fn()
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} onUseOwn={onUseOwn} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Meet Scribe's shared Google registration is full. Use your own app registration to connect.",
+    )
+    fireEvent.click(screen.getByRole('button', useOwn))
+    expect(onUseOwn).toHaveBeenCalledOnce()
+  })
+
+  const builtinText =
+    "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration."
+  const launch = (builtin: boolean) => ({ url: manual, opened: true, vendorId: 'microsoft', builtin })
+
+  it('says a failed built-in sign-in in its own words and offers the own registration', async () => {
+    status('failed', 'sign_in_failed', builtinText)
+    const onUseOwn = vi.fn()
+    renderWithProviders(<SignInDialog launch={launch(true)} onClose={vi.fn()} onUseOwn={onUseOwn} />)
+    expect((await screen.findByRole('alert')).textContent).toBe(builtinText)
+    fireEvent.click(screen.getByRole('button', useOwn))
+    expect(onUseOwn).toHaveBeenCalledOnce()
+  })
+
+  it("shows the core's words for it, not its own copy", async () => {
+    status('failed', 'sign_in_failed', 'What the core says.')
+    renderWithProviders(<SignInDialog launch={launch(true)} onClose={vi.fn()} onUseOwn={vi.fn()} />)
+    expect((await screen.findByRole('alert')).textContent).toBe('What the core says.')
+  })
+
+  it('keeps the text of a failed own-registration sign-in', async () => {
+    status('failed', 'sign_in_failed')
+    renderWithProviders(<SignInDialog launch={launch(false)} onClose={vi.fn()} onUseOwn={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Sign-in did not succeed. Check the app registration values, then try again.',
+    )
+    expect(screen.queryByRole('button', useOwn)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['another failure', 'sign_in_failed', vi.fn()],
+    ['no way to open the form', 'registration_full', undefined],
+  ])('has no own-registration button with %s', async (_, code, onUseOwn) => {
+    status('failed', code)
+    renderWithProviders(<SignInDialog launch={null} onClose={vi.fn()} onUseOwn={onUseOwn} />)
+    await screen.findByRole('alert')
+    expect(screen.queryByRole('button', useOwn)).not.toBeInTheDocument()
+  })
 })

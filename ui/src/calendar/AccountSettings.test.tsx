@@ -59,11 +59,46 @@ describe.each(['light', 'dark'])('account settings, smoke test under the %s clas
     fireEvent.change(screen.getByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
     await waitFor(() =>
-      expect(start.mutateAsync).toHaveBeenCalledWith({ vendor_id: 'microsoft', values: { client_id: GUID } }),
+      expect(start.mutateAsync).toHaveBeenCalledWith({ vendor_id: 'microsoft', values: { client_id: GUID }, use_own_registration: true }),
     )
     expect(await screen.findByText('https://login.example.test/auth?state=z')).toBeInTheDocument()
     expect(useSignInStore.getState().sessionId).toBe('s1')
     expect(JSON.stringify(useSignInStore.getState())).not.toContain('login.example')
+  })
+
+  it('sends the choice of registration', async () => {
+    vi.mocked(q.useVendors).mockReturnValue(
+      queryResult({ vendors: [{ ...microsoft, builtin_registration: true }, { ...google, builtin_registration: true }] }) as never,
+    )
+    vi.mocked(q.useSignInStatus).mockReturnValue(
+      queryResult({ state: 'failed', code: 'sign_in_failed', detail: null, account_id: null }) as never,
+    )
+    renderIt()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Microsoft 365' }))
+    expect(start.mutateAsync).toHaveBeenLastCalledWith({ vendor_id: 'microsoft', values: {}, use_own_registration: false })
+    fireEvent.click(await screen.findByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced: use my own app registration' }))
+    fireEvent.change(await screen.findByLabelText(/Application \(client\) ID/), { target: { value: GUID } })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft 365' }))
+    expect(start.mutateAsync).toHaveBeenLastCalledWith({
+      vendor_id: 'microsoft',
+      values: { client_id: GUID },
+      use_own_registration: true,
+    })
+  })
+
+  it('closes Advanced when the calendar service changes', async () => {
+    vi.mocked(q.useVendors).mockReturnValue(
+      queryResult({ vendors: [{ ...microsoft, builtin_registration: true }, { ...google, builtin_registration: true }] }) as never,
+    )
+    renderIt()
+    const advanced = () => screen.getByRole('button', { name: 'Advanced: use my own app registration' })
+    fireEvent.click(advanced())
+    await screen.findByLabelText(/Application \(client\) ID/)
+    fireEvent.change(screen.getByLabelText('Calendar service'), { target: { value: 'google' } })
+    expect(advanced()).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByLabelText(/Client secret/)).not.toBeInTheDocument()
   })
 
   it('starts nothing for a missing value', () => {
@@ -165,6 +200,13 @@ describe.each(['light', 'dark'])('account settings, smoke test under the %s clas
     await waitFor(() => expect(useSignInStore.getState().sessionId).toBeNull())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+})
+
+it('says which registration accounts sign in with', () => {
+  renderWithProviders(<AccountSettings />)
+  expect(
+    screen.getByText(/Each account signs in with Meet Scribe's registration, or with your own if you choose\./),
+  ).toBeInTheDocument()
 })
 
 it('says when the vendors cannot be loaded', () => {

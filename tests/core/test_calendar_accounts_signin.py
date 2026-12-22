@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx2
 import pytest
 
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_accounts import (
     FINISHED_TTL,
     MAX_FINISHED,
@@ -36,6 +37,7 @@ from scribe.core.calendar_types import AccountState, StoredTokens
 from scribe.core.ports import ChangeArea, StoreLocked
 from scribe.core.providers import MissingFields
 from scribe.core.registry import (
+    BuiltinRegistrationUnavailable,
     InvalidRegistration,
     ProviderRegistry,
     UnknownVendor,
@@ -44,11 +46,13 @@ from scribe.core.registry import (
 from scribe.logs.redact import Redactor
 from scribe.providers._common.loopback import LoopbackListener, LoopbackResult, Outcome
 from scribe.providers.calendar.base import CalendarProvider
+from scribe.providers.calendar.google import GOOGLE, GoogleCalendar
 from scribe.providers.calendar.microsoft import MICROSOFT, MicrosoftCalendar
 from scribe.secrets.account_secrets import VaultAccountSecrets, secret_names
 from scribe.secrets.vault import KeyringVault
 from scribe.storage.calendar import CalendarStore
 from scribe.storage.database import Database
+from tests.fakes.builtins import FAKE_MS_CLIENT_ID, fake_builtins
 from tests.fakes.calendar_vendor import (
     FAKE_VENDOR_TEXT,
     FakeCalendarProvider,
@@ -96,13 +100,14 @@ class FakeListener:
         subcode: str | None = None,
         *,
         denied: bool = False,
+        description: str | None = None,
     ) -> bool:
         """What a browser request would deliver; False if it was refused. `denied` ends the
         wait as a redirect whose error was not a plain code (the listener drops it)."""
         if self.result is not None or state != self.expected:
             return False
         if error is not None or denied:
-            self.result = LoopbackResult(None, error, "denied", subcode)
+            self.result = LoopbackResult(None, error, "denied", subcode, description)
         elif code:
             self.result = LoopbackResult(code, None, "code")
         else:
@@ -188,7 +193,14 @@ class LockedOn:
 
 
 class Harness:
-    def __init__(self, db: Database, *, vault: Any = None) -> None:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        vault: Any = None,
+        builtins: BuiltinRegistrations | None = None,
+    ) -> None:
+        self.builtins = builtins or fake_builtins()
         self.backend = FakeBackend()
         self.base_vault = KeyringVault(self.backend, Redactor())
         self.vault = vault(self.base_vault) if vault else self.base_vault
@@ -213,7 +225,13 @@ class Harness:
     def make_provider(self, vendor: VendorDeclaration) -> CalendarProvider:
         client = httpx2.Client(transport=httpx2.MockTransport(self.vendor))
         cls = MicrosoftCalendar if vendor.id == MICROSOFT.id else FakeCalendarProvider
-        return cls(client, self.secrets, lambda: self.now, sleep=lambda _s: None)
+        return cls(
+            client,
+            self.secrets,
+            lambda: self.now,
+            sleep=lambda _s: None,
+            builtins=self.builtins,
+        )
 
     def trigger(self, account_id: str | None) -> None:
         self.synced.append(account_id)
@@ -236,6 +254,7 @@ class Harness:
             self.trigger,
             listener_factory=self.listener_factory,
             start_worker=self.start_worker,
+            builtins=self.builtins,
         )
 
     def run(self) -> None:
@@ -617,6 +636,35 @@ def test_user_denies_means_cancelled_and_no_account(h: Harness) -> None:
     assert status.state == "cancelled" and status.code == "sign_in_cancelled"
     assert status.account is None and h.store.list_accounts() == []
     assert h.vendor.requests == [] and h.notifier.areas == [] and h.synced == []
+
+
+def test_a_builtin_sign_in_uses_the_holder_and_authority_common(h: Harness) -> None:
+    session = h.service().begin_sign_in("microsoft", {}, use_own_registration=False)
+    url = urlsplit(session.url)
+    assert session.url.startswith("https://login.microsoftonline.com/common/")
+    assert parse_qs(url.query)["client_id"] == [FAKE_MS_CLIENT_ID]
+
+
+def test_blank_values_may_come_with_the_builtin(h: Harness) -> None:
+    h.service().begin_sign_in("microsoft", {"client_id": "  "}, use_own_registration=False)
+    assert len(h.opener.urls) == 1
+
+
+def test_builtin_with_values_is_refused_and_nothing_is_opened(h: Harness) -> None:
+    with pytest.raises(InvalidRegistration) as caught:
+        h.service().begin_sign_in("microsoft", VALUES, use_own_registration=False)
+    assert str(caught.value) == (
+        "Values were sent with the built-in registration. "
+        "Choose your own app registration to use them."
+    )
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
+
+
+def test_builtin_unavailable_starts_nothing(db: Database) -> None:
+    h = Harness(db, builtins=fake_builtins({}))
+    with pytest.raises(BuiltinRegistrationUnavailable):
+        h.service().begin_sign_in("microsoft", {}, use_own_registration=False)
+    assert h.listeners == [] and h.opener.urls == [] and h.workers == []
 
 
 MS_VALUES = {"client_id": "ms-client", "authority": "contoso.onmicrosoft.com"}
@@ -1186,3 +1234,58 @@ def test_success_logs_hold_nothing_secret(h: Harness, caplog: pytest.LogCaptureF
     session, _ = sign_in(h, h.service(), values=WITH_SECRET)
     assert_clean_logs(caplog, session)
     assert session.id in caplog.text
+
+
+# --- Google's shared registration is full (best effort). ---
+
+
+class GoogleHarness(Harness):
+    def make_provider(self, vendor: VendorDeclaration) -> CalendarProvider:
+        client = httpx2.Client(transport=httpx2.MockTransport(self.vendor))
+        return GoogleCalendar(
+            client, self.secrets, lambda: self.now, sleep=lambda _s: None, builtins=self.builtins
+        )
+
+    def service(self) -> CalendarAccountService:
+        return CalendarAccountService(
+            ProviderRegistry([GOOGLE]),
+            self.store,
+            self.secrets,
+            self.vault,
+            self.opener,
+            self.make_provider,
+            self.notifier,
+            lambda: self.now,
+            self.trigger,
+            listener_factory=self.listener_factory,
+            start_worker=self.start_worker,
+            builtins=self.builtins,
+        )
+
+
+@pytest.mark.parametrize(
+    ("use_own", "values", "code"),
+    [(False, {}, "registration_full"), (True, WITH_SECRET, "sign_in_failed")],
+)
+def test_a_google_cap_redirect_ends_by_registration_source(
+    db: Database,
+    caplog: pytest.LogCaptureFixture,
+    use_own: bool,
+    values: Mapping[str, str],
+    code: str,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    h = GoogleHarness(db)
+    service = h.service()
+    session = service.begin_sign_in("google", values, use_own_registration=use_own)
+    assert h.listeners[-1].callback(
+        state_of(session.url),
+        error="access_denied",
+        description=f"{FAKE_VENDOR_TEXT}: user cap reached",
+    )
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert (status.state, status.code, status.failure) == ("failed", code, None)
+    assert status.account is None and h.store.list_accounts() == []
+    assert h.vendor.requests == [] and vault_is_empty(h)
+    assert FAKE_VENDOR_TEXT not in caplog.text + repr(status)

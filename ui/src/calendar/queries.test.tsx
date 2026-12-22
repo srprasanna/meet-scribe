@@ -54,10 +54,15 @@ const cases: Case[] = [
   {
     name: 'useStartSignIn',
     hook: q.useStartSignIn,
-    arg: { vendor_id: 'google', values: {} },
+    arg: { vendor_id: 'google', values: {}, use_own_registration: true },
     keys: [],
   },
-  { name: 'useCancelSignIn', hook: q.useCancelSignIn, arg: 's1', keys: [] },
+  {
+    name: 'useCancelSignIn',
+    hook: q.useCancelSignIn,
+    arg: 's1',
+    keys: [['calendar', 'sign-ins', 's1']],
+  },
   {
     name: 'useReconnect',
     hook: q.useReconnect,

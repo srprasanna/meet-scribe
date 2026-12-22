@@ -20,11 +20,12 @@ from scribe.core.account_locks import ACCOUNT_LOCKS, AccountLocks
 from scribe.core.calendar_accounts import (
     AccountView,
     CalendarAccountService,
+    MaskedRegistration,
     SignInSession,
     SignInStatus,
     UnknownAccount,
 )
-from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_states import BUILTIN_MISSING_TEXT, STATE_TEXT, state_text
 from scribe.core.calendar_types import (
     AccountState,
     ChangeSummary,
@@ -39,6 +40,7 @@ from scribe.core.ports import (
     DataUnavailable,
     StoreLocked,
 )
+from scribe.core.registry import BuiltinRegistrationUnavailable
 from scribe.providers.calendar.base import CalendarProvider
 from scribe.secrets.account_secrets import secret_names
 from scribe.storage.database import Database
@@ -49,12 +51,14 @@ from tests.core.test_calendar_accounts_signin import (
     REFRESH,
     VALUES,
     WITH_SECRET,
+    GoogleHarness,
     Harness,
     Vendor,
     assert_clean_logs,
     sign_in,
     state_of,
 )
+from tests.fakes.builtins import FAKE_MS_CLIENT_ID, fake_builtins
 from tests.fakes.calendar_vendor import FAKE_VENDOR_TEXT, fake_calendar_declaration
 from tests.storage.helpers import opened
 
@@ -371,6 +375,151 @@ def test_a_failed_reconnect_without_old_tokens_removes_the_new_ones(db: Database
     assert h.base_vault.read(secret_names(account_id)[1]) is None
     # The account's own client secret is kept, so that a reconnect can use it.
     assert h.secrets.client_secret(account_id) == "the-client-secret-value"
+
+
+# --- Reconnect of built-in and own registrations (with the Microsoft vendor). ---
+
+MS_OWN = {"client_id": "ms-own-client", "authority": "contoso.onmicrosoft.com"}
+
+
+class MsVendor(CalVendor):
+    """The fake vendor, also answering Microsoft's token and identity addresses."""
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        if path.endswith("/oauth2/v2.0/token"):
+            self.requests.append(request)
+            body = {"access_token": ACCESS, "refresh_token": self.refresh, "expires_in": 3600}
+            return httpx2.Response(200, json=body)
+        if path == "/v1.0/me":
+            self.requests.append(request)
+            return httpx2.Response(200, json={"mail": self.address, "displayName": self.name})
+        return super().__call__(request)
+
+
+def connect_microsoft(
+    h: Harness, service: CalendarAccountService, values: dict[str, str] | None = None
+) -> str:
+    """Connect a Microsoft account, needing a reconnect: with `values` as the user's own
+    registration, else the built-in one."""
+    h.vendor = MsVendor()
+    session = service.begin_sign_in(
+        "microsoft", values or {}, use_own_registration=values is not None
+    )
+    assert h.listeners[-1].callback(state_of(session.url), code="the-code")
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert status.account is not None
+    account_id = status.account.id
+    h.store.set_state(account_id, AccountState.NEEDS_RECONNECT, NOW)
+    h.vendor.requests.clear()
+    h.synced.clear()
+    return account_id
+
+
+@pytest.mark.parametrize("how", ["exchange", "redirect", "commit", "crash"])
+def test_a_failed_builtin_sign_in_carries_its_source(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    h.vendor = CalVendor() if how == "exchange" else MsVendor()
+    service = h.service()
+    session = service.begin_sign_in("microsoft", {}, use_own_registration=False)
+    listener = h.listeners[-1]
+    if how == "redirect":
+        assert listener.callback(state_of(session.url), error="server_error", denied=True)
+    else:
+        assert listener.callback(state_of(session.url), code="c")
+    if how == "exchange":
+        h.vendor.error = (401, "invalid_client")
+    elif how == "commit":
+        h.vendor.refresh = None
+    elif how == "crash":
+
+        def crash() -> object:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(listener, "wait", crash)
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert (status.state, status.code, status.source) == ("failed", "sign_in_failed", "builtin")
+
+
+def token_form(h: Harness) -> dict[str, list[str]]:
+    (post,) = [r for r in h.vendor.requests if r.url.path.endswith("/token")]
+    return parse_qs(post.content.decode())
+
+
+def test_reconnect_of_a_builtin_account_asks_for_nothing_and_succeeds(h: Harness) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service)
+    h.vendor.refresh = "refresh-2"
+
+    session, status = reconnect(h, service, account_id)
+
+    assert parse_qs(urlsplit(session.url).query)["client_id"] == [FAKE_MS_CLIENT_ID]
+    assert status.state == "done" and status.account is not None
+    assert status.account.id == account_id
+    assert status.account.state is AccountState.WORKING
+    assert status.account.registration_source == "builtin"
+    assert status.account.client_id == "" and status.account.authority is None
+    assert h.secrets.client_secret(account_id) is None
+    assert token_form(h)["client_id"] == [FAKE_MS_CLIENT_ID]
+    tokens = h.secrets.tokens(account_id)
+    assert tokens is not None and tokens.refresh_token == "refresh-2"
+    assert h.synced == [account_id]
+
+
+def test_reconnect_without_a_builtin_value_changes_nothing(h: Harness) -> None:
+    account_id = connect_microsoft(h, h.service())
+    h.builtins = fake_builtins({})
+    service = h.service()
+    before_rows = h.store.list_accounts()
+    before_vault = dict(h.backend.items)
+    listeners, urls = len(h.listeners), list(h.opener.urls)
+    h.notifier.areas.clear()
+
+    with pytest.raises(BuiltinRegistrationUnavailable):
+        service.reconnect(account_id)
+
+    assert len(h.listeners) == listeners and h.opener.urls == urls and h.workers == []
+    assert h.store.list_accounts() == before_rows
+    assert h.backend.items == before_vault
+    assert h.vendor.requests == []
+    assert h.notifier.areas == [] and h.synced == []
+
+
+def test_reconnect_of_a_builtin_account_as_another_address_changes_nothing(h: Harness) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service)
+    before_rows = h.store.list_accounts()
+    before_vault = dict(h.backend.items)
+    h.notifier.areas.clear()
+    h.vendor.address = "someone@example.com"
+    h.vendor.refresh = "refresh-other"
+
+    _, status = reconnect(h, service, account_id)
+
+    assert status == SignInStatus("failed", None, None, "different_account", "builtin")
+    assert h.store.list_accounts() == before_rows
+    assert h.backend.items == before_vault
+    assert h.notifier.areas == [] and h.synced == []
+
+
+def test_reconnect_of_an_own_account_uses_its_stored_values_even_with_builtins(
+    h: Harness,
+) -> None:
+    service = h.service()
+    account_id = connect_microsoft(h, service, values=MS_OWN)
+
+    session, status = reconnect(h, service, account_id)
+
+    url = urlsplit(session.url)
+    assert url.path.startswith("/contoso.onmicrosoft.com/")
+    assert parse_qs(url.query)["client_id"] == ["ms-own-client"]
+    assert token_form(h)["client_id"] == ["ms-own-client"]
+    assert status.account is not None
+    assert status.account.registration_source == "own"
+    assert status.account.client_id == "ms-own-client"
 
 
 # --- Paused. ---
@@ -1122,6 +1271,108 @@ def test_restored_drops_a_stale_unreachable_note(h: Harness) -> None:
     assert not service.accounts()[0].calendars_unreachable
 
 
+def restored_row(h: Harness, vendor_id: str, source: str, address: str = "a@example.com") -> str:
+    """An account row as a backup brings it back."""
+    own = source == "own"
+    return h.store.add_account(
+        vendor_id=vendor_id,
+        address=address,
+        display_name="Example Person",
+        client_id="the-client-id" if own else "",
+        authority=None,
+        registration_source="own" if own else "builtin",
+        now=NOW,
+    ).id
+
+
+@pytest.mark.parametrize(
+    ("source", "secret", "expected"),
+    [
+        ("builtin", "fake-own-secret", AccountState.NEEDS_RECONNECT),
+        ("builtin", None, AccountState.WORKING),
+        ("own", None, AccountState.NEEDS_RECONNECT),
+        ("own", "fake-own-secret", AccountState.WORKING),
+    ],
+)
+def test_restored_marks_an_account_whose_row_and_vault_disagree(
+    db: Database, source: str, secret: str | None, expected: AccountState
+) -> None:
+    h = GoogleHarness(db)  # Google declares a required client secret
+    account_id = restored_row(h, "google", source)
+    h.secrets.save_client_secret(account_id, secret)
+    h.secrets.save_tokens(account_id, StoredTokens(ACCESS, REFRESH, NOW))
+    service = h.service()
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is expected
+    assert h.secrets.client_secret(account_id) == secret  # nothing is removed
+    assert h.secrets.tokens(account_id) is not None
+    assert h.notifier.areas == []
+
+
+def test_restored_leaves_an_own_account_whose_vendor_needs_no_secret(h: Harness) -> None:
+    service = h.service()
+    account_id = restored_row(h, "microsoft", "own")
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+
+def test_an_account_left_unchecked_by_a_locked_restore_is_found_at_its_next_refresh(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = GoogleHarness(db)
+    account_id = restored_row(h, "google", "own")
+    h.secrets.save_tokens(account_id, StoredTokens(ACCESS, REFRESH, NOW))
+    service = h.service()
+    read = h.secrets.client_secret
+
+    def locked(_account_id: str) -> str | None:
+        raise StoreLocked("The keyring is locked.")
+
+    monkeypatch.setattr(h.secrets, "client_secret", locked)
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+    # Still locked at the refresh: as before, the state is not touched.
+    with pytest.raises(StoreLocked):
+        service.calendars(account_id)
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+    monkeypatch.setattr(h.secrets, "client_secret", read)  # unlocked
+    service.calendars(account_id)
+
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.NEEDS_RECONNECT
+    assert h.vendor.requests == []
+    assert h.secrets.tokens(account_id) is not None
+
+
+def test_restored_with_a_locked_store_asks_once_and_never_raises(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = GoogleHarness(db)
+    ids = [restored_row(h, "google", "own", f"{n}@example.com") for n in ("a", "b")]
+    asked: list[str] = []
+
+    def locked(account_id: str) -> str | None:
+        asked.append(account_id)
+        raise StoreLocked("The keyring is locked.")
+
+    monkeypatch.setattr(h.secrets, "client_secret", locked)
+    service = h.service()
+    with service.paused():
+        service.restored(ids)
+    assert len(asked) == 1
+    assert "StoreLocked" in caplog.text
+    assert_clean_logs(caplog, None)
+
+
 def test_remove_all_leaves_telling_the_ui_to_its_caller(h: Harness) -> None:
     service = h.service()
     connect(h, service)
@@ -1177,3 +1428,44 @@ def test_restored_with_unreadable_data_never_raises(
     with service.paused():
         service.restored(["0" * 32])
     assert "were not tidied" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("env_empty", "expected"),
+    [(True, BUILTIN_MISSING_TEXT), (False, state_text(AccountState.NEEDS_RECONNECT, "builtin"))],
+    ids=["no-builtin", "builtin"],
+)
+def test_a_builtin_account_to_reconnect_says_when_the_build_has_no_registration(
+    db: Database, env_empty: bool, expected: str
+) -> None:
+    h = Harness(db, builtins=fake_builtins({}) if env_empty else fake_builtins())
+    account = h.store.add_account(
+        vendor_id="microsoft",
+        address="person@example.com",
+        display_name="Example Person",
+        client_id="",
+        authority=None,
+        registration_source="builtin",
+        now=NOW,
+    )
+    h.store.set_state(account.id, AccountState.NEEDS_RECONNECT, NOW)
+    (view,) = h.service().accounts()
+    assert view.state_text == expected
+
+
+def test_a_builtin_account_is_shown_blank_and_its_vault_secret_is_never_read(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = harness(db)
+    account_id = connect_microsoft(h, h.service())
+    h.secrets.save_client_secret(account_id, "fake-leftover-secret")
+
+    def refuse(_account_id: str) -> str | None:
+        raise AssertionError("the vault must not be read for a built-in account")
+
+    monkeypatch.setattr(h.secrets, "client_secret", refuse)
+    service = h.service()
+
+    blank = MaskedRegistration(client_id="", authority=None, client_secret=None)
+    assert service.masked_registrations()[account_id] == blank
+    assert service.masked_registration(account_id) == blank

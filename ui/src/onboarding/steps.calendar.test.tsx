@@ -55,6 +55,9 @@ describe('calendar accounts step', () => {
     const { done } = show('calendar-accounts', core)
     expect(await screen.findByText('No calendar accounts are connected yet.')).toBeInTheDocument()
     expect(core.made('POST', '/calendar/sign-ins')).toEqual([])
+    expect(
+      screen.getByText(/Each account signs in with Meet Scribe's registration, or with your own if you choose\./),
+    ).toBeInTheDocument()
     expect(useSignInStore.getState().sessionId).toBeNull()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
     expect(done).not.toHaveBeenCalled()
@@ -66,7 +69,7 @@ describe('calendar accounts step', () => {
     const { done } = show('calendar-accounts', core)
     const dialog = await signInWithMicrosoft()
     expect(await within(dialog).findByText(/Account connected/)).toBeInTheDocument()
-    expect(core.made('POST', '/calendar/sign-ins')[0]?.body).toEqual({ vendor_id: 'microsoft', values: { client_id: GUID } })
+    expect(core.made('POST', '/calendar/sign-ins')[0]?.body).toEqual({ vendor_id: 'microsoft', values: { client_id: GUID }, use_own_registration: true })
     await click('Close')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(await screen.findByText('ana@example.com')).toBeInTheDocument()

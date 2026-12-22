@@ -74,7 +74,9 @@ class SignInProvider(Protocol):
         self, registration: Registration, code: str, verifier: str, redirect_uri: str
     ) -> tuple[AccountIdentity, TokenResponse]: ...
 
-    def redirect_problem(self, error: str | None, subcode: str | None) -> VendorProblem | None:
+    def redirect_problem(
+        self, error: str | None, subcode: str | None, description: str | None = None
+    ) -> VendorProblem | None:
         """None: the user cancelled at the vendor."""
         ...
 
@@ -93,13 +95,16 @@ class SignInSession:
 @dataclass(frozen=True)
 class SignInStatus:
     """How a sign-in stands. `failure` is the state a failure shows as (its text is
-    `STATE_TEXT[failure]`); `code` is the API error code of a failure or cancel.
+    `state_text(failure, source)`, `source` being the registration signed in with; a
+    `sign_in_failed` reads differently by it too); `code` is the API error code of a failure or
+    cancel.
     """
 
     state: SignInState
     account: AccountRecord | None = field(default=None, repr=False)
     failure: AccountState | None = None
     code: str | None = None
+    source: Literal["own", "builtin"] = "own"
 
 
 class UnknownSignIn(Exception):
@@ -304,15 +309,21 @@ class SignIns:
                 case "code" if result.code:
                     self._complete(session, result.code)
                 case "denied":
-                    problem = session.provider.redirect_problem(result.error, result.error_subcode)
-                    self._finish(session, _CANCELLED if problem is None else _failed(problem))
+                    problem = session.provider.redirect_problem(
+                        result.error, result.error_subcode, result.error_description
+                    )
+                    self._finish(
+                        session, _CANCELLED if problem is None else _failed(problem, session.source)
+                    )
                 case "timeout":
                     self._finish(session, _TIMED_OUT)
                 case _:
                     self._finish(session, _CANCELLED)
         except BaseException as error:  # a thread must not print a traceback
             _log.warning("Calendar sign-in %s failed: %s.", session.id, type(error).__name__)
-            self._finish(session, SignInStatus("failed", code="sign_in_failed"))
+            self._finish(
+                session, SignInStatus("failed", code="sign_in_failed", source=session.source)
+            )
 
     def _complete(self, session: PendingSignIn, code: str) -> None:
         try:
@@ -320,7 +331,8 @@ class SignIns:
                 session.registration, code, session.verifier, session.redirect_uri
             )
         except (CredentialsRejected, VendorUnreachable, VendorFailed) as error:
-            self._finish(session, _failed(error.problem or VendorProblem.OTHER))
+            problem = error.problem or VendorProblem.OTHER
+            self._finish(session, _failed(problem, session.source))
             return
         with self._lock:
             if session.status.state != "waiting":
@@ -329,7 +341,7 @@ class SignIns:
         try:
             account = self._commit(session, identity, tokens)
         except SignInFailed as failed:
-            status = SignInStatus("failed", None, failed.failure, failed.code)
+            status = SignInStatus("failed", None, failed.failure, failed.code, session.source)
         except StoreError as error:
             status = SignInStatus("failed", code=store_code(error))
         except DataUnavailable, DataBeingReplaced:
@@ -344,14 +356,16 @@ class SignIns:
             self._announce(status.account.id)
 
 
-def _failed(problem: VendorProblem) -> SignInStatus:
+def _failed(problem: VendorProblem, source: Literal["own", "builtin"]) -> SignInStatus:
     """A sign-in the vendor ended with `problem` (at the code exchange or on the redirect)."""
     if problem in _ACCOUNT_PROBLEMS:
         failure = state_for(problem)
-        return SignInStatus("failed", None, failure, FAILURE_CODE[failure])
+        return SignInStatus("failed", None, failure, FAILURE_CODE[failure], source)
+    if problem is VendorProblem.USER_CAP_REACHED and source == "builtin":
+        return SignInStatus("failed", code="registration_full", source=source)
     # Most often a client ID or secret the vendor does not accept: not a state of an account,
     # and not the network.
-    return SignInStatus("failed", code="sign_in_failed")
+    return SignInStatus("failed", code="sign_in_failed", source=source)
 
 
 def store_code(error: StoreError) -> str:

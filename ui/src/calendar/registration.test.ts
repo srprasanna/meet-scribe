@@ -103,10 +103,11 @@ describe('registrationSchema', () => {
     },
   )
 
-  it('makes every value optional when the app has a registration of its own, but still checks what is given', () => {
+  it('requires the declared fields also when the app has a registration of its own', () => {
     const builtin = { ...microsoft, builtin_registration: true }
-    expect(ok(builtin, { client_id: '', authority: '' }).success).toBe(true)
-    expect(ok(builtin, { client_id: 'nope' }).success).toBe(false)
+    expect(messages(builtin, { client_id: '', authority: '' })).toEqual([
+      'client_id: Application (client) ID is required.',
+    ])
   })
 
   it('allows at most 16 values', () => {

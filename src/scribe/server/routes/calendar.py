@@ -6,10 +6,12 @@ user to unlock the keyring, and listing calendars asks the vendor, so every rout
 function, which FastAPI runs in a thread. Every route is a `CodedRoute`: core errors are
 answered with the codes of design D8.
 
-No response holds a token, a client secret (it is shown masked), a delta position or vendor
-text, and no error repeats anything from a request. The agenda says whether a meeting has a link
-to join, never the link: the join route reads it from the store when it is called and opens it,
-and answers nothing. Who set a mark stays in the core (a clear is not a mark, and is not told).
+No response holds a token, a client secret (the user's own is shown masked), a delta position or
+vendor text, and no error repeats anything from a request. A built-in registration's client ID is
+only in the vendor's sign-in address (sign-in and reconnect), its secret nowhere. The agenda says
+whether a meeting has a link to join, never the link: the join route reads it from the store when it
+is called and opens it, and answers nothing. Who set a mark stays in the core (a clear is not a
+mark, and is not told).
 Nothing here logs: the core logs ids and code names only.
 """
 
@@ -19,6 +21,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, BaseModel, Field, SecretStr, StrictBool, StrictInt
 
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_accounts import (
     AccountView,
     CalendarAccountService,
@@ -27,7 +30,7 @@ from scribe.core.calendar_accounts import (
     SignInStatus,
 )
 from scribe.core.calendar_links import SETUP_GUIDE_URL
-from scribe.core.calendar_states import STATE_TEXT
+from scribe.core.calendar_states import state_text
 from scribe.core.calendar_sync import WINDOW_DAYS
 from scribe.core.calendar_types import (
     AccountState,
@@ -80,12 +83,16 @@ _BAD_RANGE = "The agenda range must end after it starts and cover at most 31 day
 _JOIN_FAILED = "The meeting link did not open. Open the meeting from your calendar instead."
 
 # What the user is told about a sign-in that ended without an account. A failure that is an
-# account state is told with that state's text (`STATE_TEXT`). Fixed texts: never vendor text.
+# account state is told with that state's text (`state_text`). Fixed texts: never vendor text.
 _SIGN_IN_TEXT: dict[str, str] = {
     "sign_in_cancelled": "Sign-in was cancelled. No account was added.",
     "sign_in_timeout": "Sign-in did not finish within 10 minutes. No account was added.",
     "sign_in_failed": (
         "Sign-in did not succeed. Check the app registration values, then try again."
+    ),
+    "registration_full": (
+        "Meet Scribe's shared Google registration is full. "
+        "Use your own app registration to connect."
     ),
     "different_account": (
         "You signed in to a different account. Nothing was changed: sign in as the account "
@@ -97,6 +104,10 @@ _SIGN_IN_TEXT: dict[str, str] = {
     "data_unavailable": "Your data cannot be used at the moment. No account was added.",
 }
 _SIGN_IN_FALLBACK = "Sign-in did not succeed. No account was added."
+_BUILTIN_SIGN_IN_FAILED = (
+    "Could not sign in with Meet Scribe's registration. "
+    "Try again, or use your own app registration."
+)
 
 
 class CalendarVendorInfo(BaseModel):
@@ -106,7 +117,9 @@ class CalendarVendorInfo(BaseModel):
     registration: list[FieldInfo]
     """The app registration values the user gives to sign in."""
     builtin_registration: bool
-    """The app has a registration of its own: the user's values are then optional."""
+    """This build has a registration of its own for the vendor: the default when signing in."""
+    builtin_warns_unverified: bool
+    """Signing in with the built-in registration may show Google's unverified-app warning."""
 
 
 class CalendarVendorList(BaseModel):
@@ -135,7 +148,10 @@ class AccountInfo(BaseModel):
     calendars_unreachable: bool
     missing_calendars: list[str]
     """Watched calendars the vendor no longer has, dropped since calendars were last chosen."""
+    registration_source: Literal["own", "builtin"]
+    """Whose app registration the account signs in with."""
     registration: RegistrationInfo
+    """The user's own registration values; empty for a built-in account."""
 
 
 class AccountList(BaseModel):
@@ -146,6 +162,8 @@ class SignInStart(BaseModel):
     vendor_id: str
     values: Annotated[dict[str, SecretStr], Field(default_factory=dict), hide_keys]
     """The app registration values by field id. A blank value is no value."""
+    use_own_registration: StrictBool = False
+    """Sign in with the values given instead of the built-in registration, which takes none."""
 
 
 class SignInStarted(BaseModel):
@@ -257,14 +275,15 @@ def calendar_vendors(services: Services) -> list[VendorDeclaration]:
     return [v for v in services.registry.vendors(ProviderKind.CALENDAR) if v.sign_in is not None]
 
 
-def _vendor(vendor: VendorDeclaration) -> CalendarVendorInfo:
+def _vendor(vendor: VendorDeclaration, builtins: BuiltinRegistrations) -> CalendarVendorInfo:
     assert vendor.sign_in is not None
     return CalendarVendorInfo(
         id=vendor.id,
         name=vendor.name,
         capabilities=list(vendor.capabilities),
         registration=field_infos(vendor.sign_in.registration),
-        builtin_registration=vendor.sign_in.default_registration is not None,
+        builtin_registration=builtins.for_vendor(vendor.id) is not None,
+        builtin_warns_unverified=builtins.warns_unverified(vendor.id),
     )
 
 
@@ -285,6 +304,7 @@ def _account(view: AccountView, masked: MaskedRegistration) -> AccountInfo:
         removing=view.removing,
         calendars_unreachable=view.calendars_unreachable,
         missing_calendars=list(view.missing_calendars),
+        registration_source=view.registration_source,
         registration=registration,
     )
 
@@ -297,7 +317,9 @@ def _status(status: SignInStatus) -> SignInStatusInfo:
     detail: str | None = None
     if status.state in ("failed", "cancelled"):
         if status.failure is not None:
-            detail = STATE_TEXT[status.failure]
+            detail = state_text(status.failure, status.source)
+        elif status.code == "sign_in_failed" and status.source == "builtin":
+            detail = _BUILTIN_SIGN_IN_FAILED
         else:
             detail = _SIGN_IN_TEXT.get(status.code or "", _SIGN_IN_FALLBACK)
     return SignInStatusInfo(
@@ -373,7 +395,9 @@ def _calendar(calendar: WatchedCalendar) -> CalendarInfo:
 
 @router.get("/vendors", operation_id="calendarVendors")
 def list_vendors(services: Running) -> CalendarVendorList:
-    return CalendarVendorList(vendors=[_vendor(v) for v in calendar_vendors(services)])
+    return CalendarVendorList(
+        vendors=[_vendor(v, services.builtins) for v in calendar_vendors(services)]
+    )
 
 
 @router.get("/accounts", operation_id="calendarAccounts")
@@ -389,7 +413,10 @@ def list_accounts(service: Accounts) -> AccountList:
 @router.post("/sign-ins", operation_id="startCalendarSignIn", responses=CODED_OR_INVALID)
 def start_sign_in(body: SignInStart, service: Accounts) -> SignInStarted:
     values = {key: value.get_secret_value() for key, value in body.values.items()}
-    return _started(service.begin_sign_in(body.vendor_id, values))
+    session = service.begin_sign_in(
+        body.vendor_id, values, use_own_registration=body.use_own_registration
+    )
+    return _started(session)
 
 
 @router.get("/sign-ins/{sign_in_id}", operation_id="calendarSignInStatus")

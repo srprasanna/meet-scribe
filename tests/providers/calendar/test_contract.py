@@ -6,6 +6,7 @@ Vendor-neutral: only the public base API, the declaration and `ContractCase` are
 import base64
 import hashlib
 import json
+import logging
 from datetime import timedelta
 from typing import cast
 from urllib.parse import parse_qs, urlsplit
@@ -25,8 +26,21 @@ from scribe.core.calendar_types import (
     WatchedCalendar,
     Window,
 )
-from scribe.core.ports import CredentialsRejected, NotSupported, VendorFailed, VendorUnreachable
+from scribe.core.ports import (
+    BuiltinRegistrationMissing,
+    CredentialsRejected,
+    NotSupported,
+    VendorFailed,
+    VendorUnreachable,
+)
+from scribe.core.registry import BuiltinSource
 from scribe.providers.calendar.base import MAX_PAGES, CalendarProvider, ReadOnlyHttp, WriteRefused
+from tests.fakes.builtins import (
+    FAKE_GOOGLE_CLIENT_ID,
+    FAKE_GOOGLE_SECRET,
+    FAKE_MS_CLIENT_ID,
+    fake_builtins,
+)
 from tests.fakes.calendar_vendor import FAKE_BASE, FakeAccountSecrets, FakeCalendarProvider
 from tests.providers.calendar.cases import CASES, NOW, ContractCase
 
@@ -54,7 +68,12 @@ class Recorder(httpx2.BaseTransport):
 
 
 def _build(
-    case: ContractCase, scenario: str, *, expired: bool = False
+    case: ContractCase,
+    scenario: str,
+    *,
+    expired: bool = False,
+    source: str = "own",
+    builtins: BuiltinSource | None = None,
 ) -> tuple[CalendarProvider, Recorder, AccountRecord, WatchedCalendar]:
     recorder = Recorder(case.transport(scenario))
     secrets = FakeAccountSecrets()
@@ -63,15 +82,24 @@ def _build(
         refresh_token="stored-refresh",
         expires_at=NOW - timedelta(1) if expired else NOW + timedelta(1),
     )
-    provider = case.make(httpx2.Client(transport=recorder), secrets, lambda: NOW, lambda _: None)
+    if source == "own" and (secret := case.registration.values.get("client_secret")):
+        secrets.secrets[ACCOUNT_ID] = secret
+    provider = case.make(
+        httpx2.Client(transport=recorder),
+        secrets,
+        lambda: NOW,
+        lambda _: None,
+        builtins=builtins,
+    )
+    own = source == "own"
     account = AccountRecord(
         id=ACCOUNT_ID,
         vendor_id=case.declaration.id,
         address="person@example.com",
         display_name="Example Person",
-        client_id=case.registration.values["client_id"],
-        authority=case.registration.values.get("authority"),
-        registration_source="own",
+        client_id=case.registration.values["client_id"] if own else "",
+        authority=case.registration.values.get("authority") if own else None,
+        registration_source=source,
         state=AccountState.WORKING,
         state_changed_at=NOW,
         last_sync_at=None,
@@ -112,6 +140,7 @@ def test_the_declaration_matches_the_provider(case: ContractCase) -> None:
     assert set(case.declaration.capabilities) == set(provider.capabilities)
     assert tuple(provider.scopes) == case.expected_scopes
     assert case.declaration.sign_in.scopes == case.expected_scopes
+    assert provider.registration == case.declaration.sign_in.registration
 
 
 # --- Sign-in ---
@@ -243,6 +272,184 @@ def test_an_undeclared_capability_is_not_supported(case: ContractCase) -> None:
         provider.check_capability(name)
     with pytest.raises(NotSupported):
         provider.check_capability("writes-to-calendars")
+
+
+# --- Built-in registrations: looked up when a token is refreshed ---
+
+BUILTIN_CASES = [
+    c for c in CASES if c.declaration.sign_in is not None and c.declaration.sign_in.builtin
+]
+BUILTIN_VALUES = (FAKE_MS_CLIENT_ID, FAKE_GOOGLE_CLIENT_ID, FAKE_GOOGLE_SECRET)
+
+
+def _token_post(recorder: Recorder) -> tuple[str, dict[str, list[str]]]:
+    (post,) = [r for r in recorder.requests if r.method == "POST"]
+    return post.url.path, parse_qs(post.content.decode())
+
+
+@pytest.mark.parametrize("builtin_case", BUILTIN_CASES, ids=lambda c: c.id)
+def test_a_builtin_account_refreshes_with_the_holders_values(builtin_case: ContractCase) -> None:
+    provider, recorder, account, _ = _build(
+        builtin_case, "calendars", expired=True, source="builtin", builtins=fake_builtins()
+    )
+    assert provider.list_calendars(account)
+    path, body = _token_post(recorder)
+    assert body["grant_type"] == ["refresh_token"]
+    if builtin_case.declaration.id == "google":
+        assert body["client_id"] == [FAKE_GOOGLE_CLIENT_ID]
+        assert body["client_secret"] == [FAKE_GOOGLE_SECRET]
+    else:
+        assert body["client_id"] == [FAKE_MS_CLIENT_ID]
+        assert "client_secret" not in body
+        assert path.startswith("/common/")
+
+
+@pytest.mark.parametrize("builtin_case", BUILTIN_CASES, ids=lambda c: c.id)
+def test_an_own_account_keeps_its_registration_when_there_is_a_builtin_one(
+    builtin_case: ContractCase,
+) -> None:
+    recorder = Recorder(builtin_case.transport("calendars"))
+    secrets = provider_secrets(expired=True)
+    secrets.secrets[ACCOUNT_ID] = "fake-own-secret"
+    provider = builtin_case.make(
+        httpx2.Client(transport=recorder),
+        secrets,
+        lambda: NOW,
+        lambda _: None,
+        builtins=fake_builtins(),
+    )
+    _, _, account, _ = _build(builtin_case, "calendars")
+    microsoft = builtin_case.declaration.id == "microsoft"
+    if microsoft:
+        account = account.model_copy(update={"authority": "contoso.example.invalid"})
+    provider.list_calendars(account)
+    path, body = _token_post(recorder)
+    assert body["client_id"] == [builtin_case.registration.values["client_id"]]
+    if microsoft:
+        assert path.startswith("/contoso.example.invalid/")
+        assert FAKE_GOOGLE_SECRET not in body.get("client_secret", [])
+    else:
+        assert body["client_secret"] == ["fake-own-secret"]
+
+
+@pytest.mark.parametrize("holder", [fake_builtins({}), None], ids=["empty", "none"])
+@pytest.mark.parametrize("builtin_case", BUILTIN_CASES, ids=lambda c: c.id)
+def test_a_builtin_account_without_a_holder_value_needs_reconnect(
+    builtin_case: ContractCase, holder: BuiltinSource | None
+) -> None:
+    secrets = provider_secrets(expired=True)
+    secrets.secrets[ACCOUNT_ID] = "stale-secret"
+    recorder = Recorder(builtin_case.transport("calendars"))
+    provider = builtin_case.make(
+        httpx2.Client(transport=recorder), secrets, lambda: NOW, lambda _: None, builtins=holder
+    )
+    _, _, account, _ = _build(builtin_case, "calendars", source="builtin")
+    before = dict(secrets.stored)
+    with pytest.raises(BuiltinRegistrationMissing) as caught:
+        provider.list_calendars(account)
+    assert isinstance(caught.value, CredentialsRejected)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+    assert recorder.requests == []
+    assert secrets.stored == before and secrets.log == []
+
+
+@pytest.mark.parametrize("builtin_case", BUILTIN_CASES, ids=lambda c: c.id)
+def test_no_builtin_value_is_logged_by_a_refresh(
+    builtin_case: ContractCase, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    provider, recorder, account, _ = _build(
+        builtin_case, "calendars", expired=True, source="builtin", builtins=fake_builtins()
+    )
+    provider.list_calendars(account)
+    assert "POST" in recorder.methods()
+    assert any(r.name.startswith("scribe") for r in caplog.records)
+    for value in BUILTIN_VALUES:
+        assert value not in caplog.text
+
+
+# --- A token refresh that rejects the app registration ---
+
+
+class _TokenRefused(httpx2.BaseTransport):
+    """Answers every POST (the token request) with an OAuth error; passes the rest on."""
+
+    def __init__(self, inner: httpx2.BaseTransport, status: int, code: object, text: str) -> None:
+        self.inner = inner
+        self.answer = (status, {"error": code, "error_description": text})
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return self.inner.handle_request(request)
+        status, body = self.answer
+        return httpx2.Response(status, json=body)
+
+
+def _refused(
+    case: ContractCase, status: int, code: object, *, expired: bool = True
+) -> tuple[CalendarProvider, FakeAccountSecrets, AccountRecord]:
+    secrets = provider_secrets(expired=expired)
+    if secret := case.registration.values.get("client_secret"):
+        secrets.secrets[ACCOUNT_ID] = secret
+    transport = _TokenRefused(case.transport("calendars"), status, code, case.vendor_text)
+    provider = case.make(httpx2.Client(transport=transport), secrets, lambda: NOW, lambda _: None)
+    _, _, account, _ = _build(case, "calendars")
+    return provider, secrets, account
+
+
+@pytest.mark.parametrize("status", [400, 401])
+@pytest.mark.parametrize("code", ["invalid_client", "unauthorized_client"])
+def test_a_refresh_that_rejects_the_registration_needs_reconnect(
+    case: ContractCase, code: str, status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    provider, secrets, account = _refused(case, status, code)
+    before = dict(secrets.stored)
+    with pytest.raises(CredentialsRejected) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+    assert secrets.stored == before
+    assert case.vendor_text not in str(caught.value) + caplog.text
+
+
+@pytest.mark.parametrize("code", ["invalid_request", "something_else", ["invalid_client"], None])
+def test_a_refresh_refused_otherwise_is_not_a_reconnect(case: ContractCase, code: object) -> None:
+    provider, _, account = _refused(case, 400, code)
+    with pytest.raises(VendorFailed) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.OTHER
+
+
+@pytest.mark.parametrize("code", ["invalid_client", "unauthorized_client"])
+def test_a_code_exchange_that_rejects_the_registration_stays_a_failure(
+    case: ContractCase, code: str
+) -> None:
+    provider, _, _ = _refused(case, 401, code)
+    with pytest.raises(VendorFailed) as caught:
+        provider.complete_sign_in(case.registration, "code", "verifier", REDIRECT)
+    assert caught.value.problem is VendorProblem.OTHER
+
+
+# --- An own registration that lacks a required value ---
+
+
+def test_a_refresh_without_a_required_own_value_sends_nothing(case: ContractCase) -> None:
+    assert case.declaration.sign_in is not None
+    for missing in [f.id for f in case.declaration.sign_in.registration if f.required]:
+        provider, recorder, account, _ = _build(case, "calendars", expired=True)
+        secrets = provider_secrets(expired=True)
+        if missing != "client_secret":
+            secrets.secrets[ACCOUNT_ID] = case.registration.values.get("client_secret", "")
+        provider = case.make(
+            httpx2.Client(transport=recorder), secrets, lambda: NOW, lambda _: None
+        )
+        if missing != "client_secret":
+            account = account.model_copy(update={missing: ""})
+        before = dict(secrets.stored)
+        with pytest.raises(CredentialsRejected) as caught:
+            provider.list_calendars(account)
+        assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+        assert recorder.requests == [] and secrets.stored == before
 
 
 # --- Problems ---
@@ -418,12 +625,12 @@ def test_lone_surrogates_in_event_text_become_replacement_characters(case: Contr
     _only_gets(recorder)
 
 
-def provider_secrets() -> FakeAccountSecrets:
+def provider_secrets(*, expired: bool = False) -> FakeAccountSecrets:
     secrets = FakeAccountSecrets()
     secrets.stored[ACCOUNT_ID] = StoredTokens(
         access_token="stored-access",
         refresh_token="stored-refresh",
-        expires_at=NOW + timedelta(1),
+        expires_at=NOW - timedelta(1) if expired else NOW + timedelta(1),
     )
     return secrets
 

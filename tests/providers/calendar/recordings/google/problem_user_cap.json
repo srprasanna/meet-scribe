@@ -1,0 +1,8 @@
+{
+  "status": 400,
+  "headers": {},
+  "body": {
+    "error": "access_denied",
+    "error_description": "google-vendor-text-that-must-not-surface: user cap reached"
+  }
+}

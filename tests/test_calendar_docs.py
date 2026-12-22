@@ -11,6 +11,9 @@ import pytest
 from scribe.core.calendar_links import SETUP_GUIDE_URL
 from scribe.core.calendar_states import FAILURE_CODE, STATE_TEXT
 from scribe.core.calendar_types import AccountState
+from scribe.core.registry import OAuthSignIn
+from scribe.providers.calendar.google import GOOGLE
+from scribe.providers.calendar.microsoft import MICROSOFT
 from scribe.server import errors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,9 @@ DESIGN = (
 
 REQUIRED_HEADINGS = (
     "What leaves the machine",
+    "Connect with the built-in registration",
+    "Seeing an error from Google?",
+    "Advanced: use your own app registration",
     "Microsoft",
     "Admin consent needed",
     "Blocked by Conditional Access",
@@ -113,6 +119,36 @@ def test_the_guide_states_the_privacy_promises() -> None:
     assert "client secret" in text and "once" in text
 
 
+def test_the_guide_says_the_default_needs_no_setup() -> None:
+    text = guide()
+    for wanted in (
+        "needs no setup",
+        "](../PRIVACY.md)",
+        "With the built-in registration the app to approve is named **Meet Scribe**",
+    ):
+        assert wanted in text, wanted
+    assert "no shared key" not in text
+
+
+def test_the_letter_to_the_administrator_holds_no_instructions_to_the_sender() -> None:
+    section = guide().split("### A note you can send to your administrator")[1]
+    section = section.split("### How an administrator grants consent")[0]
+    quotes = [q for q in re.findall(r"(?:^>.*\n)+", section, re.M)]
+    letter = next(q for q in quotes if "> Subject:" in q)
+    assert "Using the built-in registration" not in letter
+    assert 'the app I am asking you to approve is "Meet Scribe"' not in letter
+    assert any('the app I am asking you to approve is "Meet Scribe"' in q for q in quotes)
+
+
+def test_the_guide_quotes_the_field_labels_of_the_form() -> None:
+    text = guide()
+    for vendor in (MICROSOFT, GOOGLE):
+        sign_in = vendor.sign_in
+        assert isinstance(sign_in, OAuthSignIn)
+        for field in sign_in.registration:
+            assert f"**{field.label}**" in text, field.label
+
+
 def test_the_guide_holds_no_real_values() -> None:
     text = guide()
     assert not re.search(r"client_secret\s*=", text, re.I)
@@ -174,6 +210,12 @@ def d8_text() -> str:
     return text[start : text.index("### D9.", start)]
 
 
+def later_design_text() -> str:
+    """The design of the later change that added codes, before and after it is archived."""
+    found = (ROOT / "openspec" / "changes").glob("**/*add-builtin-calendar-registrations/design.md")
+    return "".join(path.read_text(encoding="utf-8") for path in found)
+
+
 def coded_error_codes() -> set[str]:
     """The codes of `errors._CODED` (a constant), those `coded_response` answers directly (found
     in its source, as they are literals in code, not a table) and the sign-in failure codes."""
@@ -191,7 +233,7 @@ def test_the_code_collection_is_not_empty() -> None:
 
 @pytest.mark.parametrize("code", sorted(coded_error_codes()))
 def test_design_d8_lists_the_code(code: str) -> None:
-    assert f"`{code}`" in d8_text(), code
+    assert f"`{code}`" in d8_text() + later_design_text(), code
 
 
 def test_design_d8_names_the_join_route() -> None:

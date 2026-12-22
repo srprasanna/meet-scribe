@@ -783,6 +783,11 @@ export interface components {
             calendars_unreachable: boolean;
             /** Missing Calendars */
             missing_calendars: string[];
+            /**
+             * Registration Source
+             * @enum {string}
+             */
+            registration_source: "own" | "builtin";
             registration: components["schemas"]["RegistrationInfo"];
         };
         /** AccountList */
@@ -922,6 +927,8 @@ export interface components {
             registration: components["schemas"]["FieldInfo"][];
             /** Builtin Registration */
             builtin_registration: boolean;
+            /** Builtin Warns Unverified */
+            builtin_warns_unverified: boolean;
         };
         /** CalendarVendorList */
         CalendarVendorList: {
@@ -1262,6 +1269,11 @@ export interface components {
             values?: {
                 [key: string]: string;
             };
+            /**
+             * Use Own Registration
+             * @default false
+             */
+            use_own_registration: boolean;
         };
         /** SignInStarted */
         SignInStarted: {

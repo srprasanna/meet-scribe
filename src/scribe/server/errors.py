@@ -39,7 +39,7 @@ from scribe.core.providers import (
     NotConfigured,
     UnknownVendor,
 )
-from scribe.core.registry import InvalidRegistration
+from scribe.core.registry import BuiltinRegistrationUnavailable, InvalidRegistration
 from scribe.core.reminder_settings import InvalidLeadTime, ReminderSettings
 from scribe.core.rules import NO_KEY, InvalidRule, NoRuleKey, RuleNotFound, RuleService
 from scribe.jobs.runner import JobFinished, JobNotFound
@@ -244,6 +244,7 @@ _CODED: tuple[tuple[type[Exception], int, str, str | None], ...] = (
     (InvalidLeadTime, 422, "invalid_lead_time", None),
     (InvalidRange, 422, "invalid_range", None),
     (InvalidRegistration, 422, "invalid_registration", None),
+    (BuiltinRegistrationUnavailable, 409, "builtin_registration_unavailable", None),
     (DataBeingReplaced, 409, "data_busy", None),
     (StoreLocked, 503, "store_locked", None),
     (StoreUnavailable, 503, "store_unavailable", None),

@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import StrEnum
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 
 from scribe.core.ports import ConnectionTester
 
@@ -48,7 +48,7 @@ class OAuthSignIn:
 
     scopes: tuple[str, ...]
     registration: tuple[CredentialField, ...]
-    default_registration: Registration | None = None
+    builtin: bool = False  # Meet Scribe can supply its own app registration for this vendor
 
 
 @dataclass(frozen=True)
@@ -85,23 +85,48 @@ class MissingRegistration(Exception):
         self.fields = fields
 
 
+class BuiltinSource(Protocol):
+    """Where Meet Scribe's own registrations come from (`BuiltinRegistrations`)."""
+
+    def for_vendor(self, vendor_id: str) -> Registration | None: ...
+
+
+class BuiltinRegistrationUnavailable(Exception):
+    """The built-in registration was asked for and there is none. Safe to show."""
+
+    def __init__(self, vendor_name: str) -> None:
+        super().__init__(
+            f"This build has no built-in registration for {vendor_name}. "
+            "Use your own app registration."
+        )
+
+
 def registration_for(
-    vendor: VendorDeclaration, own: Mapping[str, str]
+    vendor: VendorDeclaration,
+    own: Mapping[str, str],
+    *,
+    use_own: bool,
+    builtin: BuiltinSource,
 ) -> tuple[Registration, Literal["own", "builtin"]]:
-    """The user's own registration if complete, else the vendor's built-in one."""
+    """The registration the user chose: their own, which must be complete, or the built-in
+    one. Never one in place of the other.
+    """
     if vendor.sign_in is None:
         raise UnknownVendor
+    if not use_own:
+        found = builtin.for_vendor(vendor.id) if vendor.sign_in.builtin else None
+        if found is None:
+            raise BuiltinRegistrationUnavailable(vendor.name)
+        return found, "builtin"
     declared = {field.id for field in vendor.sign_in.registration}
     missing = [
         field.id
         for field in vendor.sign_in.registration
         if field.required and not own.get(field.id, "").strip()
     ]
-    if not missing:
-        return Registration({key: value for key, value in own.items() if key in declared}), "own"
-    if vendor.sign_in.default_registration is not None:
-        return vendor.sign_in.default_registration, "builtin"
-    raise MissingRegistration(missing)
+    if missing:
+        raise MissingRegistration(missing)
+    return Registration({key: value for key, value in own.items() if key in declared}), "own"
 
 
 class ProviderRegistry:
@@ -193,6 +218,8 @@ def _sign_in_problem(declaration: VendorDeclaration) -> str | None:
     problem = _fields_problem(registration)
     if problem:
         return problem.replace("credential", "registration")
+    if not _is_flag(sign_in.builtin):
+        return "its sign-in does not say whether it has a built-in registration"
     return None
 
 

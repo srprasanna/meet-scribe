@@ -16,6 +16,7 @@ import httpx2
 
 import scribe
 from scribe.core.account_locks import ACCOUNT_LOCKS
+from scribe.core.builtin_registrations import BuiltinRegistrations
 from scribe.core.calendar_accounts import CalendarAccountService
 from scribe.core.calendar_sync import CalendarSyncService
 from scribe.core.calendar_triggers import SCHEDULE_KEY, SyncTrigger
@@ -179,6 +180,8 @@ class Services:
     url_opener: UrlOpener = field(default_factory=SystemUrlOpener)
     """Opens https addresses in the system browser: the setup guide, sign-in pages and join
     links (the calendar services get this one). Tests give a fake."""
+    builtins: BuiltinRegistrations = field(default_factory=BuiltinRegistrations)
+    """Meet Scribe's own app registrations (`build_services` loads them); empty by default."""
     calendar_accounts: CalendarAccountService | None = None
     """Built with `wire_calendar`. Without it (and none given) calendar account routes answer
     `services_unavailable`. Tests may give one built over these services."""
@@ -280,6 +283,7 @@ class Services:
             self._request_sync,
             listener_factory=self.listener_factory,
             account_locks=ACCOUNT_LOCKS,
+            builtins=self.builtins,
         )
         self.meetings = MeetingService(store, self.notifier, self.clock)
         self.rules = RuleService(store, self.meetings, self.notifier, self.clock)
@@ -342,6 +346,7 @@ class Services:
             self._calendar_secrets,
             self.clock,
             account_locks=self.calendar_accounts.locks,
+            builtins=self.builtins,
         )
 
     def _shared_http(self) -> httpx2.Client:
@@ -600,6 +605,7 @@ def build_services(
         show_window=shell.show,
         update_feed=env.get(UPDATE_FEED_ENV) or None,
         wire_calendar=wire_calendar,
+        builtins=BuiltinRegistrations.load(env),
     )
 
 

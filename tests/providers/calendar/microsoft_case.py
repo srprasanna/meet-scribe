@@ -14,7 +14,7 @@ import httpx2
 
 from scribe.core.calendar_types import Platform, VendorProblem
 from scribe.core.ports import AccountSecrets
-from scribe.core.registry import Registration
+from scribe.core.registry import BuiltinSource, Registration
 from scribe.providers.calendar.base import CalendarProvider
 from scribe.providers.calendar.microsoft import MICROSOFT, MicrosoftCalendar
 
@@ -72,8 +72,9 @@ class MicrosoftCase:
         secrets: AccountSecrets,
         clock: Callable[[], datetime],
         sleep: Callable[[float], None],
+        builtins: BuiltinSource | None = None,
     ) -> CalendarProvider:
-        return MicrosoftCalendar(http, secrets, clock, sleep=sleep)
+        return MicrosoftCalendar(http, secrets, clock, sleep=sleep, builtins=builtins)
 
     def transport(self, scenario: str) -> httpx2.BaseTransport:
         return httpx2.MockTransport(_Graph(scenario))

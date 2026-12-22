@@ -156,7 +156,8 @@ class World:
     def connect(self, who: str) -> str:
         """Sign in through the routes; the fake loopback listener delivers the code."""
         started = self.client.post(
-            "/calendar/sign-ins", json={"vendor_id": FAKE, "values": {"client_id": "app"}}
+            "/calendar/sign-ins",
+            json={"vendor_id": FAKE, "values": {"client_id": "app"}, "use_own_registration": True},
         )
         assert started.status_code == 200, started.text
         session = started.json()
@@ -515,6 +516,8 @@ def test_the_calendar_services_are_wired_once_over_the_shared_pieces(world: Worl
     assert accounts.locks is ACCOUNT_LOCKS
     provider = services.calendar_provider(fake_calendar_declaration())
     assert provider.account_locks is accounts.locks
+    # Built-in values are looked up in the services' holder.
+    assert provider._CalendarProvider__builtins is services.builtins  # type: ignore[attr-defined]
     # One RuleService: the routes', the sync's auto-record and the scheduler's.
     assert sync._auto_record is rules  # pyright: ignore[reportPrivateUsage]
     assert reminders._rules is rules  # pyright: ignore[reportPrivateUsage]
@@ -788,7 +791,8 @@ def test_shutdown_stops_every_calendar_thread_listener_and_client(
 ) -> None:
     services = world.services
     started = world.client.post(
-        "/calendar/sign-ins", json={"vendor_id": FAKE, "values": {"client_id": "app"}}
+        "/calendar/sign-ins",
+        json={"vendor_id": FAKE, "values": {"client_id": "app"}, "use_own_registration": True},
     )
     assert started.status_code == 200
     waiting = LISTENERS[-1]

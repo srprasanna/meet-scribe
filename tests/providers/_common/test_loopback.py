@@ -2,6 +2,7 @@ import http.client
 import socket
 import sys
 import threading
+from urllib.parse import unquote_plus
 
 import pytest
 
@@ -423,8 +424,16 @@ def test_only_a_leading_aadsts_code_is_kept_from_the_description(
     description: str, subcode: str | None
 ) -> None:
     result, body = _denied_with(f"error=access_denied&error_description={description}")
-    assert result == LoopbackResult(None, "access_denied", "denied", subcode)
+    kept = unquote_plus(description)[:500] or None
+    assert result == LoopbackResult(None, "access_denied", "denied", subcode, kept)
     assert b"AADSTS" not in body and b"script" not in body and b"Cookie" not in body
+
+
+def test_the_description_is_kept_cut_to_500_characters_and_out_of_repr() -> None:
+    result, body = _denied_with(f"error=access_denied&error_description=user+cap{'x' * 1000}")
+    assert result.error_description == ("user cap" + "x" * 1000)[:500]
+    assert "user cap" not in repr(result) and "xxx" not in repr(result)
+    assert b"user cap" not in body
 
 
 def test_a_redirect_without_a_description_has_no_subcode() -> None:
@@ -445,7 +454,7 @@ def test_a_redirect_without_a_description_has_no_subcode() -> None:
 )
 def test_an_error_that_is_not_a_plain_code_is_dropped_but_still_ends_the_wait(error: str) -> None:
     result, body = _denied_with(f"error={error}&error_description=AADSTS65001")
-    assert result == LoopbackResult(None, None, "denied", "AADSTS65001")
+    assert result == LoopbackResult(None, None, "denied", "AADSTS65001", "AADSTS65001")
     assert b"bold" not in body and b"access_denied" not in body
 
 

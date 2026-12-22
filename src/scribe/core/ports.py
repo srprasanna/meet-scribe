@@ -118,6 +118,15 @@ class CredentialsRejected(Exception):
     retry_after: float | None = None
 
 
+class BuiltinRegistrationMissing(CredentialsRejected):
+    """An account uses the built-in app registration and this build has none for its vendor."""
+
+    problem = VendorProblem.ACCESS_REVOKED
+
+    def __init__(self) -> None:
+        super().__init__("This build has no built-in registration for this account.")
+
+
 class VendorUnreachable(Exception):
     """The vendor could not be reached, or did not answer in time.
 
@@ -189,12 +198,12 @@ type RedirectOutcome = Literal["code", "denied", "timeout", "cancelled"]
 
 
 class RedirectResult(Protocol):
-    """How a sign-in redirect ended. `code` is a secret; there is no vendor text here.
+    """How a sign-in redirect ended. `code` is a secret.
 
-    For `denied`: `error` is the redirect's OAuth error code when it is a plain code, and
-    `error_subcode` a leading vendor detail code of its description (such as `AADSTS65001`);
-    either may be None. Both are only handed to the vendor's classification hook: never logged
-    or shown.
+    For `denied`: `error` is the redirect's OAuth error code when it is a plain code,
+    `error_subcode` a leading vendor detail code of its description (such as `AADSTS65001`) and
+    `error_description` the start of that description (vendor text); any may be None. All are
+    only handed to the vendor's classification hook: never logged, stored or shown.
     """
 
     @property
@@ -208,6 +217,9 @@ class RedirectResult(Protocol):
 
     @property
     def error_subcode(self) -> str | None: ...
+
+    @property
+    def error_description(self) -> str | None: ...
 
 
 class RedirectListener(Protocol):

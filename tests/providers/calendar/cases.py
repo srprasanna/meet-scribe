@@ -29,7 +29,7 @@ import httpx2
 
 from scribe.core.calendar_types import Platform, VendorProblem
 from scribe.core.ports import AccountSecrets
-from scribe.core.registry import Registration, VendorDeclaration
+from scribe.core.registry import BuiltinSource, Registration, VendorDeclaration
 from scribe.providers.calendar.base import CalendarProvider
 from tests.fakes.calendar_vendor import (
     FAKE_POSITION,
@@ -67,6 +67,7 @@ class ContractCase(Protocol):
         secrets: AccountSecrets,
         clock: Callable[[], datetime],
         sleep: Callable[[float], None],
+        builtins: BuiltinSource | None = None,
     ) -> CalendarProvider: ...
 
     def transport(self, scenario: str) -> httpx2.BaseTransport: ...
@@ -98,8 +99,9 @@ class FakeCase:
         secrets: AccountSecrets,
         clock: Callable[[], datetime],
         sleep: Callable[[float], None],
+        builtins: BuiltinSource | None = None,
     ) -> CalendarProvider:
-        return FakeCalendarProvider(http, secrets, clock, sleep=sleep)
+        return FakeCalendarProvider(http, secrets, clock, sleep=sleep, builtins=builtins)
 
     def transport(self, scenario: str) -> httpx2.BaseTransport:
         return fake_calendar_transport(scenario)

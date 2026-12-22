@@ -9,6 +9,7 @@ export const microsoft: Vendor = {
   name: 'Microsoft 365',
   capabilities: [],
   builtin_registration: false,
+  builtin_warns_unverified: false,
   registration: [
     { id: 'client_id', label: 'Application (client) ID', secret: false, required: true },
     { id: 'authority', label: 'Authority (common, or a tenant)', secret: false, required: false },
@@ -20,6 +21,7 @@ export const google: Vendor = {
   name: 'Google Calendar',
   capabilities: [],
   builtin_registration: false,
+  builtin_warns_unverified: false,
   registration: [
     { id: 'client_id', label: 'Client ID', secret: false, required: true },
     { id: 'client_secret', label: 'Client secret', secret: true, required: true },
@@ -40,6 +42,7 @@ export function account(over: Partial<Account> = {}): Account {
     removing: false,
     calendars_unreachable: false,
     missing_calendars: [],
+    registration_source: 'own',
     registration: { client_id: GUID, authority: 'common', client_secret: null },
     ...over,
   }

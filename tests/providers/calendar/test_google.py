@@ -211,12 +211,13 @@ def test_a_refresh_sends_the_client_secret_from_the_vault() -> None:
     assert form["client_secret"] == [VAULT_SECRET]
 
 
-def test_a_refresh_without_a_vault_secret_sends_none_and_still_works_or_fails_cleanly() -> None:
+def test_a_refresh_without_a_vault_secret_needs_reconnect_and_sends_nothing() -> None:
     calls = _google("calendars")
     provider, account, _ = _provider(calls, expired=True, secret=None)
-    provider.list_calendars(account)
-    post = next(r for r in calls.requests if r.method == "POST")
-    assert "client_secret" not in parse_qs(post.content.decode())
+    with pytest.raises(CredentialsRejected) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+    assert calls.requests == []
 
 
 # --- invalid_grant ---
@@ -646,3 +647,60 @@ def test_only_the_token_endpoint_is_ever_posted_to() -> None:
     assert [(r.method, r.url.host, r.url.path) for r in posts] == [
         ("POST", "oauth2.googleapis.com", "/token")
     ]
+
+
+# --- The shared registration's user cap (best effort) ---
+
+CAP_TEXT = f"{VENDOR_TEXT}: user cap reached"
+
+
+@pytest.mark.parametrize(
+    "description",
+    [CAP_TEXT, "User Limit exceeded", "the MAXIMUM NUMBER OF USERS", "too many users"],
+)
+def test_a_cap_error_on_redirect_and_token_is_user_cap_reached(description: str) -> None:
+    body = deepcopy(recording("problem_user_cap")["body"])
+    body["error_description"] = description
+    provider, *_ = _provider(_serving(_json(body, status=400)))
+    assert (
+        provider.redirect_problem("access_denied", None, description)
+        is VendorProblem.USER_CAP_REACHED
+    )
+    with pytest.raises(VendorFailed) as caught:
+        provider.complete_sign_in(REGISTRATION, "c", "v", REDIRECT)
+    assert caught.value.problem is VendorProblem.USER_CAP_REACHED
+
+
+@pytest.mark.parametrize("description", ["The user denied", "", None])
+def test_any_other_access_denied_stays_a_cancel(description: str | None) -> None:
+    body = {"error": "access_denied", "error_description": description}
+    provider, *_ = _provider(_serving(_json(body, status=400)))
+    assert provider.redirect_problem("access_denied", None, description) is None
+    with pytest.raises(VendorFailed) as caught:
+        provider.complete_sign_in(REGISTRATION, "c", "v", REDIRECT)
+    assert caught.value.problem is VendorProblem.OTHER
+
+
+def test_cap_wording_without_access_denied_is_not_a_cap() -> None:
+    provider, *_ = _provider(_google("calendars"))
+    assert provider.redirect_problem("server_error", None, CAP_TEXT) is VendorProblem.OTHER
+
+
+def test_invalid_grant_is_still_access_revoked() -> None:
+    body = {"error": "invalid_grant", "error_description": CAP_TEXT}
+    provider, account, _ = _provider(_serving(_json(body, status=400)), expired=True)
+    with pytest.raises(CredentialsRejected) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+
+
+def test_the_description_is_never_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    provider, *_ = _provider(_serving(_json(recording("problem_user_cap")["body"], status=400)))
+    provider.redirect_problem("access_denied", None, CAP_TEXT)
+    with pytest.raises(VendorFailed) as caught:
+        provider.complete_sign_in(REGISTRATION, "c", "v", REDIRECT)
+    error = caught.value
+    assert VENDOR_TEXT not in str(error) + repr(error) + repr(error.args)
+    logged = " ".join(r.getMessage() + repr(r.args) for r in caplog.records)
+    assert VENDOR_TEXT not in logged and "cap reached" not in logged
