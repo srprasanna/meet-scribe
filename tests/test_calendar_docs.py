@@ -11,6 +11,9 @@ import pytest
 from scribe.core.calendar_links import SETUP_GUIDE_URL
 from scribe.core.calendar_states import FAILURE_CODE, STATE_TEXT
 from scribe.core.calendar_types import AccountState
+from scribe.core.registry import OAuthSignIn
+from scribe.providers.calendar.google import GOOGLE
+from scribe.providers.calendar.microsoft import MICROSOFT
 from scribe.server import errors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,9 @@ DESIGN = (
 
 REQUIRED_HEADINGS = (
     "What leaves the machine",
+    "Connect with the built-in registration",
+    "Seeing an error from Google?",
+    "Advanced: use your own app registration",
     "Microsoft",
     "Admin consent needed",
     "Blocked by Conditional Access",
@@ -111,6 +117,22 @@ def test_the_guide_states_the_privacy_promises() -> None:
     assert "nothing is ever written to a calendar" in text
     assert "keyring" in text
     assert "client secret" in text and "once" in text
+
+
+def test_the_guide_says_the_default_needs_no_setup() -> None:
+    text = guide()
+    for wanted in ("needs no setup", "](../PRIVACY.md)", "Meet Scribe"):
+        assert wanted in text, wanted
+    assert "no shared key" not in text
+
+
+def test_the_guide_quotes_the_field_labels_of_the_form() -> None:
+    text = guide()
+    for vendor in (MICROSOFT, GOOGLE):
+        sign_in = vendor.sign_in
+        assert isinstance(sign_in, OAuthSignIn)
+        for field in sign_in.registration:
+            assert f"**{field.label}**" in text, field.label
 
 
 def test_the_guide_holds_no_real_values() -> None:
