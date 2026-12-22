@@ -11,6 +11,7 @@ import SetupGuideButton from './SetupGuideButton'
 import SignInDialog, { type Launch } from './SignInDialog'
 import { useSignInStore } from './store'
 import { messageOf } from './text'
+import UnverifiedAppDialog from './UnverifiedAppDialog'
 
 /**
  * The connected calendar accounts and a form to connect another, with the sign-in they start. Used by
@@ -38,6 +39,8 @@ export default function CalendarConnect({
   const [problem, setProblem] = useState<string | null>(null)
   // Whether "use my own app registration" is open for the chosen vendor.
   const [ownOpen, setOwnOpen] = useState(false)
+  // A built-in sign-in held until the unverified-app warning is answered.
+  const [pending, setPending] = useState<{ proceed: () => void; cancel: () => void } | null>(null)
   // The sign-in address lives here while its dialog is open, and nowhere else.
   const [launch, setLaunch] = useState<Launch | null>(null)
 
@@ -78,10 +81,27 @@ export default function CalendarConnect({
   const list = vendors.data?.vendors ?? []
   const vendor = list.find((v) => v.id === vendorId) ?? list[0]
 
+  const reconnectAccount = (account: components['schemas']['AccountInfo']) => {
+    const go = () => reconnect.mutateAsync(account.id).then(began)
+    const warns =
+      account.registration_source === 'builtin' &&
+      list.some((v) => v.id === account.vendor_id && v.builtin_warns_unverified)
+    if (!warns) return go()
+    return new Promise<void>((resolve, reject) =>
+      setPending({ proceed: () => void go().then(resolve, reject), cancel: resolve }),
+    )
+  }
+
   return (
     <Stack gap="4">
       <SetupGuideButton />
-      <AccountList choices={choices} headingAs={headingAs} onReconnect={(id) => reconnect.mutateAsync(id).then(began)} reconnecting={reconnect.isPending} />
+      <AccountList
+        choices={choices}
+        headingAs={headingAs}
+        onReconnect={reconnectAccount}
+        // Until the vendors are known, it is not known whether to warn first.
+        reconnecting={reconnect.isPending || vendors.isPending}
+      />
       <Card.Root variant="outline">
         <Card.Body gap="3">
           <Heading as={headingAs} size="sm">
@@ -117,9 +137,12 @@ export default function CalendarConnect({
                 onOwnOpenChange={setOwnOpen}
                 onSubmit={({ useOwn, values }) => {
                   setProblem(null)
-                  start
-                    .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: useOwn })
-                    .then(began, (error: unknown) => setProblem(messageOf(error)))
+                  const go = () =>
+                    void start
+                      .mutateAsync({ vendor_id: vendor.id, values, use_own_registration: useOwn })
+                      .then(began, (error: unknown) => setProblem(messageOf(error)))
+                  if (!useOwn && vendor.builtin_warns_unverified) setPending({ proceed: go, cancel: () => {} })
+                  else go()
                 }}
               />
             </>
@@ -128,6 +151,18 @@ export default function CalendarConnect({
         </Card.Body>
       </Card.Root>
       <SignInDialog launch={launch} onClose={finished} />
+      {pending && (
+        <UnverifiedAppDialog
+          onCancel={() => {
+            setPending(null)
+            pending.cancel()
+          }}
+          onContinue={() => {
+            setPending(null)
+            pending.proceed()
+          }}
+        />
+      )}
     </Stack>
   )
 }

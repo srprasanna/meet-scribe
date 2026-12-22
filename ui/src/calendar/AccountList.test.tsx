@@ -5,17 +5,17 @@ import { CoreApiError } from '../api/query-client'
 import { renderWithProviders } from '../test-utils'
 import AccountList from './AccountList'
 import * as q from './queries'
-import { account, google, microsoft, mutation, queryResult } from './test-helpers'
+import { account, google, microsoft, mutation, queryResult, type Account } from './test-helpers'
 
 vi.mock('./queries')
 vi.mock('./CalendarChoice', () => ({ default: ({ accountId }: { accountId: string }) => <p>Calendars of {accountId}</p> }))
 
-let onReconnect: Mock<(id: string) => Promise<unknown>>
+let onReconnect: Mock<(account: Account) => Promise<unknown>>
 let remove: ReturnType<typeof mutation>
 let guide: ReturnType<typeof mutation>
 beforeEach(() => {
   vi.resetAllMocks()
-  onReconnect = vi.fn<(id: string) => Promise<unknown>>().mockResolvedValue({ id: 's9', url: 'https://x.example.test/', opened: false })
+  onReconnect = vi.fn<(account: Account) => Promise<unknown>>().mockResolvedValue({ id: 's9', url: 'https://x.example.test/', opened: false })
   vi.mocked(q.useVendors).mockReturnValue(queryResult({ vendors: [microsoft, google] }) as never)
   remove = mutation()
   guide = mutation()
@@ -132,7 +132,7 @@ describe('reconnect', () => {
     list(account({ state: 'needsReconnect' }))
     renderList()
     fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
-    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith('a1'))
+    await waitFor(() => expect(onReconnect).toHaveBeenCalledWith(account({ state: 'needsReconnect' })))
   })
 
   it('is disabled while a reconnect starts', () => {

@@ -27,8 +27,8 @@ export default function AccountList({
   choices = true,
   headingAs = 'h5',
 }: {
-  /** Starts a sign-in for the account (and shows it); rejects with the core's error. */
-  onReconnect: (accountId: string) => Promise<unknown>
+  /** Starts a sign-in for the account (and shows it), or nothing if the user declines; rejects with the core's error. */
+  onReconnect: (account: Account) => Promise<unknown>
   reconnecting: boolean
   /** Whether a working account also offers its choice of calendars (the setup has a step of its own). */
   choices?: boolean
@@ -53,7 +53,7 @@ export default function AccountList({
 
   const reconnectAccount = (account: Account) => {
     setProblem(null)
-    onReconnect(account.id).catch((error: unknown) => setProblem(messageOf(error)))
+    onReconnect(account).catch((error: unknown) => setProblem(messageOf(error)))
   }
   const removeAccount = (account: Account) => {
     setProblem(null)
