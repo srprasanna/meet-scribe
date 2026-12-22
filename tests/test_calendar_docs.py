@@ -121,9 +121,23 @@ def test_the_guide_states_the_privacy_promises() -> None:
 
 def test_the_guide_says_the_default_needs_no_setup() -> None:
     text = guide()
-    for wanted in ("needs no setup", "](../PRIVACY.md)", "Meet Scribe"):
+    for wanted in (
+        "needs no setup",
+        "](../PRIVACY.md)",
+        "With the built-in registration the app to approve is named **Meet Scribe**",
+    ):
         assert wanted in text, wanted
     assert "no shared key" not in text
+
+
+def test_the_letter_to_the_administrator_holds_no_instructions_to_the_sender() -> None:
+    section = guide().split("### A note you can send to your administrator")[1]
+    section = section.split("### How an administrator grants consent")[0]
+    quotes = [q for q in re.findall(r"(?:^>.*\n)+", section, re.M)]
+    letter = next(q for q in quotes if "> Subject:" in q)
+    assert "Using the built-in registration" not in letter
+    assert 'the app I am asking you to approve is "Meet Scribe"' not in letter
+    assert any('the app I am asking you to approve is "Meet Scribe"' in q for q in quotes)
 
 
 def test_the_guide_quotes_the_field_labels_of_the_form() -> None:

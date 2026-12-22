@@ -98,7 +98,11 @@ If your organisation also stops you from registering an app, the administrator c
 
 ### A note you can send to your administrator
 
-Copy this, replace the placeholders, and send it:
+The letter below is written for your own registration. If you use the built-in registration, replace its first paragraph after "Hello" with this sentence:
+
+> I use Meet Scribe, a desktop app on my own computer, with its built-in app registration, so the app I am asking you to approve is "Meet Scribe", and it talks to Microsoft Graph directly from my computer.
+
+Copy this letter, replace the placeholders, and send it:
 
 > Subject: Please approve a read-only calendar app registration
 >
@@ -115,19 +119,19 @@ Copy this, replace the placeholders, and send it:
 > The app cannot create, change or delete anything in a calendar, and it asks for no application (app-only) permissions.
 >
 > Thank you.
->
-> (Using the built-in registration? Replace the first paragraph after "Hello" with this sentence: I use Meet Scribe, a desktop app on my own computer, with its built-in app registration, so the app I am asking you to approve is "Meet Scribe", and it talks to Microsoft Graph directly from my computer.)
 
 ### How an administrator grants consent
 
-An administrator (for example Cloud Application Administrator or Global Administrator) can do either of these in the Microsoft Entra admin center:
+An administrator (for example Cloud Application Administrator or Global Administrator) can grant it in the Microsoft Entra admin center. Which way applies depends on the registration.
 
-- For your own registration, go to **App registrations**, open the app, choose **API permissions**, then choose **Grant admin consent for** your organisation's name and confirm. All three permissions should then show a green "Granted" status.
-- For **Meet Scribe**, or your own registration, go to **Enterprise applications**, open the app, then **Permissions** (under **Security**), and choose **Grant admin consent**.
+For your own registration, do either of these:
 
-**Meet Scribe** is not registered in your tenant, so it is not under **App registrations**. If it is not listed under **Enterprise applications** either, an administrator can connect their own account in Meet Scribe and, on Microsoft's approval page, select **Consent on behalf of your organization** before accepting.
+- Go to **App registrations**, open the app, choose **API permissions**, then choose **Grant admin consent for** your organisation's name and confirm. All three permissions should then show a green "Granted" status.
+- Or go to **Enterprise applications**, open the app, then **Permissions** (under **Security**), and choose **Grant admin consent**.
 
-The consent applies to the whole tenant. Afterwards you do not need to change anything in Meet Scribe: choose **Reconnect** on the account (see [Reconnecting an account](#reconnecting-an-account)).
+For **Meet Scribe** (the built-in registration): it is not registered in your tenant, so it is not under **App registrations**. Go to **Enterprise applications**, open **Meet Scribe**, then **Permissions** (under **Security**), and choose **Grant admin consent**. If it is not listed there, an administrator can connect their own account in Meet Scribe and, on Microsoft's approval page, select **Consent on behalf of your organization** before accepting.
+
+The consent applies to the whole tenant. Afterwards you do not need to change any setting: if the account is already listed in Meet Scribe, choose **Reconnect** on it; if approval blocked your first sign-in, no account was added, so connect it again (see [Reconnecting an account](#reconnecting-an-account)).
 
 ## Blocked by Conditional Access
 
@@ -178,7 +182,7 @@ If a build of Meet Scribe has no built-in registration for an account that was c
 
 Reconnecting must use the same account. If you sign in with a different one, Meet Scribe refuses it and leaves the account as it was.
 
-After an administrator grants consent (**Administrator approval needed**) the steps are the same: choose **Reconnect**.
+After an administrator grants consent (**Administrator approval needed**), choose **Reconnect** if the account is already listed. If approval blocked your first sign-in, there is no account yet: connect it again.
 
 If the sign-in page does not open, or you wait more than 10 minutes, the sign-in ends on its own; start it again.
 
