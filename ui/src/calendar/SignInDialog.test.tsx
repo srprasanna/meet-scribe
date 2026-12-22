@@ -264,6 +264,28 @@ describe('failures told by the core', () => {
     expect(onUseOwn).toHaveBeenCalledOnce()
   })
 
+  const builtinText =
+    "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration."
+  const launch = (builtin: boolean) => ({ url: manual, opened: true, vendorId: 'microsoft', builtin })
+
+  it('says a failed built-in sign-in in its own words and offers the own registration', async () => {
+    status('failed', 'sign_in_failed')
+    const onUseOwn = vi.fn()
+    renderWithProviders(<SignInDialog launch={launch(true)} onClose={vi.fn()} onUseOwn={onUseOwn} />)
+    expect((await screen.findByRole('alert')).textContent).toBe(builtinText)
+    fireEvent.click(screen.getByRole('button', useOwn))
+    expect(onUseOwn).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the text of a failed own-registration sign-in', async () => {
+    status('failed', 'sign_in_failed')
+    renderWithProviders(<SignInDialog launch={launch(false)} onClose={vi.fn()} onUseOwn={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Sign-in did not succeed. Check the app registration values, then try again.',
+    )
+    expect(screen.queryByRole('button', useOwn)).not.toBeInTheDocument()
+  })
+
   it.each([
     ['another failure', 'sign_in_failed', vi.fn()],
     ['no way to open the form', 'registration_full', undefined],

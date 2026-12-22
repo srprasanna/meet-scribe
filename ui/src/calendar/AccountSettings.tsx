@@ -10,7 +10,7 @@ export default function AccountSettings() {
       </Heading>
       <Text>
         Meet Scribe reads your calendar (read-only) to show your meetings and remind you before they start. Each
-        account uses your own app registration.
+        account signs in with Meet Scribe's registration, or with your own if you choose.
       </Text>
       <CalendarConnect />
     </Stack>

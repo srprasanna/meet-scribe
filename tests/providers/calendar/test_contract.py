@@ -365,6 +365,66 @@ def test_no_builtin_value_is_logged_by_a_refresh(
         assert value not in caplog.text
 
 
+# --- A token refresh that rejects the app registration ---
+
+
+class _TokenRefused(httpx2.BaseTransport):
+    """Answers every POST (the token request) with an OAuth error; passes the rest on."""
+
+    def __init__(self, inner: httpx2.BaseTransport, status: int, code: object, text: str) -> None:
+        self.inner = inner
+        self.answer = (status, {"error": code, "error_description": text})
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return self.inner.handle_request(request)
+        status, body = self.answer
+        return httpx2.Response(status, json=body)
+
+
+def _refused(
+    case: ContractCase, status: int, code: object, *, expired: bool = True
+) -> tuple[CalendarProvider, FakeAccountSecrets, AccountRecord]:
+    secrets = provider_secrets(expired=expired)
+    transport = _TokenRefused(case.transport("calendars"), status, code, case.vendor_text)
+    provider = case.make(httpx2.Client(transport=transport), secrets, lambda: NOW, lambda _: None)
+    _, _, account, _ = _build(case, "calendars")
+    return provider, secrets, account
+
+
+@pytest.mark.parametrize("status", [400, 401])
+@pytest.mark.parametrize("code", ["invalid_client", "unauthorized_client"])
+def test_a_refresh_that_rejects_the_registration_needs_reconnect(
+    case: ContractCase, code: str, status: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    provider, secrets, account = _refused(case, status, code)
+    before = dict(secrets.stored)
+    with pytest.raises(CredentialsRejected) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+    assert secrets.stored == before
+    assert case.vendor_text not in str(caught.value) + caplog.text
+
+
+@pytest.mark.parametrize("code", ["invalid_request", "something_else", ["invalid_client"], None])
+def test_a_refresh_refused_otherwise_is_not_a_reconnect(case: ContractCase, code: object) -> None:
+    provider, _, account = _refused(case, 400, code)
+    with pytest.raises(VendorFailed) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.OTHER
+
+
+@pytest.mark.parametrize("code", ["invalid_client", "unauthorized_client"])
+def test_a_code_exchange_that_rejects_the_registration_stays_a_failure(
+    case: ContractCase, code: str
+) -> None:
+    provider, _, _ = _refused(case, 401, code)
+    with pytest.raises(VendorFailed) as caught:
+        provider.complete_sign_in(case.registration, "code", "verifier", REDIRECT)
+    assert caught.value.problem is VendorProblem.OTHER
+
+
 # --- Problems ---
 
 EXCEPTIONS = {

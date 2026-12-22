@@ -202,6 +202,13 @@ describe.each(['light', 'dark'])('account settings, smoke test under the %s clas
   })
 })
 
+it('says which registration accounts sign in with', () => {
+  renderWithProviders(<AccountSettings />)
+  expect(
+    screen.getByText(/Each account signs in with Meet Scribe's registration, or with your own if you choose\./),
+  ).toBeInTheDocument()
+})
+
 it('says when the vendors cannot be loaded', () => {
   vi.mocked(q.useVendors).mockReturnValue({
     data: undefined,

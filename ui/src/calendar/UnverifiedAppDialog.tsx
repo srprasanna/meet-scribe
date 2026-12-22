@@ -32,7 +32,7 @@ export default function UnverifiedAppDialog({ onCancel, onContinue }: { onCancel
         <DialogBody>
           <DialogDescription>
             Google may show "Google hasn't verified this app", because Meet Scribe's registration is not yet verified.
-            Meet Scribe asks only to read your calendar and your name and email address: it cannot change anything. To
+            Meet Scribe asks only to read your calendar and your email address: it cannot change anything. To
             continue, choose Advanced on that page, then the link to go to Meet Scribe.
           </DialogDescription>
         </DialogBody>

@@ -95,8 +95,9 @@ class SignInSession:
 @dataclass(frozen=True)
 class SignInStatus:
     """How a sign-in stands. `failure` is the state a failure shows as (its text is
-    `state_text(failure, source)`, `source` being the registration signed in with); `code` is
-    the API error code of a failure or cancel.
+    `state_text(failure, source)`, `source` being the registration signed in with; a
+    `sign_in_failed` reads differently by it too); `code` is the API error code of a failure or
+    cancel.
     """
 
     state: SignInState
@@ -320,7 +321,9 @@ class SignIns:
                     self._finish(session, _CANCELLED)
         except BaseException as error:  # a thread must not print a traceback
             _log.warning("Calendar sign-in %s failed: %s.", session.id, type(error).__name__)
-            self._finish(session, SignInStatus("failed", code="sign_in_failed"))
+            self._finish(
+                session, SignInStatus("failed", code="sign_in_failed", source=session.source)
+            )
 
     def _complete(self, session: PendingSignIn, code: str) -> None:
         try:
@@ -338,7 +341,7 @@ class SignIns:
         try:
             account = self._commit(session, identity, tokens)
         except SignInFailed as failed:
-            status = SignInStatus("failed", None, failed.failure, failed.code)
+            status = SignInStatus("failed", None, failed.failure, failed.code, session.source)
         except StoreError as error:
             status = SignInStatus("failed", code=store_code(error))
         except DataUnavailable, DataBeingReplaced:
@@ -362,7 +365,7 @@ def _failed(problem: VendorProblem, source: Literal["own", "builtin"]) -> SignIn
         return SignInStatus("failed", code="registration_full", source=source)
     # Most often a client ID or secret the vendor does not accept: not a state of an account,
     # and not the network.
-    return SignInStatus("failed", code="sign_in_failed")
+    return SignInStatus("failed", code="sign_in_failed", source=source)
 
 
 def store_code(error: StoreError) -> str:

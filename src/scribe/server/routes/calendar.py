@@ -104,6 +104,10 @@ _SIGN_IN_TEXT: dict[str, str] = {
     "data_unavailable": "Your data cannot be used at the moment. No account was added.",
 }
 _SIGN_IN_FALLBACK = "Sign-in did not succeed. No account was added."
+_BUILTIN_SIGN_IN_FAILED = (
+    "Could not sign in with Meet Scribe's registration. "
+    "Try again, or use your own app registration."
+)
 
 
 class CalendarVendorInfo(BaseModel):
@@ -314,6 +318,8 @@ def _status(status: SignInStatus) -> SignInStatusInfo:
     if status.state in ("failed", "cancelled"):
         if status.failure is not None:
             detail = state_text(status.failure, status.source)
+        elif status.code == "sign_in_failed" and status.source == "builtin":
+            detail = _BUILTIN_SIGN_IN_FAILED
         else:
             detail = _SIGN_IN_TEXT.get(status.code or "", _SIGN_IN_FALLBACK)
     return SignInStatusInfo(

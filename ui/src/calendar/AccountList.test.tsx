@@ -152,6 +152,29 @@ describe('reconnect', () => {
   })
 })
 
+describe('a reconnect that cannot use the stored registration', () => {
+  const useOwn = { name: 'Use my own app registration' }
+
+  it('offers the own registration form by the error', async () => {
+    list(account({ vendor_id: 'google', state: 'needsReconnect' }))
+    onReconnect.mockRejectedValue(new CoreApiError('missing_registration', 'Fill in all required fields.'))
+    renderList()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
+    expect(await screen.findByText('Fill in all required fields.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', useOwn))
+    expect(onUseOwn).toHaveBeenCalledWith('google')
+  })
+
+  it('offers nothing for another error', async () => {
+    list(account({ state: 'needsReconnect' }))
+    onReconnect.mockRejectedValue(new CoreApiError('sign_in_unavailable', 'Sign-in cannot start now.'))
+    renderList()
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect ana@example.com' }))
+    await screen.findByText('Sign-in cannot start now.')
+    expect(screen.queryByRole('button', useOwn)).not.toBeInTheDocument()
+  })
+})
+
 describe('remove', () => {
   it('asks first, then removes', async () => {
     list(account(), account({ id: 'a2', address: 'bo@example.org' }))

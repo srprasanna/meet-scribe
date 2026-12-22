@@ -520,13 +520,16 @@ class CalendarAccountService:
         Accounts of `previous` (the ids held before) that the restored data does not hold lose
         their vault entries, and are retired first so that no refresh saves a token of them
         again. Accounts it holds that were removed earlier in this run are reinstated: their
-        tokens may be saved again (they need a reconnect if their vault entries are gone). What
-        is kept in memory about accounts (stale "unreachable" and missing-calendar notes) is
-        dropped. Does not tell the UI: restore tells every area once. Never raises: what fails
-        is logged by type, and the next restore or delete-all tries again.
+        tokens may be saved again (they need a reconnect if their vault entries are gone). An
+        account whose row and vault disagree about its registration is set to `needsReconnect`:
+        a built-in one with a client secret, or an own one without the secret its vendor
+        requires. What is kept in memory about accounts (stale "unreachable" and missing-calendar
+        notes) is dropped. Does not tell the UI: restore tells every area once. Never raises: what
+        fails is logged by type, and the next restore or delete-all tries again.
         """
         try:
-            now_held = {account.id for account in self._store.list_accounts()}
+            accounts = self._store.list_accounts()
+            now_held = {account.id for account in accounts}
         except Exception as error:
             _log.warning(
                 "Calendar secrets were not tidied after a restore: %s.", type(error).__name__
@@ -546,8 +549,41 @@ class CalendarAccountService:
                         account_id,
                         type(error).__name__,
                     )
+        self._check_restored_registrations(accounts)
         with self._notes_lock:
             self._notes.clear()
+
+    def _check_restored_registrations(self, accounts: Sequence[AccountRecord]) -> None:
+        """Set restored accounts whose sign-in cannot work to `needsReconnect`. Their tokens,
+        secrets and meetings are kept. Never raises; a store that is locked or missing is asked
+        once (a refresh of an account left unchecked finds the same, later)."""
+        for account in accounts:
+            if account.removing:
+                continue
+            try:
+                with self._locks.lock_for(account.id):
+                    if self._registration_disagrees(account):
+                        self._store.set_state(
+                            account.id, AccountState.NEEDS_RECONNECT, self._clock()
+                        )
+            except Exception as error:
+                _log.warning(
+                    "Calendar account %s was not checked after a restore: %s.",
+                    account.id,
+                    type(error).__name__,
+                )
+                if isinstance(error, StoreLocked | StoreUnavailable):
+                    return
+
+    def _registration_disagrees(self, account: AccountRecord) -> bool:
+        """Whether the vault's client secret does not fit the row's registration."""
+        if account.registration_source == "builtin":
+            return self._secrets.client_secret(account.id) is not None
+        vendor = self._registry.get(account.vendor_id)
+        if vendor is None or vendor.sign_in is None:
+            return False
+        required = any(f.id == CLIENT_SECRET and f.required for f in vendor.sign_in.registration)
+        return required and not self._secrets.client_secret(account.id)
 
     @contextmanager
     def paused(self) -> Generator[None]:

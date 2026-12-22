@@ -71,8 +71,15 @@ const FAILURES: Record<string, Failure> = {
   },
 }
 const GENERIC = 'Sign-in did not succeed. No account was added.'
+/** A built-in sign-in has no registration values of the user's to check. */
+const BUILTIN_SIGN_IN_FAILED: Failure = {
+  state: null,
+  useOwn: true,
+  text: "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration.",
+}
 
-function failureOf(code: string | null, detail: string | null): Failure {
+function failureOf(code: string | null, detail: string | null, builtin: boolean): Failure {
+  if (builtin && code === 'sign_in_failed') return BUILTIN_SIGN_IN_FAILED
   // The code is an open string: an unknown one is told with the core's own text.
   const known = code !== null && Object.hasOwn(FAILURES, code) ? FAILURES[code] : undefined
   if (known === undefined) return { state: null, text: detail || GENERIC }
@@ -107,7 +114,7 @@ export default function SignInDialog({
   const stopWaiting = () => {
     void cancel.mutateAsync(sessionId).then(onClose, onClose)
   }
-  const failure = state === 'failed' || state === 'cancelled' ? failureOf(status.data?.code ?? null, status.data?.detail ?? null) : null
+  const failure = state === 'failed' || state === 'cancelled' ? failureOf(status.data?.code ?? null, status.data?.detail ?? null, launch?.builtin ?? false) : null
   const notReturned =
     waiting || state === 'cancelled' || (state === 'failed' && status.data?.code === 'sign_in_timeout')
   const googleHelp = notReturned && launch?.vendorId === 'google' && launch.builtin && onUseOwn !== undefined

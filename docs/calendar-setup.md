@@ -48,7 +48,7 @@ If you already closed the message, open **Advanced: use my own app registration*
 
 ### The unverified-app warning
 
-While Meet Scribe's Google registration is not yet verified by Google, Google may show **Google hasn't verified this app**. Meet Scribe tells you this before the browser opens, with **Cancel** and **Continue**. To go on, choose **Advanced** on Google's page, then the link to go to Meet Scribe. Meet Scribe asks only to read your calendar and your name and email address: it cannot change anything. If you prefer not to continue, choose **Cancel**, or use your own app registration.
+While Meet Scribe's Google registration is not yet verified by Google, Google may show **Google hasn't verified this app**. Meet Scribe tells you this before the browser opens, with **Cancel** and **Continue**. To go on, choose **Advanced** on Google's page, then the link to go to Meet Scribe. Meet Scribe asks only to read your calendar and your email address: it cannot change anything. If you prefer not to continue, choose **Cancel**, or use your own app registration.
 
 ## Advanced: use your own app registration
 
@@ -170,7 +170,7 @@ An unverified app shows a warning screen when you sign in ("Google hasn't verifi
 
 ## Reconnecting an account
 
-In Meet Scribe an account shows **Reconnect needed** when access was revoked, or the sign-in expired. For a Google app of your own left in Testing mode, Google ends sign-ins after 7 days (see the section above). It also appears if you removed the app's access in your Microsoft or Google account.
+In Meet Scribe an account shows **Reconnect needed** when access was revoked, or the sign-in expired. For a Google app of your own left in Testing mode, Google ends sign-ins after 7 days (see the section above). It also appears if you removed the app's access in your Microsoft or Google account, if Microsoft or Google no longer accepts the app registration (for example it was deleted, or its secret was replaced or expired), or if a restored backup and the saved sign-in no longer agree about which registration the account uses.
 
 1. Open the account in Meet Scribe settings and choose **Reconnect**.
 2. Your browser opens the vendor's sign-in page. Sign in with the same account and approve.
@@ -178,7 +178,7 @@ In Meet Scribe an account shows **Reconnect needed** when access was revoked, or
 
 Reconnecting uses the registration the account was connected with. A built-in account asks for no values; for Google, the unverified-app warning is shown again while it applies.
 
-If a build of Meet Scribe has no built-in registration for an account that was connected with it, the app says so and changes nothing. Choose **Use my own app registration** and connect the account again; its meetings are kept.
+If **Reconnect** cannot work, the app offers **Use my own app registration**: this happens when a build of Meet Scribe has no built-in registration for an account that was connected with it, when an account's own registration values are incomplete, or when a sign-in with the built-in registration fails. Choose it and connect the same account again; its meetings are kept. For an own registration that Microsoft or Google no longer accepts, enter the new values the same way.
 
 Reconnecting must use the same account. If you sign in with a different one, Meet Scribe refuses it and leaves the account as it was.
 

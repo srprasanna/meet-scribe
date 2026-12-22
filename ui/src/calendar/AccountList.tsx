@@ -62,8 +62,11 @@ export default function AccountList({
   const reconnectAccount = (account: Account) => {
     setProblem(null)
     onReconnect(account).catch((error: unknown) => {
-      const unavailable = error instanceof CoreApiError && error.code === 'builtin_registration_unavailable'
-      setProblem({ text: messageOf(error), useOwn: unavailable ? account.vendor_id : undefined })
+      // The stored registration cannot be used: the user's way out is their own form.
+      const unusable =
+        error instanceof CoreApiError &&
+        (error.code === 'builtin_registration_unavailable' || error.code === 'missing_registration')
+      setProblem({ text: messageOf(error), useOwn: unusable ? account.vendor_id : undefined })
     })
   }
   const chooseOwn = (vendorId: string) => {

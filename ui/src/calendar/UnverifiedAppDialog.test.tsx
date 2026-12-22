@@ -13,7 +13,7 @@ vi.mock('./CalendarChoice', () => ({ default: () => null }))
 const TITLE = 'Before you sign in to Google'
 const BODY =
   'Google may show "Google hasn\'t verified this app", because Meet Scribe\'s registration is not yet verified. ' +
-  'Meet Scribe asks only to read your calendar and your name and email address: it cannot change anything. ' +
+  'Meet Scribe asks only to read your calendar and your email address: it cannot change anything. ' +
   'To continue, choose Advanced on that page, then the link to go to Meet Scribe.'
 
 describe('the dialog', () => {

@@ -51,6 +51,7 @@ from tests.core.test_calendar_accounts_signin import (
     REFRESH,
     VALUES,
     WITH_SECRET,
+    GoogleHarness,
     Harness,
     Vendor,
     assert_clean_logs,
@@ -416,6 +417,33 @@ def connect_microsoft(
     return account_id
 
 
+@pytest.mark.parametrize("how", ["exchange", "redirect", "commit", "crash"])
+def test_a_failed_builtin_sign_in_carries_its_source(
+    h: Harness, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    h.vendor = CalVendor() if how == "exchange" else MsVendor()
+    service = h.service()
+    session = service.begin_sign_in("microsoft", {}, use_own_registration=False)
+    listener = h.listeners[-1]
+    if how == "redirect":
+        assert listener.callback(state_of(session.url), error="server_error", denied=True)
+    else:
+        assert listener.callback(state_of(session.url), code="c")
+    if how == "exchange":
+        h.vendor.error = (401, "invalid_client")
+    elif how == "commit":
+        h.vendor.refresh = None
+    elif how == "crash":
+
+        def crash() -> object:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(listener, "wait", crash)
+    h.run()
+    status = service.sign_in_status(session.id)
+    assert (status.state, status.code, status.source) == ("failed", "sign_in_failed", "builtin")
+
+
 def token_form(h: Harness) -> dict[str, list[str]]:
     (post,) = [r for r in h.vendor.requests if r.url.path.endswith("/token")]
     return parse_qs(post.content.decode())
@@ -471,7 +499,7 @@ def test_reconnect_of_a_builtin_account_as_another_address_changes_nothing(h: Ha
 
     _, status = reconnect(h, service, account_id)
 
-    assert status == SignInStatus("failed", None, None, "different_account")
+    assert status == SignInStatus("failed", None, None, "different_account", "builtin")
     assert h.store.list_accounts() == before_rows
     assert h.backend.items == before_vault
     assert h.notifier.areas == [] and h.synced == []
@@ -1241,6 +1269,75 @@ def test_restored_drops_a_stale_unreachable_note(h: Harness) -> None:
     with service.paused():
         service.restored([account_id])
     assert not service.accounts()[0].calendars_unreachable
+
+
+def restored_row(h: Harness, vendor_id: str, source: str, address: str = "a@example.com") -> str:
+    """An account row as a backup brings it back."""
+    own = source == "own"
+    return h.store.add_account(
+        vendor_id=vendor_id,
+        address=address,
+        display_name="Example Person",
+        client_id="the-client-id" if own else "",
+        authority=None,
+        registration_source="own" if own else "builtin",
+        now=NOW,
+    ).id
+
+
+@pytest.mark.parametrize(
+    ("source", "secret", "expected"),
+    [
+        ("builtin", "fake-own-secret", AccountState.NEEDS_RECONNECT),
+        ("builtin", None, AccountState.WORKING),
+        ("own", None, AccountState.NEEDS_RECONNECT),
+        ("own", "fake-own-secret", AccountState.WORKING),
+    ],
+)
+def test_restored_marks_an_account_whose_row_and_vault_disagree(
+    db: Database, source: str, secret: str | None, expected: AccountState
+) -> None:
+    h = GoogleHarness(db)  # Google declares a required client secret
+    account_id = restored_row(h, "google", source)
+    h.secrets.save_client_secret(account_id, secret)
+    h.secrets.save_tokens(account_id, StoredTokens(ACCESS, REFRESH, NOW))
+    service = h.service()
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is expected
+    assert h.secrets.client_secret(account_id) == secret  # nothing is removed
+    assert h.secrets.tokens(account_id) is not None
+    assert h.notifier.areas == []
+
+
+def test_restored_leaves_an_own_account_whose_vendor_needs_no_secret(h: Harness) -> None:
+    service = h.service()
+    account_id = restored_row(h, "microsoft", "own")
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+
+def test_restored_with_a_locked_store_asks_once_and_never_raises(
+    db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = GoogleHarness(db)
+    ids = [restored_row(h, "google", "own", f"{n}@example.com") for n in ("a", "b")]
+    asked: list[str] = []
+
+    def locked(account_id: str) -> str | None:
+        asked.append(account_id)
+        raise StoreLocked("The keyring is locked.")
+
+    monkeypatch.setattr(h.secrets, "client_secret", locked)
+    service = h.service()
+    with service.paused():
+        service.restored(ids)
+    assert len(asked) == 1
+    assert "StoreLocked" in caplog.text
+    assert_clean_logs(caplog, None)
 
 
 def test_remove_all_leaves_telling_the_ui_to_its_caller(h: Harness) -> None:

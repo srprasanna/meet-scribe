@@ -749,6 +749,19 @@ def test_a_sign_in_the_vendor_fails_otherwise(w: World) -> None:
     assert status["detail"]
 
 
+def test_a_failed_builtin_sign_in_offers_the_own_registration(w: World) -> None:
+    session = w.accounts.begin_sign_in(MICROSOFT.id, {}, use_own_registration=False)
+    state = parse_qs(urlsplit(session.url).query)["state"][0]
+    assert w.listeners[-1].callback(state, error="server_error")
+    w.run()
+    status = w.client.get(f"/calendar/sign-ins/{session.id}").json()
+    assert (status["state"], status["code"]) == ("failed", "sign_in_failed")
+    assert status["detail"] == (
+        "Could not sign in with Meet Scribe's registration. "
+        "Try again, or use your own app registration."
+    )
+
+
 def test_a_sign_in_whose_secrets_cannot_be_stored(w: World) -> None:
     started = w.start(WITH_SECRET)
     w.backend.error = StoreLocked("The keyring is locked.")

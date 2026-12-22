@@ -95,6 +95,8 @@ _REJECTED = frozenset(
     }
 )
 _RETRIED = frozenset({VendorProblem.RATE_LIMITED, VendorProblem.UNREACHABLE})
+_REGISTRATION_REJECTED = frozenset({"invalid_client", "unauthorized_client"})
+"""OAuth token errors (RFC 6749, 5.2) that say the app registration itself is not accepted."""
 _PUBLIC = (
     "sign_in_request",
     "complete_sign_in",
@@ -409,7 +411,8 @@ class CalendarProvider(abc.ABC):
         request = self.__client.build_request(
             "POST", url, data=dict(data), headers={"Accept": "application/json"}, timeout=TIMEOUT_S
         )
-        return self.__exchange(request, follow_redirects=False)
+        refresh = data.get("grant_type") == "refresh_token"
+        return self.__exchange(request, follow_redirects=False, refresh=refresh)
 
     # --- Internals. ---
 
@@ -422,7 +425,11 @@ class CalendarProvider(abc.ABC):
             _token_request_by.reset(allowed)
 
     def __exchange(
-        self, request: httpx2.Request, follow_redirects: bool | None = None
+        self,
+        request: httpx2.Request,
+        follow_redirects: bool | None = None,
+        *,
+        refresh: bool = False,
     ) -> httpx2.Response:
         try:
             if follow_redirects is None:
@@ -439,6 +446,10 @@ class CalendarProvider(abc.ABC):
             problem = self._classify_error(response)
         except Exception:
             problem = VendorProblem.OTHER
+        # The account cannot go on with this sign-in: the user reconnects. A code exchange
+        # stays a plain failure, as no account depends on it yet.
+        if refresh and problem is VendorProblem.OTHER and _rejects_registration(response):
+            problem = VendorProblem.ACCESS_REVOKED
         retry_after = self.__retry_after(response) if problem in _RETRIED else None
         _log.debug("A calendar vendor answered %d: %s.", response.status_code, problem.value)
         raise ProviderProblem(problem, retry_after) from None
@@ -694,6 +705,17 @@ def _left_out(event: CalendarEvent) -> bool:
         or event.status is EventStatus.CANCELLED
         or event.response is ResponseStatus.DECLINED
     )
+
+
+def _rejects_registration(response: httpx2.Response) -> bool:
+    try:
+        body = cast(object, response.json())
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    error = cast("dict[str, object]", body).get("error")
+    return isinstance(error, str) and error in _REGISTRATION_REJECTED
 
 
 def _access(tokens: StoredTokens) -> str:
