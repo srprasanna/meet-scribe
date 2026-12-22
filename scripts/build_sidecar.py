@@ -1,6 +1,9 @@
 """Freeze the Python core with PyInstaller and place it where Tauri's externalBin expects it:
 src-tauri/binaries/scribe-core-<rust target triple>[.exe]
 
+The built-in app registration values are read from the environment and go into a module that
+exists only while PyInstaller runs. They are never printed.
+
 Usage: uv run --group build python scripts/build_sidecar.py
 """
 
@@ -8,11 +11,19 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / "src" / "scribe" / "storage" / "migrations"
 
+# The same names as scribe.core.builtin_registrations (a test keeps them equal).
+MS_CLIENT_ID = "MEET_SCRIBE_MS_CLIENT_ID"
+GOOGLE_CLIENT_ID = "MEET_SCRIBE_GOOGLE_CLIENT_ID"
+GOOGLE_CLIENT_SECRET = "MEET_SCRIBE_GOOGLE_CLIENT_SECRET"
+GOOGLE_VERIFIED = "MEET_SCRIBE_GOOGLE_VERIFIED"
+ENV_NAMES = (MS_CLIENT_ID, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_VERIFIED)
+VALUES_MODULE = "scribe._builtin_values"
 
 # windows-toasts is imported lazily (design D8), so name it and its WinRT
 # namespace packages explicitly. Not verified in a packaged build yet.
@@ -30,7 +41,49 @@ def target_triple() -> str:
     return next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("host: "))
 
 
-def main() -> None:
+def builtin_module_source(env: Mapping[str, str]) -> str | None:
+    """The values module's text, or None when no registration value is set.
+
+    Stops the build when Google has only one of its two values."""
+    values = {name: env.get(name, "").strip() for name in ENV_NAMES}
+    google = (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET)
+    unset = [name for name in google if not values[name]]
+    if len(unset) == 1:
+        raise SystemExit(f"Google's built-in registration is incomplete: {unset[0]} is not set.")
+    if not any(values[name] for name in (MS_CLIENT_ID, *google)):
+        return None
+    return "".join(f"{name} = {value!r}\n" for name, value in values.items() if value)
+
+
+def main(env: Mapping[str, str] | None = None) -> None:
+    env = os.environ if env is None else env
+    source = builtin_module_source(env)
+    module = ROOT / "src" / f"{VALUES_MODULE.replace('.', '/')}.py"
+    if source is None:
+        module.unlink(missing_ok=True)
+        print("No built-in registration values: this build offers only your own app registration.")
+        freeze([])
+    else:
+        vendors = [
+            vendor
+            for vendor, name in (("microsoft", MS_CLIENT_ID), ("google", GOOGLE_CLIENT_ID))
+            if env.get(name, "").strip()
+        ]
+        print(f"Built-in registrations in this build: {', '.join(vendors)}.")
+        try:
+            module.write_text(source, encoding="utf-8")
+            # The core imports it by name, so PyInstaller cannot find it.
+            freeze(["--hidden-import", VALUES_MODULE])
+        finally:
+            module.unlink(missing_ok=True)
+    ext = ".exe" if sys.platform == "win32" else ""
+    dest = ROOT / "src-tauri" / "binaries" / f"scribe-core-{target_triple()}{ext}"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / "build" / "sidecar" / f"scribe-core{ext}", dest)
+    print(f"sidecar -> {dest.relative_to(ROOT)}")
+
+
+def freeze(extra_args: list[str]) -> None:
     subprocess.run(
         [
             sys.executable,
@@ -58,15 +111,11 @@ def main() -> None:
             "sqlalchemy.dialects.sqlite",
             *WINDOWS_TOAST_ARGS,
             *LINUX_NOTIFY_ARGS,
+            *extra_args,
             str(ROOT / "src" / "scribe" / "__main__.py"),
         ],
         check=True,
     )
-    ext = ".exe" if sys.platform == "win32" else ""
-    dest = ROOT / "src-tauri" / "binaries" / f"scribe-core-{target_triple()}{ext}"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "build" / "sidecar" / f"scribe-core{ext}", dest)
-    print(f"sidecar -> {dest.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
