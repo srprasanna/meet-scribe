@@ -1,13 +1,14 @@
 """No built-in registration value reaches a diagnostics bundle (spec: values stay confidential).
 
 A built-in Google account signs in and has its token refreshed, against a fake Google, with
-everything logged at DEBUG. The records become `core.log`, and one more line holds the secret,
-so that the export itself has to remove it.
+everything logged at DEBUG. The records become `core.log`, with one more entry that holds the
+secret, so that the export itself has to remove it.
 """
 
 import base64
 import json
 import logging
+import re
 import zipfile
 from collections.abc import Iterator
 from datetime import timedelta
@@ -108,20 +109,21 @@ def test_a_bundle_after_a_builtin_sign_in_and_refresh_holds_no_builtin_value(
 
     assert [f["grant_type"] for f in h.token_forms] == [["authorization_code"], ["refresh_token"]]
     assert all(f["client_secret"] == [FAKE_GOOGLE_SECRET] for f in h.token_forms)
-    assert caplog.records
+    logging.getLogger("scribe.test").info("sent %s to Google", FAKE_GOOGLE_SECRET)
 
     logs = tmp_path / "logs"
     logs.mkdir()
     formatter = logging.Formatter(FORMAT)  # not redacting: that is left to the export
     lines = [formatter.format(record) for record in caplog.records]
-    lines.append(f"2026-12-18 09:00:00,000 INFO scribe.test sent {FAKE_GOOGLE_SECRET} to Google")
     (logs / "core.log").write_text("\n".join(lines) + "\n", "utf-8")
     bundle = tmp_path / "bundle.zip"
     export_bundle(logs, bundle, {"version": "0.0.0"}, redactor, tmp_path / "home")
 
     with zipfile.ZipFile(bundle) as archive:
         members = {name: archive.read(name).decode() for name in archive.namelist()}
-    assert "logs/core.log" in members
+    # The flow's own entry got through the export, so the checks below look at real log lines.
+    flow_entry = r" INFO scribe\.core\.calendar_sign_in Calendar sign-in \S+ ended: done\."
+    assert re.search(flow_entry, members["logs/core.log"])
     for value in (FAKE_MS_CLIENT_ID, FAKE_GOOGLE_CLIENT_ID, FAKE_GOOGLE_SECRET):
         assert not [name for name, text in members.items() if value in text]
     assert REDACTED in members["logs/core.log"]
