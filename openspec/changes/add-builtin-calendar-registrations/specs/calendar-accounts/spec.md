@@ -61,6 +61,16 @@ The system SHALL show each sign-in or token failure as a state with a plain expl
 - **THEN** the account is shown as needing a reconnect and its meetings are kept
 - **AND** the text says access was revoked, and for an account with its own registration that the app may be in Testing mode, where Google ends sign-ins after 7 days
 
+#### Scenario: Token refresh rejects the app registration
+- **WHEN** Microsoft or Google answers a token refresh with invalid_client or unauthorized_client
+- **THEN** the account is shown as needing a reconnect, and its meetings and tokens are kept
+- **AND** a code exchange at sign-in that is answered this way still ends as a failed sign-in
+
+#### Scenario: Failed sign-in with the built-in registration
+- **WHEN** a sign-in or reconnect with the built-in registration fails with no more specific state
+- **THEN** it says "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration."
+- **AND** it offers "use my own app registration"
+
 #### Scenario: Network unavailable
 - **WHEN** the vendor cannot be reached
 - **THEN** the state is "could not reach the vendor", distinct from rejected access, and the account keeps its tokens
@@ -83,6 +93,14 @@ The system SHALL let the user sign in again to an account that needs it, keeping
 #### Scenario: Built-in registration missing from this build
 - **WHEN** the user reconnects an account that uses the built-in registration, and this build has no built-in registration for the vendor
 - **THEN** the app says so and offers to connect again with the user's own registration; nothing is changed
+
+#### Scenario: Own registration values missing
+- **WHEN** the user reconnects an account whose required registration values are not all stored
+- **THEN** the app says so and offers "use my own app registration"; nothing is changed
+
+#### Scenario: Restored backup and vault disagree about the registration
+- **WHEN** a backup is restored and an account using the built-in registration has a client secret in the vault, or an account using its own registration has no client secret in the vault although its vendor requires one
+- **THEN** the account is shown as needing a reconnect, and its meetings and tokens are kept
 
 #### Scenario: Different address
 - **WHEN** the user reconnects and signs in as another address
