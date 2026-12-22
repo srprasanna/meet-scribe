@@ -211,12 +211,13 @@ def test_a_refresh_sends_the_client_secret_from_the_vault() -> None:
     assert form["client_secret"] == [VAULT_SECRET]
 
 
-def test_a_refresh_without_a_vault_secret_sends_none_and_still_works_or_fails_cleanly() -> None:
+def test_a_refresh_without_a_vault_secret_needs_reconnect_and_sends_nothing() -> None:
     calls = _google("calendars")
     provider, account, _ = _provider(calls, expired=True, secret=None)
-    provider.list_calendars(account)
-    post = next(r for r in calls.requests if r.method == "POST")
-    assert "client_secret" not in parse_qs(post.content.decode())
+    with pytest.raises(CredentialsRejected) as caught:
+        provider.list_calendars(account)
+    assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+    assert calls.requests == []
 
 
 # --- invalid_grant ---

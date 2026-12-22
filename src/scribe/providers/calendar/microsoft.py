@@ -104,9 +104,16 @@ def authority_of(registration: Registration) -> str:
     return value
 
 
+REGISTRATION = (
+    CredentialField("client_id", "Application (client) ID", secret=False),
+    CredentialField("authority", "Authority (common, or a tenant)", secret=False, required=False),
+)
+
+
 class MicrosoftCalendar(CalendarProvider, vendor="microsoft"):
     capabilities: ClassVar[frozenset[str]] = CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = SCOPES
+    registration: ClassVar[tuple[CredentialField, ...]] = REGISTRATION
 
     def _authorize_url(
         self, registration: Registration, challenge: str, state: str, redirect_uri: str
@@ -349,12 +356,7 @@ MICROSOFT = VendorDeclaration(
     capabilities=("delta-sync", "multiple-calendars", "join-link-data", "response-status"),
     sign_in=OAuthSignIn(
         scopes=SCOPES,
-        registration=(
-            CredentialField("client_id", "Application (client) ID", secret=False),
-            CredentialField(
-                "authority", "Authority (common, or a tenant)", secret=False, required=False
-            ),
-        ),
+        registration=REGISTRATION,
         builtin=True,
     ),
     multi_account=True,

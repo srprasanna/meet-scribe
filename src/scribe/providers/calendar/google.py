@@ -80,9 +80,16 @@ _RESPONSES = {
 }
 
 
+REGISTRATION = (
+    CredentialField("client_id", "Client ID", secret=False),
+    CredentialField("client_secret", "Client secret", secret=True),
+)
+
+
 class GoogleCalendar(CalendarProvider, vendor="google"):
     capabilities: ClassVar[frozenset[str]] = CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = SCOPES
+    registration: ClassVar[tuple[CredentialField, ...]] = REGISTRATION
 
     def _authorize_url(
         self, registration: Registration, challenge: str, state: str, redirect_uri: str
@@ -386,10 +393,7 @@ GOOGLE = VendorDeclaration(
     capabilities=("delta-sync", "multiple-calendars", "join-link-data", "response-status"),
     sign_in=OAuthSignIn(
         scopes=SCOPES,
-        registration=(
-            CredentialField("client_id", "Client ID", secret=False),
-            CredentialField("client_secret", "Client secret", secret=True),
-        ),
+        registration=REGISTRATION,
         builtin=True,
     ),
     multi_account=True,

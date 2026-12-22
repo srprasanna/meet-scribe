@@ -66,6 +66,11 @@ The system SHALL show each sign-in or token failure as a state with a plain expl
 - **THEN** the account is shown as needing a reconnect, and its meetings and tokens are kept
 - **AND** a code exchange at sign-in that is answered this way still ends as a failed sign-in
 
+#### Scenario: Own registration incomplete at a token refresh
+- **WHEN** a token refresh is due for an account using its own registration, and a value its vendor declares required is not stored
+- **THEN** the account is shown as needing a reconnect and nothing is sent to the vendor
+- **AND** a credential store that cannot be read does not change the account's state this way
+
 #### Scenario: Failed sign-in with the built-in registration
 - **WHEN** a sign-in or reconnect with the built-in registration fails with no more specific state
 - **THEN** it says "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration."

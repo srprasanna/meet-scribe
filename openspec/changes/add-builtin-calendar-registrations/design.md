@@ -34,7 +34,7 @@ For `registration_source == "builtin"` the row stores `client_id = ""` and `auth
 
 At use time `CalendarProviderBase.__registration(account)` branches on `registration_source`: `own` as today; `builtin` asks the injected `BuiltinRegistrations` for the vendor. If none (a build without values, a restored backup from another build), the call raises a new `BuiltinRegistrationMissing`, mapped to state `needsReconnect` with the text from the "built-in registration missing" scenario. The account's tokens and meetings are kept.
 
-A restored backup's row and the vault (which the restore does not replace) can disagree about an account's registration. After a restore the account is set to `needsReconnect` when a built-in row has a client secret in the vault (its tokens belong to an own registration), or an own row has none although its vendor declares one required. Nothing is removed from the vault.
+A restored backup's row and the vault (which the restore does not replace) can disagree about an account's registration. After a restore the account is set to `needsReconnect` when a built-in row has a client secret in the vault (its tokens belong to an own registration), or an own row has none although its vendor declares one required. Nothing is removed from the vault. The restore check is skipped when the store is locked or missing, so the base class also refuses, at the next refresh, an own registration lacking a required value: `ACCESS_REVOKED`, with nothing sent. A store that cannot be read at that point fails as before.
 
 *Alternative: store the built-in client ID in the row.* Rejected: it breaks "not stored", and a rotated client ID would leave stale rows. Resolving at use time also lets a new build change the built-in client.
 
@@ -73,7 +73,7 @@ Base class gains a `VendorProblem` member `USER_CAP_REACHED` (Google, best effor
 
 ## Risks / Trade-offs
 
-- **Embedded secret can be extracted from the binary** → inherent to installed apps; Google accepts it; mitigated by never persisting or logging it and by documenting the limit (D1). A leaked secret is rotated by the owner and shipped in the next build; old builds then get `invalid_client`: a connected account's refresh shows `needsReconnect`, and a new sign-in says it could not sign in with Meet Scribe's registration and offers the own one (D6).
+- **Embedded secret can be extracted from the binary** → inherent to installed apps; Google accepts it; mitigated by never persisting or logging it and by documenting the limit (D1). A leaked secret is rotated by the owner and shipped in the next build; old builds then get `invalid_client`: a connected account's refresh shows `needsReconnect`, and a new sign-in says it could not sign in with Meet Scribe's registration and offers the own one (D6). Accounts marked this way stay marked after the app update until each user reconnects.
 - **Google unverified-app limit (100 users) and warning screen until verification** → the confirm dialog (D5), the waiting-time help (D6) and the own-registration escape hatch; `GOOGLE_BUILTIN_VERIFIED` flips the warning off after verification.
 - **Work tenants often block user consent to a multi-tenant, unverified-publisher app** → the admin-approval state names the app and permissions; own registration remains.
 - **Google probably shows the cap as a browser error page and never redirects back** → the app does not depend on detecting it: help is shown while the sign-in waits and after a timeout or cancel (D6); the best-effort classifier is a bonus.

@@ -556,7 +556,8 @@ class CalendarAccountService:
     def _check_restored_registrations(self, accounts: Sequence[AccountRecord]) -> None:
         """Set restored accounts whose sign-in cannot work to `needsReconnect`. Their tokens,
         secrets and meetings are kept. Never raises; a store that is locked or missing is asked
-        once (a refresh of an account left unchecked finds the same, later)."""
+        once. An own account left unchecked that lacks a required value is found at its next
+        token refresh; a built-in one with a stale secret only if the vendor then refuses it."""
         for account in accounts:
             if account.removing:
                 continue

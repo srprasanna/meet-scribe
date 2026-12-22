@@ -37,6 +37,12 @@ FAKE_CAPABILITIES = frozenset(
 )
 
 
+FAKE_REGISTRATION = (
+    CredentialField("client_id", "Client ID", secret=False),
+    CredentialField("client_secret", "Client secret", secret=True, required=False),
+)
+
+
 def fake_calendar_declaration(**overrides: Any) -> VendorDeclaration:
     vendor = VendorDeclaration(
         id="fake-calendar",
@@ -45,10 +51,7 @@ def fake_calendar_declaration(**overrides: Any) -> VendorDeclaration:
         capabilities=tuple(sorted(FAKE_CAPABILITIES)),
         sign_in=OAuthSignIn(
             scopes=("read",),
-            registration=(
-                CredentialField("client_id", "Client ID", secret=False),
-                CredentialField("client_secret", "Client secret", secret=True, required=False),
-            ),
+            registration=FAKE_REGISTRATION,
         ),
         multi_account=True,
     )
@@ -70,6 +73,7 @@ FAKE_SCOPES = ("read",)
 class FakeCalendarProvider(CalendarProvider, vendor="fake-calendar"):
     capabilities: ClassVar[frozenset[str]] = FAKE_CAPABILITIES
     scopes: ClassVar[tuple[str, ...]] = FAKE_SCOPES
+    registration: ClassVar[tuple[CredentialField, ...]] = FAKE_REGISTRATION
 
     def _authorize_url(
         self, registration: Registration, challenge: str, state: str, redirect_uri: str

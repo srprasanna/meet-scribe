@@ -82,6 +82,8 @@ def _build(
         refresh_token="stored-refresh",
         expires_at=NOW - timedelta(1) if expired else NOW + timedelta(1),
     )
+    if source == "own" and (secret := case.registration.values.get("client_secret")):
+        secrets.secrets[ACCOUNT_ID] = secret
     provider = case.make(
         httpx2.Client(transport=recorder),
         secrets,
@@ -138,6 +140,7 @@ def test_the_declaration_matches_the_provider(case: ContractCase) -> None:
     assert set(case.declaration.capabilities) == set(provider.capabilities)
     assert tuple(provider.scopes) == case.expected_scopes
     assert case.declaration.sign_in.scopes == case.expected_scopes
+    assert provider.registration == case.declaration.sign_in.registration
 
 
 # --- Sign-in ---
@@ -386,6 +389,8 @@ def _refused(
     case: ContractCase, status: int, code: object, *, expired: bool = True
 ) -> tuple[CalendarProvider, FakeAccountSecrets, AccountRecord]:
     secrets = provider_secrets(expired=expired)
+    if secret := case.registration.values.get("client_secret"):
+        secrets.secrets[ACCOUNT_ID] = secret
     transport = _TokenRefused(case.transport("calendars"), status, code, case.vendor_text)
     provider = case.make(httpx2.Client(transport=transport), secrets, lambda: NOW, lambda _: None)
     _, _, account, _ = _build(case, "calendars")
@@ -423,6 +428,28 @@ def test_a_code_exchange_that_rejects_the_registration_stays_a_failure(
     with pytest.raises(VendorFailed) as caught:
         provider.complete_sign_in(case.registration, "code", "verifier", REDIRECT)
     assert caught.value.problem is VendorProblem.OTHER
+
+
+# --- An own registration that lacks a required value ---
+
+
+def test_a_refresh_without_a_required_own_value_sends_nothing(case: ContractCase) -> None:
+    assert case.declaration.sign_in is not None
+    for missing in [f.id for f in case.declaration.sign_in.registration if f.required]:
+        provider, recorder, account, _ = _build(case, "calendars", expired=True)
+        secrets = provider_secrets(expired=True)
+        if missing != "client_secret":
+            secrets.secrets[ACCOUNT_ID] = case.registration.values.get("client_secret", "")
+        provider = case.make(
+            httpx2.Client(transport=recorder), secrets, lambda: NOW, lambda _: None
+        )
+        if missing != "client_secret":
+            account = account.model_copy(update={missing: ""})
+        before = dict(secrets.stored)
+        with pytest.raises(CredentialsRejected) as caught:
+            provider.list_calendars(account)
+        assert caught.value.problem is VendorProblem.ACCESS_REVOKED
+        assert recorder.requests == [] and secrets.stored == before
 
 
 # --- Problems ---

@@ -59,6 +59,7 @@ from scribe.core.ports import (
 )
 from scribe.core.registry import (
     BuiltinSource,
+    CredentialField,
     Registration,
     UnknownVendor,
     VendorDeclaration,
@@ -170,11 +171,13 @@ class CalendarProvider(abc.ABC):
 
     `capabilities` may hold `delta-sync` (positions; without it every read is full),
     `multiple-calendars`, `join-link-data` (the event's structured join link is trusted) and
-    `response-status`. `scopes` are exactly the permissions the sign-in asks for.
+    `response-status`. `scopes` are exactly the permissions the sign-in asks for;
+    `registration` is the declaration's registration fields.
     """
 
     capabilities: ClassVar[frozenset[str]]
     scopes: ClassVar[tuple[str, ...]]
+    registration: ClassVar[tuple[CredentialField, ...]]
 
     def __init_subclass__(cls, vendor: str | None = None, **kwargs: object) -> None:
         """`vendor`: the id of the declaration this class serves, so that `provider_for` can
@@ -550,7 +553,9 @@ class CalendarProvider(abc.ABC):
         """The account's app registration. A built-in account takes the holder's values as they
         are now (raising `BuiltinRegistrationMissing` if there are none): its row and the vault
         hold none. Otherwise client ID and authority come from the row and the client secret
-        (if any) from the vault. Passed to `_token_request` only; never logged.
+        (if any) from the vault. Passed to `_token_request` only; never logged. An own one
+        lacking a required value cannot be used: `ACCESS_REVOKED` (reconnect), with nothing
+        sent. A vault that cannot be read raises `StoreError` instead.
         """
         if account.registration_source == "builtin":
             builtins = self.__builtins
@@ -564,6 +569,8 @@ class CalendarProvider(abc.ABC):
         secret = self.__secrets.client_secret(account.id)
         if secret:
             values[CLIENT_SECRET] = secret
+        if any(field.required and not values.get(field.id) for field in self.registration):
+            raise ProviderProblem(VendorProblem.ACCESS_REVOKED)
         return Registration(values)
 
     def __read(

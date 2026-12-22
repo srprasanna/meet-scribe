@@ -1320,6 +1320,39 @@ def test_restored_leaves_an_own_account_whose_vendor_needs_no_secret(h: Harness)
     assert account is not None and account.state is AccountState.WORKING
 
 
+def test_an_account_left_unchecked_by_a_locked_restore_is_found_at_its_next_refresh(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = GoogleHarness(db)
+    account_id = restored_row(h, "google", "own")
+    h.secrets.save_tokens(account_id, StoredTokens(ACCESS, REFRESH, NOW))
+    service = h.service()
+    read = h.secrets.client_secret
+
+    def locked(_account_id: str) -> str | None:
+        raise StoreLocked("The keyring is locked.")
+
+    monkeypatch.setattr(h.secrets, "client_secret", locked)
+    with service.paused():
+        service.restored([account_id])
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+    # Still locked at the refresh: as before, the state is not touched.
+    with pytest.raises(StoreLocked):
+        service.calendars(account_id)
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.WORKING
+
+    monkeypatch.setattr(h.secrets, "client_secret", read)  # unlocked
+    service.calendars(account_id)
+
+    account = h.store.get_account(account_id)
+    assert account is not None and account.state is AccountState.NEEDS_RECONNECT
+    assert h.vendor.requests == []
+    assert h.secrets.tokens(account_id) is not None
+
+
 def test_restored_with_a_locked_store_asks_once_and_never_raises(
     db: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

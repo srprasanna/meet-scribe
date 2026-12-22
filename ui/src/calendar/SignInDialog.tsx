@@ -71,17 +71,13 @@ const FAILURES: Record<string, Failure> = {
   },
 }
 const GENERIC = 'Sign-in did not succeed. No account was added.'
-/** A built-in sign-in has no registration values of the user's to check. */
-const BUILTIN_SIGN_IN_FAILED: Failure = {
-  state: null,
-  useOwn: true,
-  text: "Could not sign in with Meet Scribe's registration. Try again, or use your own app registration.",
-}
+/** A built-in sign-in has no registration values of the user's to check; the core says what to do. */
+const BUILTIN_SIGN_IN_FAILED: Failure = { state: null, useOwn: true, coreText: true, text: GENERIC }
 
 function failureOf(code: string | null, detail: string | null, builtin: boolean): Failure {
-  if (builtin && code === 'sign_in_failed') return BUILTIN_SIGN_IN_FAILED
   // The code is an open string: an unknown one is told with the core's own text.
-  const known = code !== null && Object.hasOwn(FAILURES, code) ? FAILURES[code] : undefined
+  const listed = code !== null && Object.hasOwn(FAILURES, code) ? FAILURES[code] : undefined
+  const known = builtin && code === 'sign_in_failed' ? BUILTIN_SIGN_IN_FAILED : listed
   if (known === undefined) return { state: null, text: detail || GENERIC }
   return known.coreText && detail ? { ...known, text: detail } : known
 }

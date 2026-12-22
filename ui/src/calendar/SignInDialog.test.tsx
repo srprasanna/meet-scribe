@@ -269,12 +269,18 @@ describe('failures told by the core', () => {
   const launch = (builtin: boolean) => ({ url: manual, opened: true, vendorId: 'microsoft', builtin })
 
   it('says a failed built-in sign-in in its own words and offers the own registration', async () => {
-    status('failed', 'sign_in_failed')
+    status('failed', 'sign_in_failed', builtinText)
     const onUseOwn = vi.fn()
     renderWithProviders(<SignInDialog launch={launch(true)} onClose={vi.fn()} onUseOwn={onUseOwn} />)
     expect((await screen.findByRole('alert')).textContent).toBe(builtinText)
     fireEvent.click(screen.getByRole('button', useOwn))
     expect(onUseOwn).toHaveBeenCalledOnce()
+  })
+
+  it("shows the core's words for it, not its own copy", async () => {
+    status('failed', 'sign_in_failed', 'What the core says.')
+    renderWithProviders(<SignInDialog launch={launch(true)} onClose={vi.fn()} onUseOwn={vi.fn()} />)
+    expect((await screen.findByRole('alert')).textContent).toBe('What the core says.')
   })
 
   it('keeps the text of a failed own-registration sign-in', async () => {

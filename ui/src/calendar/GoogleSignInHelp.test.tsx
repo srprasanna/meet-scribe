@@ -152,9 +152,10 @@ describe('a built-in Google sign-in', () => {
   it('has no help after another failure, only the own-registration choice', async () => {
     const core = builtinCore()
     ended(core, 'failed', 'sign_in_failed')
+    core.signIn.detail = 'The core says why.'
     show(core)
     const dialog = await signIn()
-    await within(dialog).findByText(/Could not sign in with Meet Scribe's registration/)
+    await within(dialog).findByText('The core says why.')
     expect(within(dialog).queryByText(HELP)).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', useOwn)).toBeInTheDocument()
   })
