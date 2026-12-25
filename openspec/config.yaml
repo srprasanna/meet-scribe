@@ -7,7 +7,6 @@ schema: spec-driven
 # DECIDE before your first proposal. These lines in `context` came from planning
 # suggestions, not decisions you've stated. Keep, reword or delete each one:
 #   - "Microphone and meeting audio are recorded as separate tracks."
-#   - "A local-only mode exists in which no meeting content leaves the machine."
 #   - "The user is reminded to tell participants they are being recorded."
 #   - "No voiceprints or other biometric identifiers of participants are stored."
 
@@ -47,7 +46,8 @@ context: |
     rule the user created.
   - Meeting audio, transcripts and insights stay on the user's machine except when sent to a
     provider the user chose for that meeting.
-  - A local-only mode exists in which no meeting content leaves the machine.
+  - Transcription and diarization always use a cloud provider (AssemblyAI first, others later).
+    There is no local transcription engine and no local-only mode.
   - The user is reminded to tell participants they are being recorded.
   - No voiceprints or other biometric identifiers of participants are stored.
 
