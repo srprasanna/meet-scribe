@@ -17,6 +17,7 @@ import httpx2
 from scribe.core.ports import DataBeingReplaced, DataUnavailable, VendorFailed, VendorUnreachable
 from scribe.core.updates import AvailableUpdate
 from scribe.jobs.base import JobCannotSucceed, JobContext, JobKind, JobSettings
+from scribe.system.architecture import app_architecture
 
 _log = logging.getLogger(__name__)
 
@@ -47,13 +48,10 @@ def parse_version(text: str) -> tuple[int, int, int] | None:
 
 
 def platform_key() -> str:
-    """The updater's name for this platform, for example `windows-x86_64`."""
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    arch = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}.get(
-        machine, machine
-    )
-    return f"{system}-{arch}"
+    """The updater's name for the installed build's platform, for example `windows-x86_64`.
+
+    The build's architecture, not the computer's: an x64 build on an ARM64 computer needs x64."""
+    return f"{platform.system().lower()}-{app_architecture()}"
 
 
 def default_client() -> httpx2.Client:
@@ -77,12 +75,17 @@ class CheckForUpdate(JobKind):
         app_version: str,
         platform_key: str,
         http: Callable[[], httpx2.Client] = default_client,
+        install_type: str = "unknown",
     ) -> None:
         self._updates = updates
         self._feed_url = feed_url
         self._app_version = app_version
         self._platform = platform_key
         self._http = http
+        # The entries the Tauri updater looks for, so both find the same update (design D2).
+        self._entries = [platform_key]
+        if install_type != "unknown":
+            self._entries.insert(0, f"{platform_key}-{install_type}")
 
     def run(self, ctx: JobContext) -> None:
         if not self._feed_url:
@@ -136,7 +139,9 @@ class CheckForUpdate(JobKind):
         if not isinstance(version, str) or latest is None or current is None:
             raise VendorFailed(_INVALID)
         platforms = feed.get("platforms")
-        if latest <= current or not isinstance(platforms, dict) or self._platform not in platforms:
+        if latest <= current or not isinstance(platforms, dict):
+            return None
+        if not any(entry in platforms for entry in self._entries):
             return None
         notes = feed.get("notes")
         return AvailableUpdate(

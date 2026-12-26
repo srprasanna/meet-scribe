@@ -32,12 +32,15 @@ def builtin_job_kinds(
     app_version: str = "0.0.0",
     http: Callable[[], httpx2.Client] = default_client,
     calendar_sync: CalendarSyncService | None = None,
+    install_type: str = "unknown",
 ) -> tuple[JobKind, ...]:
     """Without `updates` there is no update check, without `calendar_sync` no calendar sync (a test
     of other kinds needs neither)."""
     kinds: list[JobKind] = [PruneJobs(store, clock)]
     if updates is not None:
-        kinds.append(CheckForUpdate(updates, feed_url, app_version, platform_key(), http))
+        kinds.append(
+            CheckForUpdate(updates, feed_url, app_version, platform_key(), http, install_type)
+        )
     if calendar_sync is not None:
         kinds.append(CalendarSyncJob(calendar_sync))
     return tuple(kinds)

@@ -167,7 +167,7 @@ def test_display_names() -> None: ...  # x64, ARM64, "riscv64" unchanged
 - Consumes: `app_architecture()`.
 - Produces: `CheckForUpdate(updates, feed_url, app_version, platform_key, http=default_client, install_type: str = "unknown")`; `builtin_job_kinds(..., install_type: str = "unknown")`; `platform_key() -> str` keeps its signature.
 
-- [ ] **Step 1: Write the failing tests.** Add `platform` and `install_type` parameters to the test file's `kind()` helper, and a helper that builds a 0.2.0 feed from a list of entry names.
+- [x] **Step 1: Write the failing tests.** Add `platform` and `install_type` parameters to the test file's `kind()` helper, and a helper that builds a 0.2.0 feed from a list of entry names.
 
 ```python
 def test_platform_key_uses_the_builds_architecture(monkeypatch) -> None:
@@ -209,10 +209,10 @@ def test_services_pass_the_install_type() -> None:
     # build_services with SCRIBE_INSTALL_TYPE=nsis: the updates.check kind finds a "-nsis" only feed
 ```
 
-- [ ] **Step 2: Add the Vitest case** `a manual check says it failed and offers nothing when the release has no entry for this copy`: `checkForUpdate` rejects with `None of the fallback platforms were found`; the alert reads "The update check failed" and there is no Install button.
-- [ ] **Step 3:** `uv run pytest tests/jobs/test_update_check.py` fails. The Vitest case passes already: the page treats every updater error this way, and the test keeps it so.
-- [ ] **Step 4:** Implement. `_newer` looks for `{platform}-{install_type}` (skipped for `unknown`), then `{platform}`.
-- [ ] **Step 5:** Both suites pass. Commit `fix(updates): look for the installed build's architecture, not the computer's`.
+- [x] **Step 2: Add the Vitest case** `a manual check says it failed and offers nothing when the release has no entry for this copy`: `checkForUpdate` rejects with `None of the fallback platforms were found`; the alert reads "The update check failed" and there is no Install button.
+- [x] **Step 3:** `uv run pytest tests/jobs/test_update_check.py` fails. The Vitest case passes already: the page treats every updater error this way, and the test keeps it so.
+- [x] **Step 4:** Implement. `_newer` looks for `{platform}-{install_type}` (skipped for `unknown`), then `{platform}`.
+- [x] **Step 5:** Both suites pass. Commit `fix(updates): look for the installed build's architecture, not the computer's`.
 
 ## Task 3: Architectures in the bundle and the API (T2.1, D8)
 

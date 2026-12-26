@@ -501,6 +501,7 @@ class Services:
             app_version=scribe.__version__,
             http=lambda: self.http(),  # looked up late, so tests can replace it
             calendar_sync=self.calendar_sync,
+            install_type=self.install_type,
         )
 
     def schedule_jobs(self) -> None:
