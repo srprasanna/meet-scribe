@@ -319,7 +319,7 @@ Rules:
 - `--installer-names` looks at `.exe`, `.msi`, `.deb` and `.AppImage` files in any subfolder. Accepted: `x64` (exe, msi) and `amd64` (deb, AppImage) for x86_64; `arm64` (exe, deb) and `aarch64` (AppImage) for aarch64. The word must stand between `_` and one of `-`, `_`, `.`.
 - Nothing to check is an error, in every mode.
 
-- [ ] **Step 1: Write the failing tests**, with files from `tests/fakes/binaries.py` and `open_archive` replaced by a fake holding a dict of names to bytes. PyInstaller is not installed for the test job; the real reader runs in Step 4 and in CI.
+- [x] **Step 1: Write the failing tests**, with files from `tests/fakes/binaries.py` and `open_archive` replaced by a fake holding a dict of names to bytes. PyInstaller is not installed for the test job; the real reader runs in Step 4 and in CI.
   - a right file passes; a wrong one is named with both architectures;
   - a wrong library inside a packed file, and inside a folder; a library without an extension is still found;
   - `uninstall.exe` that is x86 passes in a folder, and any other x86 file fails;
@@ -327,11 +327,11 @@ Rules:
   - an empty folder, a folder with only text files, and an empty `binaries/` all fail;
   - a sidecar whose name says `aarch64-pc-windows-msvc` and whose header says x64 fails; two correct sidecars for different targets pass;
   - names: `Meet Scribe_0.1.0_x64-setup.exe`, `_arm64-setup.exe`, `_x64_en-US.msi`, `_amd64.deb`, `_arm64.deb`, `_amd64.AppImage`, `_aarch64.AppImage` pass for their own architecture and fail for the other; `Meet Scribe_0.1.0-setup.exe` fails.
-- [ ] **Step 2:** `uv run pytest tests/scripts/test_check_arch.py` fails, then implement until it passes.
-- [ ] **Step 3:** Change `build` in `package.json` to `pnpm build:sidecar && uv run --group build python scripts/check_arch.py --sidecar && tauri build --config src-tauri/tauri.bundle.conf.json`. Extra arguments still reach `tauri build`, because it stays last. Add a test that reads `package.json` and checks this order.
-- [ ] **Step 4:** Run it on a real sidecar here: `--sidecar` exits 0, `--expect` with this machine's architecture and `--packed` exits 0, and `--expect` with the other one exits 1. Then copy the real file to a name with the other architecture's triple: `--sidecar` exits 1 and names it. Delete the copy.
+- [x] **Step 2:** `uv run pytest tests/scripts/test_check_arch.py` fails, then implement until it passes.
+- [x] **Step 3:** Change `build` in `package.json` to `pnpm build:sidecar && uv run --group build python scripts/check_arch.py --sidecar && tauri build --config src-tauri/tauri.bundle.conf.json`. Extra arguments still reach `tauri build`, because it stays last. Add a test that reads `package.json` and checks this order.
+- [x] **Step 4:** Run it on a real sidecar here: `--sidecar` exits 0, `--expect` with this machine's architecture and `--packed` exits 0, and `--expect` with the other one exits 1. Then copy the real file to a name with the other architecture's triple: `--sidecar` exits 1 and names it. Delete the copy.
 - [ ] **Step 5 [ARM64 PC]:** the same with `--expect aarch64` (0) and `--expect x86_64` (1), and with an x64 program named `scribe-core-aarch64-pc-windows-msvc.exe` in place of the real one: `pnpm build`'s check step stops. Restore the real file.
-- [ ] **Step 6:** Commit `feat(build): check the architecture of finished files`.
+- [x] **Step 6:** Commit `feat(build): check the architecture of finished files`.
 
 ---
 
