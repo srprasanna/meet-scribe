@@ -126,9 +126,9 @@ README gets an ARM64 section:
 ### D11. The ARM64 installer refuses other computers
 Tauri's NSIS template does not check the processor, and the x64 and ARM64 installers use the same folder. New `src-tauri/nsis/arm64-only.nsh` tests `${IsNativeARM64}` in two places, because neither covers every case:
 - When the installer window opens (`MUI_CUSTOMFUNCTION_GUIINIT`). This must come first: the template's reinstall page can remove the existing app before any install hook runs.
-- In `NSIS_HOOK_PREINSTALL`, for silent installs, which open no window. A silent install does not go through the reinstall page.
+- In a section declared in that file, for silent installs, which open no window. The template includes the file before it declares its own sections, and sections run in the order they are declared, so nothing has changed yet. *Rejected:* `NSIS_HOOK_PREINSTALL`: it runs after the template's WebView2 section and after `SetOutPath` has created the app's folder.
 
-Both end the installer with a failure code. A message is shown only when it is neither silent nor passive (`/P`, used by updates).
+Both end the installer with a failure code. A message is shown only when it is neither silent nor passive (`/P`, used by updates). The file reads `/P` from the command line itself, because the template declares its variable for it later.
 
 New `src-tauri/tauri.arm64.conf.json` sets this file as `installerHooks` and is passed with `--config` only for Windows ARM64, so x64 installers are built exactly as today. *Rejected:* one hook file for both that tests the template's `ARCH`: the template includes the hook file before it defines `ARCH`.
 

@@ -343,9 +343,9 @@ Rules:
 
 **Files:** Create `src-tauri/nsis/arm64-only.nsh`, `src-tauri/tauri.arm64.conf.json`, `tests/scripts/test_arm64_installer_config.py`; modify `openspec/changes/add-arm64-support/design.md` (D11, decision 1 above)
 
-- [ ] **Step 1:** Update D11 in `design.md`: the silent guard is a section declared in the hook file, and why. Run `openspec validate add-arm64-support --strict`.
-- [ ] **Step 2: Write the failing test:** `tauri.arm64.conf.json` sets `bundle.windows.nsis.installerHooks` to `nsis/arm64-only.nsh`, that file exists under `src-tauri/`, and no other `src-tauri/tauri*.conf.json` names `installerHooks`.
-- [ ] **Step 3:** Write the config and the hook file. The order of events is the point here, so the structure is fixed:
+- [x] **Step 1:** Update D11 in `design.md`: the silent guard is a section declared in the hook file, and why. Run `openspec validate add-arm64-support --strict`.
+- [x] **Step 2: Write the failing test:** `tauri.arm64.conf.json` sets `bundle.windows.nsis.installerHooks` to `nsis/arm64-only.nsh`, that file exists under `src-tauri/`, and no other `src-tauri/tauri*.conf.json` names `installerHooks`.
+- [x] **Step 3:** Write the config and the hook file. The order of events is the point here, so the structure is fixed:
 
 ```nsis
 ; Before any page: the reinstall page can remove the installed app, also with /P.
@@ -374,7 +374,7 @@ SectionEnd
 ```
 
   This structure was compiled with NSIS 3.09 against a reduced copy of the template's include order. The real template is compiled in Step 5 and Task 9.
-- [ ] **Step 4:** The test passes. Commit `feat(installer): refuse to install the ARM64 build on other computers`.
+- [x] **Step 4:** The test passes. Commit `feat(installer): refuse to install the ARM64 build on other computers`.
 - [ ] **Step 5 [ARM64 PC]:** `pnpm build --bundles nsis --config src-tauri/tauri.arm64.conf.json` exits 0 without a warning from `arm64-only.nsh`, and the installer installs.
 
 ## Task 8: Test jobs on four systems (T4.1, D5)
