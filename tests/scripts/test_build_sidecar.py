@@ -1,6 +1,7 @@
 """The sidecar build writes the built-in registration values into the frozen core only."""
 
 import importlib.util
+import platform
 import signal
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ from scribe.core.builtin_registrations import (
     MS_CLIENT_ID,
     VALUES_MODULE,
 )
+from tests.fakes.binaries import ELF_ARM64, ELF_X64, elf
 from tests.fakes.builtins import (
     FAKE_BUILTIN_ENV,
     FAKE_GOOGLE_CLIENT_ID,
@@ -43,6 +45,8 @@ class FakePyInstaller:
         self.seen: str | None = None
         self.fails = False
         self.signal: int | None = None
+        self.result = module.parents[2] / "build" / "sidecar" / build_sidecar.program_name()
+        self.output = elf(ELF_X64)
 
     def __call__(self, args: list[str], **kwargs: object) -> None:
         self.args = args
@@ -53,21 +57,30 @@ class FakePyInstaller:
             signal.raise_signal(self.signal)
         if self.fails:
             raise subprocess.CalledProcessError(1, "PyInstaller")
+        self.result.parent.mkdir(parents=True, exist_ok=True)
+        self.result.write_bytes(self.output)
 
 
 @pytest.fixture
 def pyinstaller(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakePyInstaller:
     (tmp_path / "src" / "scribe").mkdir(parents=True)
+    (tmp_path / ".python-version").write_text("3.15\n", encoding="utf-8")
     fake = FakePyInstaller(tmp_path / "src" / "scribe" / "_builtin_values.py")
-
-    def copy(*args: object, **kwargs: object) -> None:
-        pass
-
     monkeypatch.setattr(build_sidecar, "ROOT", tmp_path)
-    monkeypatch.setattr(build_sidecar, "target_triple", lambda: "fake-triple")
+    built_for(monkeypatch, "x86_64", "x86_64-unknown-linux-gnu")
     monkeypatch.setattr(build_sidecar.subprocess, "run", fake)
-    monkeypatch.setattr(build_sidecar.shutil, "copy2", copy)
     return fake
+
+
+def built_for(monkeypatch: pytest.MonkeyPatch, python: str, triple: str) -> None:
+    monkeypatch.setattr(build_sidecar, "app_architecture", lambda: python)
+    monkeypatch.setattr(build_sidecar, "target_triple", lambda: triple)
+
+
+def sidecar(tmp_path: Path, triple: str) -> Path:
+    """Where the core for `triple` goes, on the system the tests run on."""
+    suffix = Path(build_sidecar.program_name()).suffix
+    return tmp_path / "src-tauri" / "binaries" / f"scribe-core-{triple}{suffix}"
 
 
 def values_in(source: str | None) -> dict[str, str]:
@@ -210,3 +223,109 @@ def test_the_environment_is_read_by_default(
 def test_the_names_match_the_core() -> None:
     assert build_sidecar.ENV_NAMES == ENV_NAMES
     assert build_sidecar.VALUES_MODULE == VALUES_MODULE
+
+
+@pytest.mark.parametrize(
+    ("python", "triple", "names", "interpreter"),
+    [
+        ("x86_64", "aarch64-pc-windows-msvc", "x64 ARM64", "cpython-3.15-windows-aarch64-none"),
+        ("aarch64", "x86_64-pc-windows-msvc", "ARM64 x64", "cpython-3.15-windows-x86_64-none"),
+        ("x86_64", "aarch64-unknown-linux-gnu", "x64 ARM64", "cpython-3.15-linux-aarch64-gnu"),
+        ("aarch64", "x86_64-unknown-linux-gnu", "ARM64 x64", "cpython-3.15-linux-x86_64-gnu"),
+    ],
+)
+def test_a_mismatch_stops_before_pyinstaller(
+    pyinstaller: FakePyInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    python: str,
+    triple: str,
+    names: str,
+    interpreter: str,
+) -> None:
+    built_for(monkeypatch, python, triple)
+    earlier = sidecar(tmp_path, triple)
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"earlier build")
+    pyinstaller.module.write_text("stale = 1\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as stopped:
+        build_sidecar.main(FAKE_BUILTIN_ENV)
+
+    found, expected = names.split()
+    assert str(stopped.value) == (
+        f"Python is {found} but the Rust target is {expected} ({triple}). "
+        "The core must match the shell. "
+        f"Run `uv python install {interpreter}`, delete `.venv`, "
+        f"and run `uv sync --python {interpreter}`."
+    )
+    assert not pyinstaller.args
+    assert not pyinstaller.module.exists()
+    assert [f.name for f in earlier.parent.iterdir()] == [earlier.name]
+    assert earlier.read_bytes() == b"earlier build"
+
+
+def test_x64_throughout_on_an_arm64_computer_builds(
+    pyinstaller: FakePyInstaller, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    triple = "x86_64-pc-windows-msvc"
+    built_for(monkeypatch, "x86_64", triple)
+
+    build_sidecar.main({})
+
+    assert sidecar(tmp_path, triple).read_bytes() == pyinstaller.output
+
+
+@pytest.mark.parametrize(
+    ("python", "triple", "named"),
+    [
+        ("riscv64", "x86_64-unknown-linux-gnu", "riscv64"),
+        ("unknown", "x86_64-unknown-linux-gnu", "unknown"),
+        ("win32", "i686-pc-windows-msvc", "win32"),
+        ("x86_64", "i686-pc-windows-msvc", "i686"),
+    ],
+)
+def test_an_unsupported_architecture_is_named(
+    pyinstaller: FakePyInstaller,
+    monkeypatch: pytest.MonkeyPatch,
+    python: str,
+    triple: str,
+    named: str,
+) -> None:
+    built_for(monkeypatch, python, triple)
+
+    with pytest.raises(SystemExit) as stopped:
+        build_sidecar.main({})
+
+    assert named in str(stopped.value) and "not supported" in str(stopped.value)
+    assert not pyinstaller.args
+
+
+@pytest.mark.parametrize(("output", "found"), [(elf(ELF_ARM64), "ARM64"), (b"text", "unknown")])
+def test_a_result_of_the_wrong_architecture_is_not_copied(
+    pyinstaller: FakePyInstaller, tmp_path: Path, output: bytes, found: str
+) -> None:
+    pyinstaller.output = output
+    earlier = sidecar(tmp_path, "x86_64-unknown-linux-gnu")
+    earlier.parent.mkdir(parents=True)
+    earlier.write_bytes(b"earlier build")
+
+    with pytest.raises(SystemExit) as stopped:
+        build_sidecar.main({})
+
+    message = str(stopped.value)
+    assert found in message and "x64" in message and pyinstaller.result.name in message
+    assert earlier.read_bytes() == b"earlier build"
+
+
+def test_the_target_is_read_where_cargo_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[object] = []
+
+    def rustc(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(kwargs.get("cwd"))
+        return subprocess.CompletedProcess(args, 0, "rustc 1\nhost: aarch64-pc-windows-msvc\n")
+
+    monkeypatch.setattr(build_sidecar.subprocess, "run", rustc)
+    assert build_sidecar.target_triple() == "aarch64-pc-windows-msvc"
+    assert seen == [ROOT / "src-tauri"]

@@ -260,8 +260,8 @@ The message, exactly (D3), with the interpreter name built from `.python-version
 Python is x64 but the Rust target is ARM64 (aarch64-pc-windows-msvc). The core must match the shell. Run `uv python install cpython-3.15-windows-aarch64-none`, delete `.venv`, and run `uv sync --python cpython-3.15-windows-aarch64-none`.
 ```
 
-- [ ] **Step 1: Update the fixture.** `target_triple` returns `x86_64-unknown-linux-gnu`, `app_architecture` returns `x86_64`, `.python-version` (`3.15`) is written in `tmp_path`, and `FakePyInstaller` writes `elf(ELF_X64)` as its result file. Record copies instead of ignoring them.
-- [ ] **Step 2: Write the failing tests.**
+- [x] **Step 1: Update the fixture.** `target_triple` returns `x86_64-unknown-linux-gnu`, `app_architecture` returns `x86_64`, `.python-version` (`3.15`) is written in `tmp_path`, and `FakePyInstaller` writes `elf(ELF_X64)` as its result file. Record copies instead of ignoring them.
+- [x] **Step 2: Write the failing tests.**
 
 ```python
 @pytest.mark.parametrize(("python", "triple", "name"), [
@@ -283,9 +283,9 @@ def test_left_over_values_go_when_the_architectures_differ(...) -> None: ...
 def test_the_target_is_read_in_src_tauri(...) -> None: ...        # subprocess.run got cwd=ROOT/"src-tauri"
 ```
 
-- [ ] **Step 3:** `uv run pytest tests/scripts/test_build_sidecar.py` fails.
-- [ ] **Step 4:** Implement; the same command passes, including every existing test.
-- [ ] **Step 5:** `pnpm build:sidecar` still exits 0 on this machine. Commit `feat(build): stop when Python and the Rust target differ in architecture`.
+- [x] **Step 3:** `uv run pytest tests/scripts/test_build_sidecar.py` fails.
+- [x] **Step 4:** Implement; the same command passes, including every existing test.
+- [x] **Step 5:** `pnpm build:sidecar` still exits 0 on this machine. Commit `feat(build): stop when Python and the Rust target differ in architecture`.
 
 ## Task 6: Check finished files (T3.2, T3.3, D4)
 
