@@ -95,7 +95,8 @@ jobs:
         with: { components: "clippy, rustfmt" }
       - name: Rust has the architecture of this job
         shell: bash
-        run: rustc -vV | grep "^host: ${{ matrix.arch }}-"
+        run: |
+          rustc -vV | grep "^host: ${{ matrix.arch }}-"
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: mkdir -p ../ui/dist # tauri::generate_context! needs frontendDist to exist
