@@ -106,6 +106,9 @@ class Check:
 
     def installer_names(self, folder: Path, expected: str) -> None:
         for path in files_in(folder):
+            # Tauri puts installers in `<folder>/<kind>/`, and tools it downloads one level deeper.
+            if len(path.relative_to(folder).parts) > 2:
+                continue
             words = INSTALLER_WORDS.get(path.suffix)
             if words is None:
                 continue

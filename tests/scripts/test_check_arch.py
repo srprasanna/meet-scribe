@@ -230,6 +230,17 @@ def test_an_installer_name_without_its_architecture_fails(
     assert code == 1 and name in output
 
 
+def test_the_tools_that_tauri_downloads_are_not_installers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tools = tmp_path / "appimage" / "tools"
+    put(tools / "linuxdeploy-plugin-appimage.AppImage")
+    code, output = run(capsys, "--expect", "x86_64", "--installer-names", tmp_path)
+    assert code == 1 and "nothing to check" in output
+    put(tmp_path / "appimage" / "Meet Scribe_0.1.0_amd64.AppImage")
+    assert run(capsys, "--expect", "x86_64", "--installer-names", tmp_path)[0] == 0
+
+
 @pytest.mark.parametrize(
     "args",
     [
