@@ -1,5 +1,11 @@
-# Publishes a draft GitHub Release with installers + updater manifest (latest.json) when a
-# tag vX.Y.Z is pushed. The tag must equal "version" in src-tauri/tauri.conf.json.
+# Makes a draft GitHub Release with installers + updater manifest (latest.json) when a tag vX.Y.Z
+# is pushed. The tag must equal "version" in src-tauri/tauri.conf.json. Three jobs, one after the
+# other (design D6 of the add-arm64-support change):
+#   draft   makes the draft, or empties the one that an earlier run left
+#   build   on each of the four platforms: builds, checks the architecture, and only then uploads
+#   feed    writes latest.json, once all four builds are there
+# Nothing publishes the draft; the maintainer does. A failed job can be run again. A release that
+# is already published is never changed.
 #
 # Secrets (Settings > Secrets and variables > Actions > Secrets):
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD   updater signing (required)
@@ -21,15 +27,16 @@ on:
 permissions:
   contents: write
 
+# Two runs for one tag must not mix their files.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-          - platform: ubuntu-22.04 # oldest glibc you support; the AppImage runs on newer distros
-    runs-on: ${{ matrix.platform }}
+  draft:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,32 +48,72 @@ jobs:
             echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version ${version}"; exit 1
           fi
 
+      - uses: astral-sh/setup-uv@v5
+
+      # Fails before anything is built when CHANGELOG.md has no (or an empty) section for the tag.
+      # The notes stay in a file, never in a ${{ }} expansion inside a run: block, so changelog
+      # text cannot run as a command.
+      - name: Release notes from CHANGELOG.md
+        run: |
+          if ! uv run --no-project python scripts/release_notes.py "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md needs a non-empty '## ${GITHUB_REF_NAME#v}' section before releasing"; exit 1
+          fi
+
+      - name: An empty draft for this tag
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A draft cannot be asked for by its tag, so look through all releases.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"' > releases.txt
+          if grep -q ' false$' releases.txt; then
+            echo "::error::$TAG is already published, so it cannot be built again"; exit 1
+          fi
+          if [ "$(wc -l < releases.txt)" -gt 1 ]; then
+            echo "::error::There is more than one draft for $TAG; delete all but one"; exit 1
+          fi
+          fields=(-f "name=Meet Scribe $TAG" -F "body=@$RUNNER_TEMP/notes.md" -F draft=true)
+          read -r id _ < releases.txt || true
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$TAG" "${fields[@]}" --jq .id)
+          else
+            # No file of an earlier run may stay: this run may not replace it.
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[].id' > assets.txt
+            while read -r asset; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset" < /dev/null
+            done < assets.txt
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" "${fields[@]}" --silent
+          fi
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: draft
+    name: build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu 22.04 has the oldest glibc you support; the AppImage runs on newer distros.
+        include:
+          - { platform: windows-latest, arch: x86_64, installers: nsis msi, python: cpython-3.15-windows-x86_64-none, args: "" }
+          - { platform: windows-11-arm, arch: aarch64, installers: nsis, python: cpython-3.15-windows-aarch64-none, args: "--bundles nsis --config src-tauri/tauri.arm64.conf.json" }
+          - { platform: ubuntu-22.04, arch: x86_64, installers: deb appimage, python: cpython-3.15-linux-x86_64-gnu, args: "" }
+          - { platform: ubuntu-22.04-arm, arch: aarch64, installers: deb appimage, python: cpython-3.15-linux-aarch64-gnu, args: "" }
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
-      - uses: astral-sh/setup-uv@v5
+      # The updater's TLS library compiles C code with clang on Windows ARM64.
+      - if: matrix.platform == 'windows-11-arm'
+        run: clang --version
 
-      # Fails the job before building when CHANGELOG.md has no (or an empty) section for the tag.
-      # The notes only travel through $GITHUB_OUTPUT and the releaseBody input below, never
-      # through a ${{ }} expansion inside a run: block, so changelog text cannot run as a command.
-      - name: Release notes from CHANGELOG.md
-        id: notes
-        shell: bash
-        run: |
-          if ! notes=$(uv run --no-project python scripts/release_notes.py "${GITHUB_REF_NAME#v}"); then
-            echo "::error::CHANGELOG.md needs a non-empty '## ${GITHUB_REF_NAME#v}' section before releasing"; exit 1
-          fi
-          delimiter="notes_$(uv run --no-project python -c 'import secrets; print(secrets.token_hex(16))')"
-          if printf '%s\n' "$notes" | grep -qxF "$delimiter"; then
-            echo "::error::Release notes contain the output delimiter"; exit 1
-          fi
-          {
-            echo "body<<${delimiter}"
-            printf '%s\n' "$notes"
-            echo "${delimiter}"
-          } >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: pnpm }
@@ -75,6 +122,7 @@ jobs:
         with: { workspaces: src-tauri }
 
       - run: pnpm install --frozen-lockfile
+      - run: uv sync --group build --python ${{ matrix.python }}
       # The only step that gets the built-in app registrations: they are compiled into the core.
       # Never cache or upload build/, which holds them after this step.
       - run: pnpm build:sidecar
@@ -83,6 +131,7 @@ jobs:
           MEET_SCRIBE_GOOGLE_CLIENT_ID: ${{ secrets.MEET_SCRIBE_GOOGLE_CLIENT_ID }}
           MEET_SCRIBE_GOOGLE_CLIENT_SECRET: ${{ secrets.MEET_SCRIBE_GOOGLE_CLIENT_SECRET }}
           MEET_SCRIBE_GOOGLE_VERIFIED: ${{ vars.MEET_SCRIBE_GOOGLE_VERIFIED }}
+      - run: uv run --group build python scripts/check_arch.py --sidecar
 
       - name: Build config args (+ Windows code signing when configured)
         id: cfg
@@ -91,6 +140,7 @@ jobs:
           ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          PLATFORM_ARGS: ${{ matrix.args }}
         run: |
           args="--config src-tauri/tauri.bundle.conf.json --config src-tauri/tauri.release.conf.json"
           if [ "$RUNNER_OS" = "Windows" ] && [ -n "$ENDPOINT" ] && [ -n "$ACCOUNT" ] && [ -n "$PROFILE" ]; then
@@ -106,20 +156,80 @@ jobs:
           elif [ "$RUNNER_OS" = "Windows" ]; then
             echo "::warning::Windows code signing not configured; installers will trigger SmartScreen"
           fi
-          echo "args=$args" >> "$GITHUB_OUTPUT"
+          echo "args=$args $PLATFORM_ARGS" >> "$GITHUB_OUTPUT"
 
+      # Without a tag or a release it only builds; the files are uploaded once they are checked.
       - uses: tauri-apps/tauri-action@v1
+        id: tauri
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         with:
-          tagName: v__VERSION__
-          releaseName: Meet Scribe v__VERSION__
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          updaterJsonPreferNsis: true
           args: ${{ steps.cfg.outputs.args }}
+
+      - uses: ./.github/actions/check-bundle
+        with:
+          arch: ${{ matrix.arch }}
+          installers: ${{ matrix.installers }}
+
+      - name: Upload the checked files to the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+          ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" != true ]; then
+            echo "::error::The release for $TAG is not a draft any more"; exit 1
+          fi
+          # When this job runs again, a feed may be there that points to files replaced below.
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | select(.name == "latest.json") | .id' | tr -d '\r' > feed.txt
+          while read -r asset; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset" < /dev/null
+          done < feed.txt
+
+          printf '%s' "$ARTIFACTS" | jq -r '.[]' | tr -d '\r' | tr '\\' / > files.txt
+          [ -s files.txt ] || { echo "::error::The build reported no files"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/upload"
+          while read -r file; do
+            # GitHub puts dots for spaces in a name, so do it here; the label keeps the real name.
+            name=$(basename "$file")
+            copy="$RUNNER_TEMP/upload/${name// /.}"
+            cp "$file" "$copy"
+            gh release upload "$TAG" "$copy#$name" --clobber < /dev/null
+          done < files.txt
+
+  feed:
+    needs: [draft, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Write latest.json from the files in the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" != true ]; then
+            echo "::error::The release for $TAG is not a draft any more"; exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          scripts="$GITHUB_WORKSPACE/scripts"
+          uv run --no-project python "$scripts/release_notes.py" "${TAG#v}" > notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" > assets.json
+          mkdir signatures
+          jq -r '.[] | select(.name | endswith(".sig")) | "\(.id) \(.name)"' assets.json > signatures.txt
+          while read -r id name; do
+            gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" \
+              < /dev/null > "signatures/$name"
+          done < signatures.txt
+          uv run --no-project python "$scripts/updater_manifest.py" --assets assets.json \
+            --signatures signatures --repo "$GITHUB_REPOSITORY" --version "${TAG#v}" \
+            --notes notes.md --out latest.json
+          gh release upload "$TAG" latest.json --clobber

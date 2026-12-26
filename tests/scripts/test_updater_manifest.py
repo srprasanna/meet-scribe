@@ -156,7 +156,7 @@ def command(tmp_path: Path) -> tuple[list[str], Path]:
         (signatures / f"{name}.sig").write_bytes(signature.encode())
     assets = [{"name": name, "id": number, "size": 1} for name, number in release()]
     (tmp_path / "assets.json").write_text(json.dumps(assets), encoding="utf-8")
-    (tmp_path / "notes.md").write_text("Notes – with a dash\n", encoding="utf-8")
+    (tmp_path / "notes.md").write_text("Notes with an é\n", encoding="utf-8")
     out = tmp_path / "latest.json"
     options = {
         "--assets": tmp_path / "assets.json",
@@ -174,7 +174,7 @@ def test_the_command_writes_the_feed(tmp_path: Path) -> None:
     assert updater_manifest.main(args) == 0
     manifest = json.loads(out.read_text(encoding="utf-8"))
     assert manifest["platforms"] == build(release())["platforms"]  # signatures byte for byte
-    assert manifest["notes"] == "Notes – with a dash"
+    assert manifest["notes"] == "Notes with an é"
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", manifest["pub_date"])
 
 

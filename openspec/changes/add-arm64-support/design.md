@@ -86,12 +86,12 @@ The NSIS installer and uninstaller are 32-bit x86 programs on every Windows targ
 - `ubuntu-latest` is now Ubuntu 26.04, so x64 and ARM64 tests run on different Ubuntu versions. Accepted: it covers more, and `ubuntu-24.04-arm` was asked for.
 
 ### D6. Release: one job makes the draft, builds are checked before upload, one job writes the feed
-1. `draft`: checks tag and version, and reads the notes. If the tag's release is published, it fails. If there is a draft, it deletes all its files, so no earlier feed or installer can remain; otherwise it creates the draft. It outputs the release id.
+1. `draft`: checks tag and version, and reads the notes. If the tag's release is published, it fails. If there is more than one draft, it fails too. If there is one, it deletes all its files, so no earlier feed or installer can remain; otherwise it creates the draft. It outputs the release id.
 2. `build` (four platforms, `needs: draft`):
    - today's steps up to the sidecar build;
    - `tauri-action` with neither `releaseId` nor `tagName`, so it only builds. `windows-11-arm` passes `--bundles nsis` and the D11 config. Linux ARM64 uses `ubuntu-22.04-arm`, matching the glibc of the x64 build, for deb and AppImage;
    - `check_arch.py` on the core, the shell and the installers' contents and names (D4);
-   - only then, a separate step uploads the files in `artifactPaths` to the draft, replacing files of the same name so that a failed job can be run again.
+   - only then, a separate step uploads the files in `artifactPaths` to the draft, replacing files of the same name so that a failed job can be run again. It first checks that the release is still a draft and deletes a `latest.json` that is already there, because that feed may point to the files being replaced.
 3. `feed` (`needs: build`, so it runs only if all four succeeded): checks again that the release is a draft, runs the new `scripts/updater_manifest.py` on the release's files and their signatures, and uploads `latest.json`.
 
 The workflow has a `concurrency` group per tag, without cancelling, so two runs for one tag cannot mix.
