@@ -244,12 +244,18 @@ jobs:
             $ui::RootElement.FindFirst($scope, $condition)
           }
           $deadline = (Get-Date).AddSeconds(60)
-          while (-not (Find-Element $message)) {
+          while (-not ($text = Find-Element $message)) {
             if ((Get-Date) -gt $deadline -or $process.HasExited) { throw 'The message was not shown' }
             Start-Sleep -Milliseconds 500
           }
-          $button = Find-Element 'OK'
-          $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          # UI Automation cannot press the button here, so close the window that holds the text.
+          Add-Type -Namespace Win32 -Name Window -MemberDefinition @'
+            [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+            [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+          '@
+          $dialog = [Win32.Window]::GetAncestor($text.Current.NativeWindowHandle, 2) # GA_ROOT
+          if ($dialog -eq [IntPtr]::Zero) { throw 'The message has no window' }
+          $null = [Win32.Window]::PostMessage($dialog, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) # WM_CLOSE
           Assert-Refused 'with a window' $process
           Assert-Unchanged 'with a window'
       - name: The x64 core still starts
