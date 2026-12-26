@@ -11,7 +11,7 @@ From that check (Windows 11 ARM64, Python 3.15.3, Node 24.24.0, Rust 1.101.0 `aa
 - **Nothing failed.** `uv sync`, `pnpm install`, `pnpm check` (3,522 Python, 674 UI and 57 Rust tests passed) and `pnpm build:sidecar` all exited 0. The frozen core and all 36 native libraries packed in it are ARM64.
 - **One defect, found by reading the code and confirmed on the same PC.** The update check names its platform with `platform.machine()`. x64 Python 3.13 and 3.14 both return `ARM64` from it on this PC, so an installed x64 build would look for ARM64 updates, while the Tauri updater looks for x64 ones. Update signatures do not cover the architecture, so the feed entry is the only thing that decides it.
 - **One setup trap.** PATH found an x64 `uv` 0.9.26 before the native ARM64 `uv` 0.14.0. The build still came out ARM64 because the only Python 3.15 installed was ARM64. With an x64 Python 3.15 present, nothing would stop an x64 core from being named and bundled as ARM64.
-- **pnpm.** The maintainer also saw pnpm exit silently in the project folder. It did not happen during the check, and its cause and fix are not recorded yet (see design.md, Open Questions).
+- **pnpm.** The maintainer also saw pnpm exit silently in the project folder. Installing the exact version pinned in `package.json` (`pnpm@10.28.0`) fixed it, with no other change. It did not happen during the check, which ran with that version. The cause was not investigated.
 
 Not tested: Linux ARM64, starting the packaged app, and building an installer on ARM64.
 

@@ -50,9 +50,9 @@ Owner: Python core. The shell and the UI are unchanged, because the updater plug
 
 The message has this form, with the interpreter's name built from `.python-version`, the operating system and the Rust target:
 
-> Python is x64 but the Rust target is ARM64 (aarch64-pc-windows-msvc). The core must match the shell. Run `uv python install cpython-3.15.3-windows-aarch64-none`, delete `.venv`, and run `uv sync --python cpython-3.15.3-windows-aarch64-none`.
+> Python is x64 but the Rust target is ARM64 (aarch64-pc-windows-msvc). The core must match the shell. Run `uv python install cpython-3.15-windows-aarch64-none`, delete `.venv`, and run `uv sync --python cpython-3.15-windows-aarch64-none`.
 
-On Linux ARM64 the name is `cpython-3.15.3-linux-aarch64-gnu`. The exact version matters: with only `3.15`, uv could install a later one, and then replace the environment with any 3.15.3 it finds, including x64.
+On Linux ARM64 the name is `cpython-3.15-linux-aarch64-gnu`. `.python-version` says `3.15`, so any 3.15 release is accepted and an ARM64 environment stays valid when a newer one comes out. It does not state an architecture, so when `.venv` is created without `--python`, uv may pick an x64 Python; step 2 catches that.
 
 `pnpm build` runs `check_arch.py --sidecar` (D4) between the sidecar build and `tauri build`, so a left-over file cannot be bundled.
 
@@ -113,12 +113,12 @@ UI: `ui/src/diagnostics/queries.ts` has `useSystemInfo()` with key `['diagnostic
 ### D9. Setup instructions
 README gets an ARM64 section:
 - **uv:** install the native build, and put its folder before any other `uv` on PATH (`Get-Command uv -All` lists them). Use a current version: 0.9.26 offers no Python 3.15 newer than 3.15.0a5, while 0.14.0 offers 3.15.3.
-- **Python:** `uv python install cpython-3.15.3-windows-aarch64-none`, then `uv sync --python` with the same name (`cpython-3.15.3-linux-aarch64-gnu` on Linux). A test compares the version in README with `.python-version`. Check with `uv run python -c "import sysconfig; print(sysconfig.get_platform())"`, which must print `win-arm64`. The shared `.python-version` stays without an architecture, so x64 is unaffected.
-- **Node, pnpm, Rust:** ARM64 Node (`node -p process.arch` prints `arm64`), pnpm 10, and the `aarch64-pc-windows-msvc` toolchain.
+- **Python:** `uv python install cpython-3.15-windows-aarch64-none`, then `uv sync --python` with the same name (`cpython-3.15-linux-aarch64-gnu` on Linux). A test compares the version in README with `.python-version`. Check with `uv run python -c "import sysconfig; print(sysconfig.get_platform())"`, which must print `win-arm64`. The shared `.python-version` (`3.15`) stays without an architecture, so x64 is unaffected.
+- **Node, pnpm, Rust:** ARM64 Node (`node -p process.arch` prints `arm64`), the pinned pnpm (10.28.0), and the `aarch64-pc-windows-msvc` toolchain.
 - **C++:** Visual Studio Build Tools with the ARM64 C++ tools (`Microsoft.VisualStudio.Component.VC.Tools.ARM64`).
 - **clang:** needed on Windows ARM64 because of `ring`, and must be on PATH. Not needed for Windows x64.
 - **Linux ARM64:** the same packages as x64.
-- **pnpm exits silently:** see Open Questions.
+- **pnpm exits silently in the project folder:** install the exact version named in `packageManager` in `package.json`: `npm install -g pnpm@10.28.0`, then check that `pnpm --version` in the project folder prints it. This is what fixed it for the maintainer; README states the fix and claims no cause. The test that compares the Python version also compares this one.
 
 ### D10. Four-target rule
 `openspec/config.yaml` (platforms, distribution, and a design rule) and `CLAUDE.md` (Engineering rules) say: a new native dependency must support Windows x64, Windows ARM64, Linux x64 and Linux ARM64, and the design that adds it says how this was checked. CI on all four enforces it.
@@ -149,7 +149,3 @@ New `src-tauri/tauri.arm64.conf.json` sets this file as `installerHooks` and is 
 Nothing to migrate on users' computers. Installed x64 copies keep finding `windows-x86_64` and `linux-x86_64`. The first release with ARM64 is made as usual, as a draft. No release has been published yet, so no public feed changes either. To roll back, remove the ARM64 matrix entries and the two ARM64 platforms that `updater_manifest.py` requires.
 
 An x64 build of 0.1.0 already installed on an ARM64 PC still has the old check. Once a release has ARM64 entries it will announce that release, and the Tauri updater will install the x64 one, so the result is right.
-
-## Open Questions
-
-- **What fixed the silent pnpm exit?** The request left this blank ("What fixed it: \<describe\>"), and it could not be reproduced: pnpm 10.28.0 works on this PC. Only the README text (task 6.2) waits for the answer. No cause is guessed here.
