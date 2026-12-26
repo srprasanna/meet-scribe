@@ -10,7 +10,7 @@ Plan file: `docs/plans/YYYY-MM-DD-add-arm64-support.md` (written with `superpowe
 ## 2. Diagnostics
 
 - [x] 2.1 Add both architectures to the bundle's `info.json` and add `GET /diagnostics/system` (D8); run `pnpm gen:api` and commit the result. For "The user can export a diagnostics bundle" and "The app and computer architectures are visible". Verify: server tests for native, x64 on ARM64 and unknown, and for a request without the token; `pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts`.
-- [ ] 2.2 Show both on the Diagnostics page through `useSystemInfo()` (D8). For "The app and computer architectures are visible". Verify: Vitest with `renderWithProviders` for native, mixed, unknown, and a failed query that leaves both buttons working.
+- [x] 2.2 Show both on the Diagnostics page through `useSystemInfo()` (D8). For "The app and computer architectures are visible". Verify: Vitest with `renderWithProviders` for native, mixed, unknown, and a failed query that leaves both buttons working.
 
 ## 3. Build guard
 

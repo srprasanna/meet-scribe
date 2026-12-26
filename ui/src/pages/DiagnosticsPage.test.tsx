@@ -2,6 +2,7 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { vi } from 'vitest'
 import { CoreContext, type CoreClient } from '../api/client'
 import { createCoreClient } from '../api/core'
+import type { components } from '../api/schema'
 import { getCoreStatus, pickSave } from '../api/shell'
 import { fakeShell } from '../test-shell'
 import { renderWithProviders } from '../test-utils'
@@ -19,9 +20,14 @@ beforeEach(() => {
   vi.mocked(pickSave).mockResolvedValue(chosen)
 })
 
-function show(reply: (path: string) => Promise<unknown>) {
+type System = components['schemas']['SystemInfo']
+const native: System = { app_architecture: 'ARM64', computer_architecture: 'ARM64' }
+const systemIs = (data: System) => async () => ({ data, error: undefined, response: new Response() })
+
+function show(reply: (path: string) => Promise<unknown>, system: () => Promise<unknown> = systemIs(native)) {
   const POST = vi.fn(reply)
-  vi.mocked(createCoreClient).mockReturnValue({ POST } as unknown as CoreClient)
+  const GET = vi.fn(system)
+  vi.mocked(createCoreClient).mockReturnValue({ GET, POST } as unknown as CoreClient)
   const client = createCoreClient({ baseUrl: 'http://127.0.0.1:1', token: 't' })
   renderWithProviders(
     <CoreContext value={client}>
@@ -90,4 +96,35 @@ test('reports a file chooser that fails', async () => {
   await click('Export diagnostics…')
   expect(post).not.toHaveBeenCalled()
   expect(await screen.findByRole('alert')).toHaveTextContent('file chooser')
+})
+
+/** The value next to a term in the list of facts. */
+async function fact(term: string) {
+  const label = await screen.findByText(term)
+  return label.nextElementSibling
+}
+
+test.each([
+  ['a native build', native, 'ARM64', 'ARM64'],
+  ['an x64 build on an ARM64 computer', { app_architecture: 'x64', computer_architecture: 'ARM64' }, 'x64', 'ARM64'],
+  ['a computer that does not say', { app_architecture: 'x64', computer_architecture: null }, 'x64', 'Unknown'],
+])('shows the architectures of %s', async (_, system, app, computer) => {
+  show(answer({ opened: true, path: logs }), systemIs(system))
+  expect(await fact('App architecture')).toHaveTextContent(app)
+  expect(await fact('Computer architecture')).toHaveTextContent(computer)
+  await click('Open log folder')
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+test('says why the architectures could not be read, and the rest still works', async () => {
+  show(answer({ ok: true, error: null }), async () => ({
+    data: undefined,
+    error: { code: 'services_unavailable', detail: 'The core is stopping.' },
+    response: new Response(null, { status: 503 }),
+  }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('The core is stopping.')
+  expect(screen.queryByText('App architecture')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Open log folder' })).toBeEnabled()
+  await click('Export diagnostics…')
+  expect(await screen.findByRole('status')).toHaveTextContent('Your diagnostics bundle was saved.')
 })

@@ -235,12 +235,12 @@ def test_services_pass_the_install_type() -> None:
 
 **Interfaces (produces):** `useSystemInfo()`, query key `['diagnostics', 'system']`.
 
-- [ ] **Step 1: Write the failing tests.** The file's `show()` helper gets a `GET` answer (default native ARM64), with a `response` field because `orThrow` reads it. Find each value through its term, "App architecture" and "Computer architecture".
+- [x] **Step 1: Write the failing tests.** The file's `show()` helper gets a `GET` answer (default native ARM64), with a `response` field because `orThrow` reads it. Find each value through its term, "App architecture" and "Computer architecture".
   - native: both `ARM64`; mixed: `x64` and `ARM64`; `null`: `Unknown` for the computer, and the app's value still shown;
   - failed query: the core's `detail` in an alert, both buttons enabled, and Export still works.
-- [ ] **Step 2:** `pnpm --dir ui test DiagnosticsPage` fails.
-- [ ] **Step 3:** Implement with Chakra's `DataList` (`Root`, `Item`, `ItemLabel`, `ItemValue`) and `Banner` for the error. Add architectures to the sentence that says what a bundle holds.
-- [ ] **Step 4:** Tests pass, including the existing ones. Commit `feat(ui): show the app's and the computer's architecture`.
+- [x] **Step 2:** `pnpm --dir ui test DiagnosticsPage` fails.
+- [x] **Step 3:** Implement with Chakra's `DataList` (`Root`, `Item`, `ItemLabel`, `ItemValue`) and `Banner` for the error. Add architectures to the sentence that says what a bundle holds.
+- [x] **Step 4:** Tests pass, including the existing ones. Commit `feat(ui): show the app's and the computer's architecture`.
 
 ## Task 5: The sidecar build stops on a mismatch (T3.1, D3)
 
