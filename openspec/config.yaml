@@ -14,7 +14,8 @@ context: |
   Meet Scribe is a single-user desktop app that reminds the user about upcoming meetings, records
   them on the user's own computer, transcribes them, and produces meeting insights with LLMs.
 
-  Platforms: Windows 10 (2004+) and Windows 11; Linux desktops running PipeWire. No macOS in v1.
+  Platforms: Windows 10 (2004+) and Windows 11 on x64, Windows 11 on ARM64, and Linux desktops
+  running PipeWire on x64 and ARM64. No macOS in v1.
   Every requirement that touches the OS states its Windows and Linux behaviour separately.
 
   Architecture (fixed; see CLAUDE.md): Tauri 2 shell in Rust, React UI, Python core as a sidecar.
@@ -51,7 +52,8 @@ context: |
   - The user is reminded to tell participants they are being recorded.
   - No voiceprints or other biometric identifiers of participants are stored.
 
-  Distribution: installers for Windows (NSIS/MSI) and Linux (AppImage, deb) with in-app updates.
+  Distribution: installers for Windows x64 (NSIS, MSI), Windows ARM64 (NSIS), Linux x64 and Linux
+  ARM64 (AppImage, deb each), with in-app updates.
   Unsigned on Windows for now. Source-available under PolyForm Shield 1.0.0.
 
   Not in v1: joining meetings as a bot participant (deferred change add-meeting-bot-adapter),
@@ -76,6 +78,8 @@ rules:
       Python core) and justify anything placed in the Rust shell.
     - Name the third-party libraries chosen and the main alternative rejected,
       with the reason.
+    - A new native dependency must support Windows x64, Windows ARM64, Linux x64 and Linux ARM64.
+      Say how this was checked.
     - List risks and how each is mitigated or accepted.
     - When a change introduces or first uses a provider kind (transcription, LLM, calendar,
       meeting bot), define that kind's base class, covering the public methods callers use, the

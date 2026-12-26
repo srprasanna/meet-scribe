@@ -34,8 +34,8 @@ Plan file: `docs/plans/YYYY-MM-DD-add-arm64-support.md` (written with `superpowe
 
 - [ ] 6.1 README: ARM64 setup (D9), a table of which installer to choose, the Windows ARM64 build command (`pnpm build --bundles nsis --config src-tauri/tauri.arm64.conf.json`), and the new release steps. For "Every supported platform can be developed on" and "Installers for every platform". Verify: run each documented Windows command on this PC; `uv run python` prints `win-arm64`; a test compares the Python version in README with `.python-version`. Linux commands are covered by the ARM jobs in 4.1 and 4.2.
 - [ ] 6.2 README: if pnpm exits silently in the project folder, install the exact version pinned in `package.json` (D9). For "Every supported platform can be developed on". Verify: a test compares the pnpm version in README with `packageManager`, and `pnpm --version` in the project folder on this PC prints it.
-- [ ] 6.3 Add ARM64 and the four-target rule to `openspec/config.yaml` and `CLAUDE.md` (D10). For "Supported platforms" and "Every supported platform can be developed on". Verify: `openspec instructions design --change add-arm64-support --json` shows the new platforms and rule.
-- [ ] 6.4 Add an ARM64 entry to `CHANGELOG.md`, and the untested Linux ARM64 desktop scenarios to `docs/linux-untested.md`, each with what to try. For "Supported platforms". Verify: `uv run pytest tests/scripts`, and every Linux ARM64 scenario without a test or CI result is listed.
+- [x] 6.3 Add ARM64 and the four-target rule to `openspec/config.yaml` and `CLAUDE.md` (D10). For "Supported platforms" and "Every supported platform can be developed on". Verify: `openspec instructions design --change add-arm64-support --json` shows the new platforms and rule.
+- [x] 6.4 Add an ARM64 entry to `CHANGELOG.md`, and the untested Linux ARM64 desktop scenarios to `docs/linux-untested.md`, each with what to try. For "Supported platforms". Verify: `uv run pytest tests/scripts`, and every Linux ARM64 scenario without a test or CI result is listed.
 
 ## 7. Verification
 

@@ -15,3 +15,15 @@ Change `add-foundation` was verified by hand on Windows only. The Linux code and
 Other things to remember:
 - Windows installer upgrade and tampered-signature refusal were tested; the updater code path is shared, so Linux mostly differs in how the new version is put in place.
 - A signed Windows build needs the Azure signing secrets; without them installers trigger SmartScreen.
+
+## Change `add-arm64-support`
+
+CI runs all tests on Linux ARM64, builds the deb and the AppImage there, starts the frozen core and checks the architecture of every file in both packages. Nobody has opened the app on a Linux ARM64 desktop.
+
+| Requirement | What to try on Linux | Where the code is |
+|---|---|---|
+| Supported platforms | On an ARM64 desktop with PipeWire, install and start the deb, then start the AppImage: the window opens and the core is ready. | `.github/workflows/`, `src-tauri/` |
+| Builds are native throughout | While it runs, `file -L /proc/<pid>/exe` says ARM aarch64 for both the shell and the core. | `scripts/check_arch.py` |
+| The app and computer architectures are visible | The Diagnostics page shows ARM64 for the app and for the computer. | `src/scribe/system/architecture.py`, `ui/src/diagnostics/` |
+| Updates match the installed build | An ARM64 AppImage is offered a newer release, updates, and is still ARM64. | `src/scribe/jobs/kinds/update_check.py`, `ui/src/updates/` |
+| Supported platforms (existing x64 users) | An x64 AppImage updates to a release that also has ARM64 files, and is still x64. | `scripts/updater_manifest.py` |

@@ -44,6 +44,7 @@ SQLite, one file in the data folder, accessed only through `scribe.storage`. SQL
 - Python 3.15, `uv` for env/lock, `ruff` (lint+format), `pyright` strict on `src/scribe/core` and `src/scribe/providers`, `pytest`.
 - Every OS-specific module sits behind a `Protocol` in `scribe/core/ports.py`; tests use fakes. No test may require real audio hardware, a real calendar, or a network call. Integration tests that do are marked `@pytest.mark.hardware` / `@pytest.mark.live` and skipped by default.
 - Never log secrets, tokens, transcript text, or audio paths at INFO or above.
+- A new native dependency must support Windows x64, Windows ARM64, Linux x64 and Linux ARM64, and the design that adds it says how this was checked.
 - Secrets only via `scribe.secrets` (OS keyring). No plaintext keys in config, env files, or SQLite.
 - Provider SDKs are imported only inside `scribe/providers/<kind>/<vendor>.py`.
 - UI tooling: TypeScript strict (`~5.9`; tooling is not TS 7-compatible yet), oxlint, Vitest + Testing Library. Tests mock `ui/src/api/core.ts`, never a live core.
