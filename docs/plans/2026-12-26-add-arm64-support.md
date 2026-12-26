@@ -32,7 +32,7 @@ Reading the source of Tauri 2.13.0's NSIS template and of `tauri-action` v1 show
 1. **D11, silent guard: use a section, not `NSIS_HOOK_PREINSTALL` (Task 7).** The template runs its WebView2 section, then `SetOutPath $INSTDIR`, and only then the hook. A refused silent install could therefore install WebView2 and would leave an empty app folder, but ARMONLY says "before it changes or removes anything". A `Section` declared in the hook file is declared first, so it runs first.
 2. **D6, re-running a failed job skips `draft` (Task 12).** GitHub's "Re-run failed jobs" does not repeat jobs that passed. If the release was published in the meantime, a repeated `build` job would overwrite its files. The upload step therefore checks for a draft itself, and removes an existing `latest.json` before replacing files that it points to.
 3. **D4/D5, one shared check for CI and release (Task 9).** The extract-and-check steps go in a composite action, `.github/actions/check-bundle`, so that a release runs exactly what CI has run.
-4. **D5, x64 bundles in CI (Task 9): not in the plan, your call.** CI builds only NSIS and deb for x64, so the MSI and x64 AppImage checks first run on release day. That is the reason D5 gives for building the ARM64 AppImage in CI. Recommendation: set the x64 entries to `nsis,msi` and `deb,appimage`. It costs a few minutes per run on `main`. The plan follows D5 as written until you say so.
+4. **D5, x64 bundles in CI (Task 9): approved on 2026-12-26.** CI also builds the x64 MSI and AppImage, so that no installer is checked for the first time on release day.
 
 ## Global Constraints
 
@@ -427,19 +427,19 @@ What the action does, each check with `--expect ${{ inputs.arch }}`:
 | nsis | pwsh: `Start-Process FILE -ArgumentList '/S',"/D=DIR" -Wait -PassThru`, exit code 0 |
 | msi | pwsh: `Start-Process msiexec -ArgumentList '/a',"`"FILE`"",'/qn',"TARGETDIR=DIR" -Wait -PassThru`, exit code 0 |
 
-- [ ] **Step 1: Extend the failing test:** the bundle job has the four entries below; the action runs after `tauri build` and before `upload-artifact`; `tauri.arm64.conf.json` is used by `windows-11-arm` only.
+- [x] **Step 1: Extend the failing test:** the bundle job has the four entries below; the action runs after `tauri build` and before `upload-artifact`; `tauri.arm64.conf.json` is used by `windows-11-arm` only.
 
 ```yaml
 include:
-  - { os: windows-latest, arch: x86_64, bundles: nsis, installers: nsis, python: cpython-3.15-windows-x86_64-none }
+  - { os: windows-latest, arch: x86_64, bundles: "nsis,msi", installers: nsis msi, python: cpython-3.15-windows-x86_64-none }
   - { os: windows-11-arm, arch: aarch64, bundles: nsis, installers: nsis, python: cpython-3.15-windows-aarch64-none, config: --config src-tauri/tauri.arm64.conf.json }
-  - { os: ubuntu-22.04, arch: x86_64, bundles: deb, installers: deb, python: cpython-3.15-linux-x86_64-gnu }
+  - { os: ubuntu-22.04, arch: x86_64, bundles: "deb,appimage", installers: deb appimage, python: cpython-3.15-linux-x86_64-gnu }
   - { os: ubuntu-22.04-arm, arch: aarch64, bundles: "deb,appimage", installers: deb appimage, python: cpython-3.15-linux-aarch64-gnu }
 ```
 
-- [ ] **Step 2:** Write the action and the matrix. Before `pnpm build:sidecar`: `uv sync --group build --python ${{ matrix.python }}`, and `clang --version` on `windows-11-arm`. Install `patchelf` on Linux, as the release does. The "Frozen core starts" step stays as it is, for all four. On `windows-11-arm` also run `gh --version && jq --version`: the release needs both there, and this shows it before release day.
-- [ ] **Step 3:** The test and `actionlint` pass. Commit `ci: build and check bundles for all four targets`.
-- [ ] **Step 4 [Actions]:** `gh workflow run ci.yml --ref <branch>` (from a cloud session: `gh api -X POST repos/srprasanna/meet-scribe/actions/workflows/ci.yml/dispatches -f ref=<branch>`). All four entries pass, "Frozen core starts" included, and four artifacts are uploaded.
+- [x] **Step 2:** Write the action and the matrix. Before `pnpm build:sidecar`: `uv sync --group build --python ${{ matrix.python }}`, and `clang --version` on `windows-11-arm`. Install `patchelf` on Linux, as the release does. The "Frozen core starts" step stays as it is, for all four. On `windows-11-arm` also run `gh --version && jq --version`: the release needs both there, and this shows it before release day.
+- [x] **Step 3:** The test and `actionlint` pass. Commit `ci: build and check bundles for all four targets`.
+- [x] **Step 4 [Actions]:** `gh workflow run ci.yml --ref <branch>` (from a cloud session: `gh api -X POST repos/srprasanna/meet-scribe/actions/workflows/ci.yml/dispatches -f ref=<branch>`). All four entries pass, "Frozen core starts" included, and four artifacts are uploaded.
 - [ ] **Step 5 [Actions]: Prove that the check can fail.** On a throwaway branch, set the `arch` of `ubuntu-22.04-arm` to `x86_64` and dispatch: the job fails and names a file with both architectures. Delete the branch.
 
 ## Task 10: The ARM64 installer refuses an x64 computer (T4.3, D11)

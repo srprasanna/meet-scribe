@@ -71,7 +71,7 @@ New `scripts/check_arch.py` uses `file_architecture()` and exits 1, naming the f
 
 A folder or list with nothing to check is an error, so that a wrong path cannot pass.
 
-CI and release run it on the frozen core, the shell, and the contents of every installer: `dpkg-deb -x` for deb, `--appimage-extract` for AppImage, a silent install into an empty folder for NSIS, and `msiexec /a` for MSI. The expected value is written in the job matrix, not detected, so that a runner of the wrong kind also fails. The python job checks its interpreter the same way, so that emulated tests cannot pass as ARM64 tests.
+CI and release run it on the frozen core, the shell, and the contents of every installer: `dpkg-deb -x` for deb, `--appimage-extract` for AppImage, a silent install into an empty folder for NSIS, and `msiexec /a` for MSI. Both use one composite action, `.github/actions/check-bundle`, which also fails when an expected installer is missing. The expected value is written in the job matrix, not detected, so that a runner of the wrong kind also fails. The python job checks its interpreter the same way, so that emulated tests cannot pass as ARM64 tests.
 
 *Rejected:* the `file` command, which is not on every runner and whose text output varies.
 
@@ -79,7 +79,7 @@ The NSIS installer and uninstaller are 32-bit x86 programs on every Windows targ
 
 ### D5. CI
 - python, ui, shell: add `windows-11-arm` and `ubuntu-24.04-arm` to the existing two systems.
-- bundle: add `windows-11-arm` (nsis, with the D11 config) and `ubuntu-22.04-arm` (deb and AppImage). The AppImage goes beyond the x64 job, which stays deb only, because otherwise the first ARM64 AppImage would be built during a release.
+- bundle: add `windows-11-arm` (nsis, with the D11 config) and `ubuntu-22.04-arm` (deb and AppImage), and build the MSI and the AppImage for x64 too. Otherwise the first build of an installer, or its first check, would happen during a release.
 - New `arm64-installer-refused` job on `windows-latest` after bundle: tests D11 with the two Windows artifacts.
 - The API-types check stays on one system (`ubuntu-latest`); its present condition, `runner.os == 'Linux'`, would run it twice.
 - Jobs on `windows-11-arm` that compile Rust run `clang --version` first, so a missing clang fails with a clear cause. The image has LLVM 22.1.8 and Visual Studio 2026.
