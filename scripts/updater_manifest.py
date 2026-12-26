@@ -5,9 +5,9 @@ Usage:
         --version X.Y.Z --notes FILE --out latest.json
 
 assets.json is the release's list of files as GitHub gives it (`name` and `id` are read), and DIR
-holds its .sig files under their names. Exits 1, writing nothing, unless Windows and Linux on x64
-and ARM64 are all there and every file is signed: a feed without one of them would leave its
-users without updates, and say nothing.
+holds its .sig files under their names. Exits 1, writing nothing, unless every installer is there
+and signed: a feed without one of them would leave its users without updates, or offer them another
+installer's, and say nothing.
 """
 
 import argparse
@@ -74,7 +74,7 @@ def build_manifest(
     if remaining:
         names = ", ".join(file.name for file in remaining)
         raise ManifestError(f"Not an installer of version {version}: {names}")
-    missing = [p for _, p, _, general in INSTALLERS if general and p not in platforms]
+    missing = [f"{p}-{kind}" for _, p, kind, _ in INSTALLERS if f"{p}-{kind}" not in platforms]
     if missing:
         raise ManifestError(f"No update file for {', '.join(missing)}")
     return {"version": version, "notes": notes, "pub_date": pub_date, "platforms": platforms}

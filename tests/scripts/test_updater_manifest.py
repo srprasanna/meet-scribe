@@ -129,6 +129,14 @@ def test_an_unexpected_file_is_named(name: str) -> None:
         build([*release(), (name, 9)], {**SIGNATURES, name: "signature"})
 
 
+@pytest.mark.parametrize("name", list(SIGNATURES))
+def test_every_installer_is_required(name: str) -> None:
+    # Without its own entry, an installed deb would be offered the AppImage.
+    files = [file for file in release() if not file[0].startswith(name)]
+    with pytest.raises(updater_manifest.ManifestError, match="No update file for"):
+        build(files)
+
+
 def test_two_files_for_one_entry_fail() -> None:
     name = "Meet-Scribe_0.1.0_x64-setup.exe"
     with pytest.raises(updater_manifest.ManifestError, match=re.escape(name)):

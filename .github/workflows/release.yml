@@ -104,6 +104,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Only when this job runs again is there a feed. It must be gone before this build can fail.
+      - name: Remove an earlier feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | select(.name == "latest.json") | .id' | tr -d '\r' > "$RUNNER_TEMP/feed.txt"
+          while read -r asset; do
+            bash scripts/check_draft.sh
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset" < /dev/null
+          done < "$RUNNER_TEMP/feed.txt"
+
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -183,16 +198,6 @@ jobs:
           RELEASE_ID: ${{ needs.draft.outputs.release_id }}
           ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" != true ]; then
-            echo "::error::The release for $TAG is not a draft any more"; exit 1
-          fi
-          # When this job runs again, a feed may be there that points to files replaced below.
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
-            --jq '.[] | select(.name == "latest.json") | .id' | tr -d '\r' > feed.txt
-          while read -r asset; do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset" < /dev/null
-          done < feed.txt
-
           printf '%s' "$ARTIFACTS" | jq -r '.[]' | tr -d '\r' | tr '\\' / > files.txt
           [ -s files.txt ] || { echo "::error::The build reported no files"; exit 1; }
           mkdir -p "$RUNNER_TEMP/upload"
@@ -201,6 +206,7 @@ jobs:
             name=$(basename "$file")
             copy="$RUNNER_TEMP/upload/${name// /.}"
             cp "$file" "$copy"
+            bash scripts/check_draft.sh
             gh release upload "$TAG" "$copy#$name" --clobber < /dev/null
           done < files.txt
 
@@ -216,9 +222,6 @@ jobs:
           TAG: ${{ github.ref_name }}
           RELEASE_ID: ${{ needs.draft.outputs.release_id }}
         run: |
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)" != true ]; then
-            echo "::error::The release for $TAG is not a draft any more"; exit 1
-          fi
           cd "$RUNNER_TEMP"
           scripts="$GITHUB_WORKSPACE/scripts"
           uv run --no-project python "$scripts/release_notes.py" "${TAG#v}" > notes.md
@@ -232,4 +235,5 @@ jobs:
           uv run --no-project python "$scripts/updater_manifest.py" --assets assets.json \
             --signatures signatures --repo "$GITHUB_REPOSITORY" --version "${TAG#v}" \
             --notes notes.md --out latest.json
+          bash "$scripts/check_draft.sh"
           gh release upload "$TAG" latest.json --clobber

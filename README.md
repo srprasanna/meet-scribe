@@ -101,7 +101,7 @@ The packages are the same as on x64. For Python:
 ```bash
 uv python install cpython-3.15-linux-aarch64-gnu
 uv sync --python cpython-3.15-linux-aarch64-gnu
-uv run python -c "import sysconfig; print(sysconfig.get_platform())"   # linux-aarch64
+uv run python scripts/check_arch.py --expect aarch64 "$(readlink -f .venv/bin/python)"
 ```
 
 `rustc -vV` prints `host: aarch64-unknown-linux-gnu`, and `node -p process.arch` prints `arm64`.

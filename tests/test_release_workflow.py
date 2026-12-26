@@ -1,7 +1,12 @@
 """What each step of the release workflow may see and do."""
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 WORKFLOWS = Path(__file__).resolve().parent.parent / ".github" / "workflows"
 EXPRESSIONS = {
@@ -74,11 +79,40 @@ def test_files_are_checked_before_they_are_uploaded() -> None:
 
 def test_every_step_that_changes_a_release_checks_for_a_draft() -> None:
     changes = ("gh release upload", "-X POST", "-X PATCH", "-X DELETE", "gh release delete")
-    changing = [step for change in changes for step in steps_with(change)]
-    assert len(changing) >= 3
-    for step in changing:
-        first = min(step.index(change) for change in changes if change in step)
-        assert "draft" in step[:first] and "exit 1" in step[:first]
+    for job in ("build", "feed"):
+        for step in jobs()[job][1]:
+            for line in range(len(lines := step.splitlines())):
+                if any(change in lines[line] for change in changes):
+                    # Directly before it, as the release may be published at any time.
+                    assert "scripts/check_draft.sh" in lines[line - 1], step
+    [step] = [s for s in jobs()["draft"][1] if "-X POST" in s]
+    assert step.index("is already published") < step.index("-X POST")
+
+
+def draft_check(tmp_path: Path, releases: str) -> int:
+    """Runs scripts/check_draft.sh for release 7, with a gh that answers `releases`."""
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/sh\nprintf '{releases}'\n", encoding="utf-8")
+    gh.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    env |= {"TAG": "v1", "RELEASE_ID": "7", "GITHUB_REPOSITORY": "o/r"}
+    script = WORKFLOWS.parents[1] / "scripts" / "check_draft.sh"
+    return subprocess.run(["bash", str(script)], env=env, capture_output=True).returncode
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in for gh is a shell script")
+@pytest.mark.parametrize(
+    ("releases", "passes"),
+    [
+        ("7 true\\n", True),
+        ("7 false\\n", False),
+        ("7 true\\n8 false\\n", False),  # gh uploads by tag, so it could choose release 8
+        ("8 true\\n", False),
+        ("", False),
+    ],
+)
+def test_only_this_draft_passes(tmp_path: Path, releases: str, passes: bool) -> None:
+    assert (draft_check(tmp_path, releases) == 0) is passes
 
 
 def test_the_feed_waits_for_every_build() -> None:
@@ -90,9 +124,9 @@ def test_the_feed_waits_for_every_build() -> None:
     ]
 
 
-def test_an_old_feed_goes_before_new_files_arrive() -> None:
-    upload = jobs()["build"][1][position("gh release upload")]
-    assert upload.index("latest.json") < upload.index("gh release upload")
+def test_an_old_feed_goes_before_a_build_can_fail() -> None:
+    [remove] = [n for n, step in enumerate(jobs()["build"][1]) if "latest.json" in step]
+    assert remove == 1  # directly after the checkout
 
 
 def test_nothing_publishes() -> None:

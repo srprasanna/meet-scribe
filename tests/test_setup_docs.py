@@ -15,6 +15,12 @@ def test_python_names_have_the_pinned_version() -> None:
     assert {target for _, target in named} >= {"windows-aarch64-none", "linux-aarch64-gnu"}
 
 
+def test_linux_checks_the_interpreter_and_not_the_kernel() -> None:
+    linux = README.split("### Linux on ARM64", 1)[1].split("\n## ", 1)[0]
+    assert "get_platform" not in linux
+    assert "scripts/check_arch.py --expect aarch64" in linux
+
+
 def test_pnpm_has_the_pinned_version() -> None:
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     assert set(re.findall(r"pnpm@\d+\.\d+\.\d+", README)) == {package["packageManager"]}
