@@ -17,6 +17,12 @@ from scribe.diagnostics.export import MAX_INFO_VALUE, export_bundle
 from scribe.server.errors import ERROR_RESPONSES, ServicesUnavailable, require_services
 from scribe.server.routes.data import FullPath
 from scribe.server.services import Services
+from scribe.system.architecture import (
+    UNKNOWN,
+    app_architecture,
+    computer_architecture,
+    display_name,
+)
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +49,21 @@ def open_logs(services: Running) -> OpenLogsResult:
     return OpenLogsResult(opened=True, path=str(logs))
 
 
+class SystemInfo(BaseModel):
+    app_architecture: str
+    computer_architecture: str | None
+    """None when the operating system does not report it."""
+
+
+@router.get("/diagnostics/system", operation_id="getSystemInfo")
+def system_info() -> SystemInfo:
+    computer = computer_architecture()
+    return SystemInfo(
+        app_architecture=display_name(app_architecture()),
+        computer_architecture=None if computer is None else display_name(computer),
+    )
+
+
 class ExportRequest(BaseModel):
     destination: FullPath
     core_status: Annotated[str, StringConstraints(max_length=MAX_INFO_VALUE)]
@@ -59,9 +80,12 @@ class ExportResult(BaseModel):
 def export(request: ExportRequest, services: Running) -> ExportResult:
     if services.paths is None:
         raise ServicesUnavailable("There are no logs to export because there is no data folder.")
+    system = system_info()
     info = {
         "app_version": scribe.__version__,
         "os": f"{platform.system()} {platform.release()} {platform.version()}",
+        "app_architecture": system.app_architecture,
+        "computer_architecture": system.computer_architecture or UNKNOWN,
         "install_type": services.install_type,
         "core_status": request.core_status,
     }

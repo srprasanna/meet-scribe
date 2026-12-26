@@ -1,4 +1,6 @@
 import json
+import platform
+import sysconfig
 import zipfile
 from pathlib import Path
 
@@ -55,7 +57,60 @@ def test_exports_a_bundle(client_with: ClientWith, tmp_path: Path) -> None:
         assert "dropped" not in bundle.read("logs/core.log").decode()
         info = json.loads(bundle.read("info.json"))
     assert info["core_status"] == "ready" and info["install_type"] == "unknown"
-    assert set(info) == {"app_version", "os", "install_type", "core_status"}
+    assert set(info) == {
+        "app_version",
+        "os",
+        "app_architecture",
+        "computer_architecture",
+        "install_type",
+        "core_status",
+    }
+
+
+def x64_python_on(monkeypatch: pytest.MonkeyPatch, machine: str) -> None:
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+
+
+@pytest.mark.parametrize(
+    ("machine", "computer", "in_the_bundle"),
+    [("AMD64", "x64", "x64"), ("ARM64", "ARM64", "ARM64"), ("", None, "unknown")],
+)
+def test_both_architectures_are_reported(
+    client_with: ClientWith,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    computer: str | None,
+    in_the_bundle: str,
+) -> None:
+    client, _ = client_with(tmp_path / "data")
+    x64_python_on(monkeypatch, machine)
+    assert client.get("/diagnostics/system").json() == {
+        "app_architecture": "x64",
+        "computer_architecture": computer,
+    }
+    out = tmp_path / "out.zip"
+    body = {"destination": str(out), "core_status": "ready"}
+    assert client.post("/diagnostics/export", json=body).json()["ok"] is True
+    with zipfile.ZipFile(out) as bundle:
+        info = json.loads(bundle.read("info.json"))
+    assert (info["app_architecture"], info["computer_architecture"]) == ("x64", in_the_bundle)
+
+
+def test_a_native_arm64_build(client_with: ClientWith, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = client_with(None)  # no data folder is needed
+    x64_python_on(monkeypatch, "ARM64")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-arm64")
+    response = client.get("/diagnostics/system")
+    assert response.json() == {"app_architecture": "ARM64", "computer_architecture": "ARM64"}
+
+
+def test_the_system_information_needs_the_token(client_with: ClientWith, tmp_path: Path) -> None:
+    client, _ = client_with(tmp_path)
+    response = client.get("/diagnostics/system", headers={"Authorization": "Bearer wrong"})
+    assert response.status_code == 401
 
 
 def test_export_failure_is_reported_without_the_path(

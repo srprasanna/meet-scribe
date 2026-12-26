@@ -278,6 +278,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/diagnostics/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Info */
+        get: operations["getSystemInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/diagnostics/export": {
         parameters: {
             query?: never;
@@ -1314,6 +1331,13 @@ export interface components {
             id: string;
             status: components["schemas"]["StepStatus"];
         };
+        /** SystemInfo */
+        SystemInfo: {
+            /** App Architecture */
+            app_architecture: string;
+            /** Computer Architecture */
+            computer_architecture: string | null;
+        };
         /** UpdateChanged */
         UpdateChanged: {
             /**
@@ -2198,6 +2222,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenLogsResult"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    getSystemInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemInfo"];
                 };
             };
             /** @description Conflict */

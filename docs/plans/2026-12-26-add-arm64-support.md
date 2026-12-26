@@ -222,10 +222,10 @@ def test_services_pass_the_install_type() -> None:
 
 **Interfaces (produces):** `GET /diagnostics/system`, `operation_id="getSystemInfo"`, model `SystemInfo(app_architecture: str, computer_architecture: str | None)` with display names. `info.json` gains both keys, with `"unknown"` for a computer that reports nothing. The route needs no data folder and no `Services`.
 
-- [ ] **Step 1: Write the failing tests:** native (`ARM64`/`ARM64`), x64 on ARM64 (`x64`/`ARM64`), unknown computer (`null` in the API, `"unknown"` in the bundle), 401 without the token, and an answer with no data folder. Change the exact key set in `test_exports_a_bundle` to include the two new keys.
-- [ ] **Step 2:** `uv run pytest tests/server/test_diagnostics_routes.py` fails.
-- [ ] **Step 3:** Implement, then run `pnpm gen:api`.
-- [ ] **Step 4:** Tests pass. Commit with the schema, then `pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts` exits 0. Message `feat(diagnostics): report the app's and the computer's architecture`.
+- [x] **Step 1: Write the failing tests:** native (`ARM64`/`ARM64`), x64 on ARM64 (`x64`/`ARM64`), unknown computer (`null` in the API, `"unknown"` in the bundle), 401 without the token, and an answer with no data folder. Change the exact key set in `test_exports_a_bundle` to include the two new keys.
+- [x] **Step 2:** `uv run pytest tests/server/test_diagnostics_routes.py` fails.
+- [x] **Step 3:** Implement, then run `pnpm gen:api`.
+- [x] **Step 4:** Tests pass. Commit with the schema, then `pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts` exits 0. Message `feat(diagnostics): report the app's and the computer's architecture`.
 
 ## Task 4: The Diagnostics page shows both (T2.2, D8)
 
