@@ -383,8 +383,8 @@ SectionEnd
 
 **Files:** Modify `.github/workflows/ci.yml`; create `tests/test_ci_workflow.py`
 
-- [ ] **Step 1: Write the failing test.** It reads `ci.yml` as text, as `test_release_workflow.py` does: python, ui and shell each name all four systems; every `uv sync --python` name in the matrix carries the version in `.python-version`; the API-types step has `if: matrix.os == 'ubuntu-latest'`.
-- [ ] **Step 2:** Use this matrix in all three jobs, and set `name: python (${{ matrix.os }})` (`ui`, `shell` alike), so that existing check names stay the same:
+- [x] **Step 1: Write the failing test.** It reads `ci.yml` as text, as `test_release_workflow.py` does: python, ui and shell each name all four systems; every `uv sync --python` name in the matrix carries the version in `.python-version`; the API-types step has `if: matrix.os == 'ubuntu-latest'`.
+- [x] **Step 2:** Use this matrix in all three jobs, and set `name: python (${{ matrix.os }})` (`ui`, `shell` alike), so that existing check names stay the same:
 
 ```yaml
 include:
@@ -394,7 +394,7 @@ include:
   - { os: windows-11-arm, arch: aarch64, node: arm64, python: cpython-3.15-windows-aarch64-none }
 ```
 
-- [ ] **Step 3: Add the tool checks**, all with `shell: bash`:
+- [x] **Step 3: Add the tool checks**, all with `shell: bash`:
   - python: `uv sync --python ${{ matrix.python }}`, then check the real interpreter, because `.venv\Scripts\python.exe` is only a launcher:
 
 ```bash
@@ -404,7 +404,7 @@ uv run python scripts/check_arch.py --expect ${{ matrix.arch }} "$python"
 
   - ui: `[ "$(node -p process.arch)" = "${{ matrix.node }}" ]`.
   - shell: `rustc -vV | grep "^host: ${{ matrix.arch }}-"`, and `clang --version` first when `matrix.os == 'windows-11-arm'`.
-- [ ] **Step 4:** `uv run pytest tests/test_ci_workflow.py` and `uvx --from actionlint-py actionlint` pass. Commit `ci: test on Windows ARM64 and Linux ARM64`.
+- [x] **Step 4:** `uv run pytest tests/test_ci_workflow.py` and `uvx --from actionlint-py actionlint` pass. Commit `ci: test on Windows ARM64 and Linux ARM64`.
 - [ ] **Step 5 [Actions]:** all 12 jobs pass, and the ARM jobs' logs show `aarch64`. Keep the run's address for the pull request.
 
 ## Task 9: Bundles for four systems (T4.2, D4, D5)

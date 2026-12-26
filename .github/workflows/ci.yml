@@ -14,15 +14,27 @@ env:
 
 jobs:
   python:
+    name: python (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, arch: x86_64, python: cpython-3.15-linux-x86_64-gnu }
+          - { os: windows-latest, arch: x86_64, python: cpython-3.15-windows-x86_64-none }
+          - { os: ubuntu-24.04-arm, arch: aarch64, python: cpython-3.15-linux-aarch64-gnu }
+          - { os: windows-11-arm, arch: aarch64, python: cpython-3.15-windows-aarch64-none }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync
+      - run: uv sync --python ${{ matrix.python }}
+      # Under emulation the tests would pass and say nothing about ARM64. The program in .venv is
+      # only a launcher on Windows, so check the interpreter that it starts.
+      - name: Python has the architecture of this job
+        shell: bash
+        run: |
+          python=$(uv run python -c "import sys; print(sys._base_executable, end='')")
+          uv run python scripts/check_arch.py --expect ${{ matrix.arch }} "$python"
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pyright
@@ -31,10 +43,15 @@ jobs:
       - run: uv run pytest
 
   ui:
+    name: ui (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, arch: x86_64, node: x64 }
+          - { os: windows-latest, arch: x86_64, node: x64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64, node: arm64 }
+          - { os: windows-11-arm, arch: aarch64, node: arm64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,19 +59,27 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: pnpm }
+      - name: Node has the architecture of this job
+        shell: bash
+        run: node -p process.arch && [ "$(node -p process.arch)" = "${{ matrix.node }}" ]
       - run: pnpm install --frozen-lockfile
       - name: API types are up to date with the Python core
-        if: runner.os == 'Linux' # line-ending neutral check; one OS is enough
+        if: matrix.os == 'ubuntu-latest' # line-ending neutral check; one system is enough
         run: pnpm gen:api && git diff --exit-code ui/src/api/schema.d.ts ui/src/api/events.zod.ts
       - run: pnpm --dir ui typecheck
       - run: pnpm --dir ui lint
       - run: pnpm --dir ui test
 
   shell:
+    name: shell (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { os: ubuntu-latest, arch: x86_64 }
+          - { os: windows-latest, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+          - { os: windows-11-arm, arch: aarch64 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -63,8 +88,14 @@ jobs:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y $LINUX_TAURI_DEPS
+      # The updater's TLS library compiles C code with clang on Windows ARM64.
+      - if: matrix.os == 'windows-11-arm'
+        run: clang --version
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy, rustfmt" }
+      - name: Rust has the architecture of this job
+        shell: bash
+        run: rustc -vV | grep "^host: ${{ matrix.arch }}-"
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
       - run: mkdir -p ../ui/dist # tauri::generate_context! needs frontendDist to exist
