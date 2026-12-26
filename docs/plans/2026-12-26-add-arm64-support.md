@@ -596,14 +596,14 @@ include:
 
 **Files:** Modify `README.md`; create `tests/test_setup_docs.py`
 
-- [ ] **Step 1: Write the failing tests:** every `cpython-X.Y-` name in README has the version in `.python-version`, and both ARM64 names from D9 are there; every `pnpm@X.Y.Z` equals `packageManager` in `package.json`, and there is at least one; the installer table names all seven file endings from Task 11's table.
-- [ ] **Step 2: Write the sections:**
+- [x] **Step 1: Write the failing tests:** every `cpython-X.Y-` name in README has the version in `.python-version`, and both ARM64 names from D9 are there; every `pnpm@X.Y.Z` equals `packageManager` in `package.json`, and there is at least one; the installer table names all seven file endings from Task 11's table.
+- [x] **Step 2: Write the sections:**
   - "ARM64 setup": every point of D9 with its commands, and for each tool how to confirm that it is ARM64. For a wrong Python: `uv run python -c "import sysconfig; print(sysconfig.get_platform())"` must print `win-arm64`; if not, delete `.venv` and run `uv sync --python cpython-3.15-windows-aarch64-none`.
   - Windows ARM64 build: `pnpm build --bundles nsis --config src-tauri/tauri.arm64.conf.json`, and why the config is needed.
   - "Which file to download": operating system, processor, file ending.
   - "pnpm exits silently": `npm install -g pnpm@10.28.0`, then `pnpm --version` in the project folder. State no cause.
   - "Distribution": the three release jobs, that all four platforms are required, that a failed job can be run again, and that a published version cannot be rebuilt.
-- [ ] **Step 3:** Tests pass. Commit `docs: ARM64 setup, installer choice and release steps`.
+- [x] **Step 3:** Tests pass. Commit `docs: ARM64 setup, installer choice and release steps`.
 - [ ] **Step 4 [ARM64 PC]:** run each documented Windows command. The last check prints `win-arm64`, and `pnpm --version` prints `10.28.0`.
 
 ## Task 14: Rules, changelog and what is untested (T6.3, T6.4, D10)
