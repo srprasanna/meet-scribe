@@ -405,7 +405,7 @@ uv run python scripts/check_arch.py --expect ${{ matrix.arch }} "$python"
   - ui: `[ "$(node -p process.arch)" = "${{ matrix.node }}" ]`.
   - shell: `rustc -vV | grep "^host: ${{ matrix.arch }}-"`, and `clang --version` first when `matrix.os == 'windows-11-arm'`.
 - [x] **Step 4:** `uv run pytest tests/test_ci_workflow.py` and `uvx --from actionlint-py actionlint` pass. Commit `ci: test on Windows ARM64 and Linux ARM64`.
-- [ ] **Step 5 [Actions]:** all 12 jobs pass, and the ARM jobs' logs show `aarch64`. Keep the run's address for the pull request.
+- [x] **Step 5 [Actions]:** all 12 jobs pass, and the ARM jobs' logs show `aarch64`. Keep the run's address for the pull request.
 
 ## Task 9: Bundles for four systems (T4.2, D4, D5)
 
@@ -448,15 +448,15 @@ include:
 
 **Files:** Modify `.github/workflows/ci.yml`, `tests/test_ci_workflow.py`
 
-- [ ] **Step 1: Extend the failing test:** a job `arm64-installer-refused` with `runs-on: windows-latest` and `needs: bundle` downloads `bundle-windows-latest` and `bundle-windows-11-arm`.
-- [ ] **Step 2:** Write the job in pwsh. Start every installer with `-PassThru` and wait at most 60 seconds, so that an unexpected dialog fails the job instead of hanging it. App folder: `$env:LOCALAPPDATA\Meet Scribe`.
+- [x] **Step 1: Extend the failing test:** a job `arm64-installer-refused` with `runs-on: windows-latest` and `needs: bundle` downloads `bundle-windows-latest` and `bundle-windows-11-arm`.
+- [x] **Step 2:** Write the job in pwsh. Start every installer with `-PassThru` and wait at most 60 seconds, so that an unexpected dialog fails the job instead of hanging it. App folder: `$env:LOCALAPPDATA\Meet Scribe`.
   1. **Clean computer:** ARM64 installer with `/S`: exit code is not 0, and the app folder does not exist.
   2. Install the x64 artifact with `/S`: exit code 0. Record a SHA-256 of every file in the app folder.
   3. ARM64 installer with `/S`, then with `/P`: each exit code is not 0, and the recorded hashes are unchanged after each.
   4. **With a window:** ARM64 installer without arguments. Through UI Automation (`UIAutomationClient`), find the text `Download the x64 installer instead.` in a window of that process, close it, and check that the exit code is not 0 and the hashes are unchanged. `tasks.md` 4.3 does not list this, but ARMONLY requires the message.
   5. The installed `scribe-core.exe` still prints `READY`, started as in the "Frozen core starts" step.
-- [ ] **Step 3:** The test and `actionlint` pass. Add step 2.4 to T4.3 in `tasks.md`. Commit `ci: check that the ARM64 installer refuses x64 computers`.
-- [ ] **Step 4 [Actions]:** the job passes in a dispatched run.
+- [x] **Step 3:** The test and `actionlint` pass. Add step 2.4 to T4.3 in `tasks.md`. Commit `ci: check that the ARM64 installer refuses x64 computers`.
+- [x] **Step 4 [Actions]:** the job passes in a dispatched run.
 
 ---
 
@@ -496,7 +496,7 @@ Command line: `updater_manifest.py --assets assets.json --signatures DIR --repo 
 
 `.sig` files and `latest.json` are skipped. Any other name, a name without `_{version}_`, two files for one entry, a file in the table without a signature, or a missing `{os}-{arch}` entry raises `ManifestError`, naming the file or platform. Key order: `version`, `notes`, `pub_date`, `platforms`.
 
-- [ ] **Step 1: Write the failing tests.** The x64 part of the fixture copies the unpublished `v0.1.0` draft, which `tauri-action` made on 2026-12-14: asset ids 881966597 (setup.exe), 881966358 (msi), 881967143 (AppImage), 881966968 (deb).
+- [x] **Step 1: Write the failing tests.** The x64 part of the fixture copies the unpublished `v0.1.0` draft, which `tauri-action` made on 2026-12-14: asset ids 881966597 (setup.exe), 881966358 (msi), 881967143 (AppImage), 881966968 (deb).
 
 ```python
 def test_x64_entries_are_what_tauri_action_writes() -> None:
@@ -533,8 +533,8 @@ def test_the_command_writes_the_file_and_fails_without_one() -> (
 ): ...  # exit 1, no output file, message on stderr
 ```
 
-- [ ] **Step 2:** `uv run pytest tests/scripts/test_updater_manifest.py` fails; implement until it passes.
-- [ ] **Step 3:** Commit `feat(release): write the update feed from a release's files`.
+- [x] **Step 2:** `uv run pytest tests/scripts/test_updater_manifest.py` fails; implement until it passes.
+- [x] **Step 3:** Commit `feat(release): write the update feed from a release's files`.
 
 ## Task 12: Release in three jobs (T5.2, D6)
 
@@ -542,7 +542,7 @@ def test_the_command_writes_the_file_and_fails_without_one() -> (
 
 **Files:** Modify `.github/workflows/release.yml`, `tests/test_release_workflow.py`, `openspec/changes/add-arm64-support/design.md` (D6: decision 2 above)
 
-- [ ] **Step 1: Write the failing tests** on the workflow's text. Replace the split in `test_only_the_sidecar_build_step_gets_the_registrations` with a helper that returns `{job: (head, steps)}`: with three jobs, the old split would hide a job-level `env` in the previous job's last step. Then:
+- [x] **Step 1: Write the failing tests** on the workflow's text. Replace the split in `test_only_the_sidecar_build_step_gets_the_registrations` with a helper that returns `{job: (head, steps)}`: with three jobs, the old split would hide a job-level `env` in the previous job's last step. Then:
 
 ```python
 def test_the_signing_key_reaches_the_tauri_build_only() -> None: ...
@@ -563,11 +563,11 @@ def test_runs_for_one_tag_do_not_overlap() -> (
 def test_the_four_platforms_and_their_installers() -> None: ...
 ```
 
-- [ ] **Step 2: `draft`** (`ubuntu-latest`; output `release_id`). Keep the tag check, and write `release_notes.py`'s output to a file instead of a step output. List the releases with the token (`gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100"`; drafts cannot be fetched by tag) and pick those with this `tag_name`:
+- [x] **Step 2: `draft`** (`ubuntu-latest`; output `release_id`). Keep the tag check, and write `release_notes.py`'s output to a file instead of a step output. List the releases with the token (`gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100"`; drafts cannot be fetched by tag) and pick those with this `tag_name`:
   - none: create it with `draft=true`, name `Meet Scribe v<version>` and `-F body=@<notes file>`;
   - one draft: delete each of its assets, then set its name and body again;
   - a published one, or more than one: `::error::` and exit 1, before anything is changed.
-- [ ] **Step 3: `build`** (`needs: draft`):
+- [x] **Step 3: `build`** (`needs: draft`):
 
 ```yaml
 include:
@@ -578,13 +578,13 @@ include:
 ```
 
   Steps in order: today's set-up; `clang --version` on `windows-11-arm`; `uv sync --group build --python ${{ matrix.python }}`; `pnpm build:sidecar` with the registrations; `check_arch.py --sidecar`; the config arguments with today's Windows signing, then `matrix.args`; `tauri-action` with `id: tauri`, the signing variables and `args` only; `check-bundle`; upload.
-- [ ] **Step 4: The upload step** (bash; `TAG`, `RELEASE_ID` and `ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}` through `env`):
+- [x] **Step 4: The upload step** (bash; `TAG`, `RELEASE_ID` and `ARTIFACTS: ${{ steps.tauri.outputs.artifactPaths }}` through `env`):
   1. stop unless `gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft` prints `true`;
   2. delete an asset named `latest.json`, if there is one: it may point to files that are about to be replaced;
   3. for each path in the JSON list (turn `\` into `/`, drop `\r`), copy the file to a name with dots for spaces, and run `gh release upload "$TAG" "<copy>#<original name>" --clobber`. The label keeps today's display name, `Meet Scribe_0.1.0_x64-setup.exe`.
-- [ ] **Step 5: `feed`** (`ubuntu-latest`, `needs: [draft, build]`): the same draft check; list the assets (`per_page=100`) into `assets.json`; download each `.sig` by id with `Accept: application/octet-stream`; run `updater_manifest.py` with the version and notes of the tag; upload `latest.json`.
-- [ ] **Step 6:** Update the comment at the top of the file, and D6. `uv run pytest tests/test_release_workflow.py` and `uvx --from actionlint-py actionlint` pass.
-- [ ] **Step 7:** Review the diff against T5.2's list. Commit `ci(release): check files before upload and write the feed once`. Do not push a tag.
+- [x] **Step 5: `feed`** (`ubuntu-latest`, `needs: [draft, build]`): the same draft check; list the assets (`per_page=100`) into `assets.json`; download each `.sig` by id with `Accept: application/octet-stream`; run `updater_manifest.py` with the version and notes of the tag; upload `latest.json`.
+- [x] **Step 6:** Update the comment at the top of the file, and D6. `uv run pytest tests/test_release_workflow.py` and `uvx --from actionlint-py actionlint` pass.
+- [x] **Step 7:** Review the diff against T5.2's list. Commit `ci(release): check files before upload and write the feed once`. Do not push a tag.
 
 ---
 
@@ -612,11 +612,11 @@ include:
 
 **Files:** Modify `openspec/config.yaml`, `CLAUDE.md`, `CHANGELOG.md`, `docs/linux-untested.md`
 
-- [ ] **Step 1:** `openspec/config.yaml`: the Platforms line becomes Windows 10 (2004+) and Windows 11 on x64, Windows 11 on ARM64, and Linux desktops running PipeWire on x64 and ARM64. Distribution lists the installers per target. Add a design rule, and the same rule under "Engineering rules" in `CLAUDE.md`: a new native dependency must support Windows x64, Windows ARM64, Linux x64 and Linux ARM64, and the design that adds it says how this was checked.
-- [ ] **Step 2:** `openspec instructions design --change add-arm64-support --json` shows the platforms and the rule.
-- [ ] **Step 3:** `CHANGELOG.md`: add the ARM64 entry under `## 0.1.0`. That version is still current, and its release is an unpublished draft.
-- [ ] **Step 4:** `docs/linux-untested.md`: add an `add-arm64-support` table with what to try, for: installing and starting the deb and the AppImage on an ARM64 desktop (PLAT); both processes native (NATIVE); both values ARM64 on the Diagnostics page (VIS); an AppImage updating to a newer ARM64 AppImage (UPD); an x64 Linux copy updating to a release that adds ARM64 (PLAT).
-- [ ] **Step 5:** `uv run pytest tests/test_release_notes.py tests/scripts` passes. Commit `docs: list ARM64 as supported and what is untested`.
+- [x] **Step 1:** `openspec/config.yaml`: the Platforms line becomes Windows 10 (2004+) and Windows 11 on x64, Windows 11 on ARM64, and Linux desktops running PipeWire on x64 and ARM64. Distribution lists the installers per target. Add a design rule, and the same rule under "Engineering rules" in `CLAUDE.md`: a new native dependency must support Windows x64, Windows ARM64, Linux x64 and Linux ARM64, and the design that adds it says how this was checked.
+- [x] **Step 2:** `openspec instructions design --change add-arm64-support --json` shows the platforms and the rule.
+- [x] **Step 3:** `CHANGELOG.md`: add the ARM64 entry under `## 0.1.0`. That version is still current, and its release is an unpublished draft.
+- [x] **Step 4:** `docs/linux-untested.md`: add an `add-arm64-support` table with what to try, for: installing and starting the deb and the AppImage on an ARM64 desktop (PLAT); both processes native (NATIVE); both values ARM64 on the Diagnostics page (VIS); an AppImage updating to a newer ARM64 AppImage (UPD); an x64 Linux copy updating to a release that adds ARM64 (PLAT).
+- [x] **Step 5:** `uv run pytest tests/test_release_notes.py tests/scripts` passes. Commit `docs: list ARM64 as supported and what is untested`.
 
 ## Task 15: Verification (T7.1 to T7.5)
 
