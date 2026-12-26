@@ -104,43 +104,58 @@ ELF_X64, ELF_ARM64, ELF_X86 = 62, 183, 3
 
 `read_architecture` seeks to the PE header address, so callers pass a seekable stream (`io.BytesIO` for packed files). Other machine values: `x86` for the two 32-bit ones above, otherwise `machine-0x01c4` style. ELF byte order comes from byte 5. `app_architecture` branches on `platform.system()`: Windows maps `sysconfig.get_platform()` (`win-amd64`, `win-arm64`; anything else lower-cased), every other system reads `sys.executable`. `computer_architecture` maps `amd64`/`x86_64` and `arm64`/`aarch64` from `platform.machine()`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.parametrize(
     ("data", "expected"),
     [
-        (pe(PE_X64), "x86_64"), (pe(PE_ARM64), "aarch64"), (pe(PE_X86), "x86"),
-        (elf(ELF_X64), "x86_64"), (elf(ELF_ARM64), "aarch64"), (elf(ELF_X86), "x86"),
+        (pe(PE_X64), "x86_64"),
+        (pe(PE_ARM64), "aarch64"),
+        (pe(PE_X86), "x86"),
+        (elf(ELF_X64), "x86_64"),
+        (elf(ELF_ARM64), "aarch64"),
+        (elf(ELF_X86), "x86"),
         (pe(0x01C4), "machine-0x01c4"),
-        (b"", None), (b"MZ", None), (b"#!/bin/sh\n", None), (elf(ELF_X64)[:19], None),
+        (b"", None),
+        (b"MZ", None),
+        (b"#!/bin/sh\n", None),
+        (elf(ELF_X64)[:19], None),
     ],
 )
 def test_reads_the_header(data: bytes, expected: str | None) -> None:
     assert read_architecture(io.BytesIO(data)) == expected
+
 
 def test_x64_python_on_a_windows_arm64_computer(monkeypatch) -> None:
     # platform.system "Windows", sysconfig.get_platform "win-amd64", platform.machine "ARM64"
     assert app_architecture() == "x86_64"
     assert computer_architecture() == "aarch64"
 
-def test_arm64_python_on_windows(monkeypatch) -> None: ...          # win-arm64 -> aarch64
+
+def test_arm64_python_on_windows(monkeypatch) -> None: ...  # win-arm64 -> aarch64
 def test_unsupported_windows_python_passes_through(monkeypatch) -> None: ...  # "win32" -> "win32"
+
 
 def test_on_linux_the_interpreters_header_wins(monkeypatch, tmp_path) -> None:
     # sys.executable is a file holding elf(ELF_ARM64); platform.machine says "x86_64" and
     # _PYTHON_HOST_PLATFORM is "linux-x86_64"
     assert app_architecture() == "aarch64"
 
-def test_an_unreadable_interpreter_is_unknown(monkeypatch, tmp_path) -> None: ...  # missing file, and a text file
-def test_computer_passes_unknown_names_through(monkeypatch) -> None: ...  # "RISCV64" -> "riscv64", "" -> None
+
+def test_an_unreadable_interpreter_is_unknown(
+    monkeypatch, tmp_path
+) -> None: ...  # missing file, and a text file
+def test_computer_passes_unknown_names_through(
+    monkeypatch,
+) -> None: ...  # "RISCV64" -> "riscv64", "" -> None
 def test_display_names() -> None: ...  # x64, ARM64, "riscv64" unchanged
 ```
 
-- [ ] **Step 2:** `uv run pytest tests/system/test_architecture.py` fails on import.
-- [ ] **Step 3:** Implement the module and the fakes.
-- [ ] **Step 4:** The same command passes.
-- [ ] **Step 5:** Commit `feat(core): read the architecture of the app, the computer and a file`.
+- [x] **Step 2:** `uv run pytest tests/system/test_architecture.py` fails on import.
+- [x] **Step 3:** Implement the module and the fakes.
+- [x] **Step 4:** The same command passes.
+- [x] **Step 5:** Commit `feat(core): read the architecture of the app, the computer and a file`.
 
 ## Task 2: The update check follows the installed build (T1.2, D2)
 
@@ -159,23 +174,38 @@ def test_platform_key_uses_the_builds_architecture(monkeypatch) -> None:
     # system "Windows", machine "ARM64", app_architecture -> "x86_64"
     assert platform_key() == "windows-x86_64"
 
+
 def test_x64_build_ignores_an_arm64_only_release() -> None:
     # platform "windows-x86_64", entries ["windows-aarch64", "windows-aarch64-nsis"]
     assert recorder.results == [(True, None)]
 
-@pytest.mark.parametrize("platform", ["windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64"])
-def test_each_platform_finds_its_own_entry(platform: str) -> None: ...      # feed("newer") -> v0.2.0
 
-def test_an_entry_for_this_installer_type_only_is_enough() -> None: ...
+@pytest.mark.parametrize(
+    "platform", ["windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64"]
+)
+def test_each_platform_finds_its_own_entry(platform: str) -> None: ...  # feed("newer") -> v0.2.0
+
+
+def test_an_entry_for_this_installer_type_only_is_enough() -> None:
+    ...
     # entries ["windows-aarch64-nsis"]: found for install_type "nsis", not for "msi"
 
-def test_an_unknown_install_type_uses_the_general_entry_only() -> None: ...
+
+def test_an_unknown_install_type_uses_the_general_entry_only() -> None:
+    ...
     # entries ["linux-aarch64-unknown"] -> none; ["linux-aarch64"] -> found
 
-def test_an_unknown_architecture_finds_nothing() -> None: ...               # platform "linux-unknown", feed("newer")
-def test_the_request_names_the_builds_platform() -> None: ...
+
+def test_an_unknown_architecture_finds_nothing() -> (
+    None
+): ...  # platform "linux-unknown", feed("newer")
+def test_the_request_names_the_builds_platform() -> None:
+    ...
     # user-agent == "MeetScribe/0.1.0 (windows-x86_64)" with install_type "nsis": the type is not sent
-def test_services_pass_the_install_type() -> None: ...
+
+
+def test_services_pass_the_install_type() -> None:
+    ...
     # build_services with SCRIBE_INSTALL_TYPE=nsis: the updates.check kind finds a "-nsis" only feed
 ```
 
@@ -471,25 +501,36 @@ Command line: `updater_manifest.py --assets assets.json --signatures DIR --repo 
 ```python
 def test_x64_entries_are_what_tauri_action_writes() -> None:
     # exactly these six x64 keys: windows-x86_64, -nsis, -msi, linux-x86_64, -appimage, -deb
-    assert platforms["windows-x86_64"] == platforms["windows-x86_64-nsis"] == {
-        "signature": SIGNATURES["Meet.Scribe_0.1.0_x64-setup.exe"],
-        "url": "https://api.github.com/repos/srprasanna/meet-scribe/releases/assets/881966597",
-    }
+    assert (
+        platforms["windows-x86_64"]
+        == platforms["windows-x86_64-nsis"]
+        == {
+            "signature": SIGNATURES["Meet.Scribe_0.1.0_x64-setup.exe"],
+            "url": "https://api.github.com/repos/srprasanna/meet-scribe/releases/assets/881966597",
+        }
+    )
     # linux-x86_64 points to 881967143, -msi to 881966358, -deb to 881966968
 
-def test_the_order_of_the_files_does_not_matter() -> None: ...   # every permutation of the four platforms' groups
+
+def test_the_order_of_the_files_does_not_matter() -> (
+    None
+): ...  # every permutation of the four platforms' groups
 def test_each_entry_points_to_a_file_for_its_platform() -> None: ...
 @pytest.mark.parametrize("platform", FOUR_PLATFORMS)
 def test_a_missing_platform_is_named(platform) -> None: ...
 @pytest.mark.parametrize("platform", FOUR_PLATFORMS)
 def test_a_missing_signature_is_named(platform) -> None: ...
 def test_a_missing_deb_or_msi_signature_fails_too() -> None: ...
-def test_a_file_from_another_version_fails() -> None: ...        # Meet.Scribe_0.0.9_x64-setup.exe
+def test_a_file_from_another_version_fails() -> None: ...  # Meet.Scribe_0.0.9_x64-setup.exe
 def test_two_files_for_one_entry_fail() -> None: ...
-def test_signatures_are_kept_byte_for_byte() -> None: ...         # a trailing newline stays
+def test_signatures_are_kept_byte_for_byte() -> None: ...  # a trailing newline stays
 @pytest.mark.parametrize("platform", FOUR_PLATFORMS)
-def test_the_update_check_accepts_the_feed(platform) -> None: ... # CheckForUpdate at 0.0.9 records 0.1.0
-def test_the_command_writes_the_file_and_fails_without_one() -> None: ...  # exit 1, no output file, message on stderr
+def test_the_update_check_accepts_the_feed(
+    platform,
+) -> None: ...  # CheckForUpdate at 0.0.9 records 0.1.0
+def test_the_command_writes_the_file_and_fails_without_one() -> (
+    None
+): ...  # exit 1, no output file, message on stderr
 ```
 
 - [ ] **Step 2:** `uv run pytest tests/scripts/test_updater_manifest.py` fails; implement until it passes.
@@ -505,12 +546,20 @@ def test_the_command_writes_the_file_and_fails_without_one() -> None: ...  # exi
 
 ```python
 def test_the_signing_key_reaches_the_tauri_build_only() -> None: ...
-def test_tauri_action_only_builds() -> None: ...          # no tagName, releaseId, releaseDraft, releaseBody in the file
-def test_files_are_checked_before_they_are_uploaded() -> None: ...   # tauri-action < check-bundle < upload step
+def test_tauri_action_only_builds() -> (
+    None
+): ...  # no tagName, releaseId, releaseDraft, releaseBody in the file
+def test_files_are_checked_before_they_are_uploaded() -> (
+    None
+): ...  # tauri-action < check-bundle < upload step
 def test_every_step_that_changes_a_release_checks_for_a_draft() -> None: ...
-def test_the_feed_waits_for_every_build() -> None: ...    # needs: [draft, build]; no always(), no continue-on-error
-def test_nothing_publishes() -> None: ...                 # no "draft=false", "--draft=false", "release edit"
-def test_runs_for_one_tag_do_not_overlap() -> None: ...   # group release-${{ github.ref }}, cancel-in-progress: false
+def test_the_feed_waits_for_every_build() -> (
+    None
+): ...  # needs: [draft, build]; no always(), no continue-on-error
+def test_nothing_publishes() -> None: ...  # no "draft=false", "--draft=false", "release edit"
+def test_runs_for_one_tag_do_not_overlap() -> (
+    None
+): ...  # group release-${{ github.ref }}, cancel-in-progress: false
 def test_the_four_platforms_and_their_installers() -> None: ...
 ```
 
