@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import platform
 import shutil
 import sys
 import tomllib
@@ -54,6 +55,27 @@ def test_the_feed_offers_each_build_its_own_file(tmp_path: Path) -> None:
         server.shutdown()
         server.server_close()
     assert asked == ["latest.json", *(b.installer("0.1.1") for b in try_update.BUILDS.values())]
+
+
+def test_both_builds_use_exactly_this_python() -> None:
+    # "3.15" alone is also satisfied by an alpha that was installed long ago.
+    names = {item.python for item in try_update.BUILDS.values()}
+    version = platform.python_version()
+    assert names == {
+        f"cpython-{version}-windows-aarch64-none",
+        f"cpython-{version}-windows-x86_64-none",
+    }
+
+
+def test_only_finished_builds_are_kept(tmp_path: Path) -> None:
+    item = try_update.BUILDS["arm64"]
+    old, new = try_update.versions()
+    names = [f"{item.installer(v)}{ending}" for v in (old, new) for ending in ("", ".sig")]
+    for name in names:
+        assert not try_update.is_built(tmp_path, item)
+        (tmp_path / name).touch()
+    assert try_update.is_built(tmp_path, item)
+    assert not try_update.is_built(tmp_path, try_update.BUILDS["x64"])
 
 
 def test_it_runs_on_windows_only(monkeypatch: pytest.MonkeyPatch) -> None:

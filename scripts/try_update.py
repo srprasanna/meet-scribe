@@ -9,14 +9,15 @@ Usage (from the project folder, after `uv sync`):
 `build` makes this version and the next one, for ARM64 and for x64, from the last commit. `try`
 installs the older one, serves the feed while you update inside the app, then checks that only
 files for that architecture are installed. Everything is kept in one folder in your home folder;
-the project folder is not changed. The throwaway key signs nothing that is released, and `clean`
-deletes it. Uninstall Meet Scribe before `try`: all builds use the same folder.
+the project folder is not changed. `build` can be run again after a failure and keeps what is
+finished. The throwaway keys sign nothing that is released, and `clean` deletes them. Uninstall Meet Scribe before `try`: all builds use the same folder.
 """
 
 import argparse
 import functools
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -50,8 +51,8 @@ class Build:
 
     @property
     def python(self) -> str:
-        version = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
-        return f"cpython-{version}-windows-{self.rust}-none"
+        # Exactly the one that runs this: "3.15" is also satisfied by an alpha installed long ago.
+        return f"cpython-{platform.python_version()}-windows-{self.rust}-none"
 
     def installer(self, version: str) -> str:
         return f"Meet.Scribe_{version}_{self.arch}-setup.exe"
@@ -68,6 +69,11 @@ def versions() -> tuple[str, str]:
     config = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
     major, minor, patch = config["version"].split(".")
     return config["version"], f"{major}.{minor}.{int(patch) + 1}"
+
+
+def is_built(files: Path, item: Build) -> bool:
+    names = [item.installer(version) for version in versions()]
+    return all((files / f"{name}{ending}").exists() for name in names for ending in ("", ".sig"))
 
 
 def set_version(copy: Path, version: str) -> None:
@@ -126,15 +132,20 @@ def check_tools() -> None:
 
 def build() -> None:
     check_tools()
-    if WORK.exists():
-        raise SystemExit(f"{WORK} is there already. Run `clean` first.")
-    WORK.mkdir()
-    key, password = WORK / "throwaway.key", secrets.token_hex(16)
-    run("pnpm", "tauri", "signer", "generate", "--ci", "-p", password, "-w", key)
-    config = updater_config(Path(f"{key}.pub").read_text(encoding="utf-8").strip())
-    (WORK / "files").mkdir()
+    files = WORK / "files"
+    files.mkdir(parents=True, exist_ok=True)
     for item in BUILDS.values():
+        if is_built(files, item):
+            print(f"{item.arch} is built already")
+            continue
+        # A key for each architecture, so that the other's finished builds stay valid.
+        key, password = WORK / f"throwaway-{item.arch}.key", secrets.token_hex(16)
+        run("pnpm", "tauri", "signer", "generate", "--ci", "--force", "-p", password, "-w", key)
+        config = updater_config(Path(f"{key}.pub").read_text(encoding="utf-8").strip())
         copy = WORK / item.arch
+        if copy.exists():
+            shutil.rmtree(copy)  # left by a build that failed
+        run("git", "worktree", "prune")
         run("rustup", "toolchain", "install", f"stable-{item.triple}", "--force-non-host")
         run("uv", "python", "install", item.python)
         run("git", "worktree", "add", "--detach", copy, "HEAD")
@@ -171,7 +182,7 @@ def write_feed(work: Path, version: str) -> None:
     endings += ("amd64.AppImage", "aarch64.AppImage")
     names = [f"Meet.Scribe_{version}_{ending}" for ending in endings]
     signatures = work / "signatures"
-    signatures.mkdir()
+    signatures.mkdir(exist_ok=True)
     for name in names:
         real = work / "files" / f"{name}.sig"
         signature = real.read_bytes() if real.exists() else b"placeholder"
@@ -287,7 +298,7 @@ def clean() -> None:
     if WORK.exists():
         shutil.rmtree(WORK)
     run("git", "worktree", "prune")
-    print(f"Deleted {WORK}, with the throwaway key.")
+    print(f"Deleted {WORK}, with the throwaway keys.")
 
 
 def main(argv: list[str]) -> int:
