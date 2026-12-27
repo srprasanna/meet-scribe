@@ -330,7 +330,7 @@ Rules:
 - [x] **Step 2:** `uv run pytest tests/scripts/test_check_arch.py` fails, then implement until it passes.
 - [x] **Step 3:** Change `build` in `package.json` to `pnpm build:sidecar && uv run --group build python scripts/check_arch.py --sidecar && tauri build --config src-tauri/tauri.bundle.conf.json`. Extra arguments still reach `tauri build`, because it stays last. Add a test that reads `package.json` and checks this order.
 - [x] **Step 4:** Run it on a real sidecar here: `--sidecar` exits 0, `--expect` with this machine's architecture and `--packed` exits 0, and `--expect` with the other one exits 1. Then copy the real file to a name with the other architecture's triple: `--sidecar` exits 1 and names it. Delete the copy.
-- [ ] **Step 5 [ARM64 PC]:** the same with `--expect aarch64` (0) and `--expect x86_64` (1), and with an x64 program named `scribe-core-aarch64-pc-windows-msvc.exe` in place of the real one: `pnpm build`'s check step stops. Restore the real file.
+- [x] **Step 5 [ARM64 PC]:** the same with `--expect aarch64` (0) and `--expect x86_64` (1), and with an x64 program named `scribe-core-aarch64-pc-windows-msvc.exe` in place of the real one: `pnpm build`'s check step stops. Restore the real file.
 - [x] **Step 6:** Commit `feat(build): check the architecture of finished files`.
 
 ---
@@ -375,7 +375,7 @@ SectionEnd
 
   This structure was compiled with NSIS 3.09 against a reduced copy of the template's include order. The real template is compiled in Step 5 and Task 9.
 - [x] **Step 4:** The test passes. Commit `feat(installer): refuse to install the ARM64 build on other computers`.
-- [ ] **Step 5 [ARM64 PC]:** `pnpm build --bundles nsis --config src-tauri/tauri.arm64.conf.json` exits 0 without a warning from `arm64-only.nsh`, and the installer installs.
+- [x] **Step 5 [ARM64 PC]:** `pnpm build --bundles nsis --config src-tauri/tauri.arm64.conf.json` exits 0 without a warning from `arm64-only.nsh`, and the installer installs.
 
 ## Task 8: Test jobs on four systems (T4.1, D5)
 
@@ -604,7 +604,7 @@ include:
   - "pnpm exits silently": `npm install -g pnpm@10.28.0`, then `pnpm --version` in the project folder. State no cause.
   - "Distribution": the three release jobs, that all four platforms are required, that a failed job can be run again, and that a published version cannot be rebuilt.
 - [x] **Step 3:** Tests pass. Commit `docs: ARM64 setup, installer choice and release steps`.
-- [ ] **Step 4 [ARM64 PC]:** run each documented Windows command. The last check prints `win-arm64`, and `pnpm --version` prints `10.28.0`.
+- [x] **Step 4 [ARM64 PC]:** run each documented Windows command. The last check prints `win-arm64`, and `pnpm --version` prints `10.28.0`.
 
 ## Task 14: Rules, changelog and what is untested (T6.3, T6.4, D10)
 
@@ -622,9 +622,9 @@ include:
 
 **Satisfies:** the results that need real hardware: PLAT (Windows 11 on ARM64; Existing x64 users), NATIVE (Windows ARM64 build), UPD (x64 build on a Windows ARM64 computer: installs and works), VIS, DEV, ARMONLY (ARM64 computer).
 
-- [ ] **Step 1 [ARM64 PC] (T7.1):** `pnpm check` and the Windows ARM64 build exit 0; `check_arch.py` passes on the core (`--packed`), the shell and the installer name.
-- [ ] **Step 2 [ARM64 PC] (T7.2):** install and start that build. The window opens, the core is ready, Task Manager shows both processes as ARM64, Diagnostics shows ARM64 twice, and `check_arch.py --expect aarch64 --packed --tree` passes on the installed folder.
-- [ ] **Step 3 [ARM64 PC] (T7.3):** install the x64 artifact from Task 9: Diagnostics shows x64 and ARM64.
+- [x] **Step 1 [ARM64 PC] (T7.1):** `pnpm check` and the Windows ARM64 build exit 0; `check_arch.py` passes on the core (`--packed`), the shell and the installer name.
+- [x] **Step 2 [ARM64 PC] (T7.2):** install and start that build. The window opens, the core is ready, Task Manager shows both processes as ARM64, Diagnostics shows ARM64 twice, and `check_arch.py --expect aarch64 --packed --tree` passes on the installed folder.
+- [x] **Step 3 [ARM64 PC] (T7.3):** install the x64 artifact from Task 9: Diagnostics shows x64 and ARM64.
 - [ ] **Step 4 [ARM64 PC] (T7.4): real updates.** Use a throwaway key from `pnpm tauri signer generate`, and an uncommitted config with its `pubkey`, a local endpoint, `createUpdaterArtifacts` and `plugins.updater.dangerousInsecureTransportProtocol: true`. Build 0.1.0 and 0.1.1 for ARM64 and for x64 (x64 Python and x64 Rust). Change the version in all places that `tests/test_versions.py` compares, uncommitted. Make the feed with `updater_manifest.py` for all four platforms (the Linux files can be placeholders) and point its addresses at the local server. After each update the new version starts, and `--packed --tree` finds only that build's architecture. Then uninstall both, and delete the key, the config and the version changes; `git status` is clean.
 - [ ] **Step 5 (T7.5):** `openspec validate add-arm64-support --strict` passes. Write a list for the pull request with one line per scenario: its test, its recorded result or its entry in `docs/linux-untested.md`.
 
