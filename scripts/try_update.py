@@ -6,11 +6,12 @@ Usage (from the project folder, after `uv sync`):
     uv run --group build python scripts/try_update.py try x64
     uv run --group build python scripts/try_update.py clean
 
-`build` makes this version and the next one, for ARM64 and for x64, from the last commit. `try`
-installs the older one, serves the feed while you update inside the app, then checks that only
-files for that architecture are installed. Everything is kept in one folder in your home folder;
-the project folder is not changed. `build` can be run again after a failure and keeps what is
-finished. The throwaway keys sign nothing that is released, and `clean` deletes them. Uninstall Meet Scribe before `try`: all builds use the same folder.
+`build` makes this version and the next one, for ARM64 and for x64, from the last commit. It can
+be run again after a failure, and keeps what is finished. `try` installs the older one, serves the
+feed while you update inside the app, then checks that only files for that architecture are
+installed. Everything is kept in one folder in your home folder; the project folder is not changed.
+The throwaway keys sign nothing that is released, and `clean` deletes them. Uninstall Meet Scribe
+before `try`: all builds use the same folder.
 """
 
 import argparse
