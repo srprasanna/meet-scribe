@@ -82,3 +82,18 @@ def test_it_runs_on_windows_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
     with pytest.raises(SystemExit):
         try_update.main(["clean"])
+
+
+def test_the_uv_that_runs_the_script_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An older uv earlier on PATH does not know the newest versions of Python.
+    name = "uv.exe" if sys.platform == "win32" else "uv"
+    for folder in ("old", "new"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "old"))
+    monkeypatch.setenv("UV", str(tmp_path / "new" / name))
+    try_update.put_this_uv_first()
+    found = shutil.which("uv")
+    assert found is not None and Path(found).parent == tmp_path / "new"

@@ -116,6 +116,14 @@ def run(*args: str | Path, cwd: Path = ROOT, env: dict[str, str] | None = None) 
         raise SystemExit(f"{args[0]} {args[1]} failed with exit code {done.returncode}")
 
 
+def put_this_uv_first() -> None:
+    """`uv run` says in UV which uv it is. PATH can have an older one first, which does not know
+    the newest versions of Python, and pnpm's scripts look there too."""
+    if "UV" in os.environ:
+        folder = str(Path(os.environ["UV"]).parent)
+        os.environ["PATH"] = os.pathsep.join([folder, os.environ["PATH"]])
+
+
 def check_tools() -> None:
     """The x64 builds need x64 C++ tools too. Finding out now saves half an hour."""
     vswhere = Path(os.environ["PROGRAMFILES(X86)"], "Microsoft Visual Studio/Installer/vswhere.exe")
@@ -132,6 +140,9 @@ def check_tools() -> None:
 
 
 def build() -> None:
+    put_this_uv_first()
+    print(f"Using {shutil.which('uv')}", flush=True)
+    run("uv", "--version")
     check_tools()
     files = WORK / "files"
     files.mkdir(parents=True, exist_ok=True)
