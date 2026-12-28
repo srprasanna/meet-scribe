@@ -4,6 +4,7 @@ import importlib.util
 import platform
 import signal
 import subprocess
+import sysconfig
 from pathlib import Path
 
 import pytest
@@ -268,9 +269,12 @@ def test_a_mismatch_stops_before_pyinstaller(
 def test_x64_throughout_on_an_arm64_computer_builds(
     pyinstaller: FakePyInstaller, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # The real detection: only the computer is ARM64.
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
     monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
     triple = "x86_64-pc-windows-msvc"
-    built_for(monkeypatch, "x86_64", triple)
+    monkeypatch.setattr(build_sidecar, "target_triple", lambda: triple)
 
     build_sidecar.main({})
 

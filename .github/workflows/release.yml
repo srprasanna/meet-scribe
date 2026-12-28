@@ -207,7 +207,7 @@ jobs:
             copy="$RUNNER_TEMP/upload/${name// /.}"
             cp "$file" "$copy"
             bash scripts/check_draft.sh
-            gh release upload "$TAG" "$copy#$name" --clobber < /dev/null
+            gh release upload "$TAG" "$copy#$name" --clobber --repo "$GITHUB_REPOSITORY" < /dev/null
           done < files.txt
 
   feed:
@@ -236,4 +236,4 @@ jobs:
             --signatures signatures --repo "$GITHUB_REPOSITORY" --version "${TAG#v}" \
             --notes notes.md --out latest.json
           bash "$scripts/check_draft.sh"
-          gh release upload "$TAG" latest.json --clobber
+          gh release upload "$TAG" latest.json --clobber --repo "$GITHUB_REPOSITORY"

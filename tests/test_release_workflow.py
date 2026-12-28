@@ -129,6 +129,15 @@ def test_an_old_feed_goes_before_a_build_can_fail() -> None:
     assert remove == 1  # directly after the checkout
 
 
+def test_gh_release_is_told_the_repository() -> None:
+    # Outside the checkout it has no other way to know, and GITHUB_REPOSITORY is not one.
+    commands = [line.strip() for line in RELEASE.splitlines() if "gh release " in line]
+    commands = [line for line in commands if not line.startswith("#")]
+    assert len(commands) == 2
+    for command in commands:
+        assert '--repo "$GITHUB_REPOSITORY"' in command
+
+
 def test_nothing_publishes() -> None:
     assert not re.search(r"draft=false|release edit|prerelease|make_latest", RELEASE)
     assert "draft=true" in RELEASE
