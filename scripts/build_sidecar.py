@@ -4,6 +4,9 @@ src-tauri/binaries/scribe-core-<rust target triple>[.exe]
 The built-in app registration values are read from the environment and go into a module that
 exists only while PyInstaller runs. They are never printed.
 
+The core must have the shell's architecture: the build stops before PyInstaller when this Python
+has another one, and checks the finished file before copying it.
+
 Usage: uv run --group build python scripts/build_sidecar.py
 """
 
@@ -16,6 +19,13 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
+
+from scribe.system.architecture import (
+    UNKNOWN,
+    app_architecture,
+    display_name,
+    file_architecture,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT / "src" / "scribe" / "storage" / "migrations"
@@ -39,9 +49,52 @@ WINDOWS_TOAST_ARGS = (
 LINUX_NOTIFY_ARGS = ["--hidden-import", "jeepney"] if sys.platform.startswith("linux") else []
 
 
+SUPPORTED = ("x86_64", "aarch64")
+
+
+def program_name() -> str:
+    return "scribe-core.exe" if sys.platform == "win32" else "scribe-core"
+
+
 def target_triple() -> str:
-    out = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True).stdout
+    # In Cargo's folder, so that a toolchain override there counts.
+    out = subprocess.run(
+        ["rustc", "-vV"], check=True, capture_output=True, text=True, cwd=ROOT / "src-tauri"
+    ).stdout
     return next(line.split(": ", 1)[1] for line in out.splitlines() if line.startswith("host: "))
+
+
+def interpreter_name(triple: str) -> str:
+    """uv's name for the Python that matches a Rust target."""
+    version = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    arch = triple.split("-")[0]
+    system, libc = ("windows", "none") if "-windows-" in triple else ("linux", "gnu")
+    return f"cpython-{version}-{system}-{arch}-{libc}"
+
+
+def check_interpreter(triple: str) -> None:
+    """Stops the build unless this Python has the Rust target's architecture. The computer's own
+    does not count: an x64 build on an ARM64 computer is fine."""
+    python, target = app_architecture(), triple.split("-")[0]
+    for what, arch in (("Python interpreter", python), ("Rust target", target)):
+        if arch not in SUPPORTED:
+            raise SystemExit(f"The {what}'s architecture is not supported: {arch}.")
+    if python != target:
+        name = interpreter_name(triple)
+        raise SystemExit(
+            f"Python is {display_name(python)} but the Rust target is {display_name(target)} "
+            f"({triple}). The core must match the shell. Run `uv python install {name}`, "
+            f"delete `.venv`, and run `uv sync --python {name}`."
+        )
+
+
+def check_result(path: Path, triple: str) -> None:
+    found, expected = file_architecture(path) or UNKNOWN, triple.split("-")[0]
+    if found != expected:
+        raise SystemExit(
+            f"{path.name} was built for {display_name(found)}, not {display_name(expected)}. "
+            "It was not copied."
+        )
 
 
 def builtin_module_source(env: Mapping[str, str]) -> str | None:
@@ -81,6 +134,8 @@ def main(env: Mapping[str, str] | None = None) -> None:
     module = ROOT / "src" / f"{VALUES_MODULE.replace('.', '/')}.py"
     # First, so that a build stopped below leaves no earlier build's values behind.
     module.unlink(missing_ok=True)
+    triple = target_triple()
+    check_interpreter(triple)
     source = builtin_module_source(env)
     if source is None:
         print("No built-in registration values: this build offers only your own app registration.")
@@ -99,10 +154,11 @@ def main(env: Mapping[str, str] | None = None) -> None:
                 freeze(["--hidden-import", VALUES_MODULE])
             finally:
                 module.unlink(missing_ok=True)
-    ext = ".exe" if sys.platform == "win32" else ""
-    dest = ROOT / "src-tauri" / "binaries" / f"scribe-core-{target_triple()}{ext}"
+    result = ROOT / "build" / "sidecar" / program_name()
+    check_result(result, triple)
+    dest = ROOT / "src-tauri" / "binaries" / f"scribe-core-{triple}{result.suffix}"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "build" / "sidecar" / f"scribe-core{ext}", dest)
+    shutil.copy2(result, dest)
     print(f"sidecar -> {dest.relative_to(ROOT)}")
 
 

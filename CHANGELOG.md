@@ -7,6 +7,8 @@ release notes, and the app shows them when an update is available.
 
 First release: the app shell and the groundwork later features build on.
 
+- Runs natively on x64 and ARM64, on Windows and Linux. Windows on ARM64 needs Windows 11. The
+  Diagnostics page shows what the app and the computer are.
 - Runs in the system tray. Closing the window hides it; Quit stops the app. A second launch
   brings the existing window forward.
 - Starts at login if you turn it on in Settings.

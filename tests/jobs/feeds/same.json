@@ -3,6 +3,8 @@
   "notes": "Nothing new.",
   "platforms": {
     "windows-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0.exe"},
-    "linux-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0.AppImage"}
+    "windows-aarch64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0-arm64.exe"},
+    "linux-x86_64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0.AppImage"},
+    "linux-aarch64": {"signature": "sig", "url": "https://example.invalid/meet-scribe-0.1.0-arm64.AppImage"}
   }
 }

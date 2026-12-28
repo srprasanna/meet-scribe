@@ -130,6 +130,17 @@ test('a manual check says the check failed, and does not claim to be up to date'
   expect(core.posted).toEqual([{ ok: false }])
 })
 
+test('a manual check says it failed and offers nothing when the release has no entry for this copy', async () => {
+  const core = fakeCore()
+  vi.mocked(checkForUpdate).mockRejectedValue('None of the fallback platforms were found in the response')
+  await show(core.client)
+  await click('Check for updates')
+  expect(screen.getByRole('alert')).toHaveTextContent('The update check failed')
+  expect(screen.queryByRole('button', { name: /install/i })).not.toBeInTheDocument()
+  expect(screen.queryByText(/is available/)).not.toBeInTheDocument()
+  expect(core.posted).toEqual([{ ok: false }])
+})
+
 test('a manual check shows the version, and says so when there are no notes', async () => {
   fakeCore()
   vi.mocked(checkForUpdate).mockResolvedValue(found('0.3.0', ''))

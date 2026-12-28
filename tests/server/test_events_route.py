@@ -70,15 +70,17 @@ def test_events_streams_published_events_then_ends_on_close(
     assert subscribers(services.events) == 0
 
 
-def test_heartbeat_is_sent_when_idle(
-    client_with: ClientWith, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(events_route, "HEARTBEAT_S", 0.05)
-    client, services = client_with(tmp_path)
-    threading.Timer(0.3, services.events.close).start()
-    with client.stream("GET", "/events") as response:
-        text = "".join(response.iter_text())
-    assert text.startswith(": heartbeat\n\n")
+def test_heartbeat_is_sent_when_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(events_route, "HEARTBEAT_S", 0.01)
+
+    async def scenario() -> None:
+        # Read the stream itself: through the client it has to be ended after some fixed time, and
+        # on a busy computer that can be before the client has connected.
+        stream = events_route._stream(EventBus())  # pyright: ignore[reportPrivateUsage]
+        assert await asyncio.wait_for(anext(stream), WAIT_S) == ": heartbeat\n\n"
+        await stream.aclose()
+
+    asyncio.run(scenario())
 
 
 def test_disconnect_unsubscribes() -> None:

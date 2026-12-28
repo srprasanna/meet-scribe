@@ -1,9 +1,11 @@
 """The update check as a recurring job, against recorded feeds and no network."""
 
 import json
+import platform
+import sysconfig
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,8 +20,11 @@ from scribe.jobs.kinds.update_check import CheckForUpdate, parse_version, platfo
 from scribe.jobs.records import JobStatus
 from scribe.jobs.registry import JobRegistry
 from scribe.jobs.runner import JobRunner
+from scribe.server.services import DATA_DIR_ENV, INSTALL_TYPE_ENV, build_services
 from scribe.storage.database import Database
 from scribe.storage.jobs import JobStore
+from tests.fakes.credentials import FakeBackend
+from tests.fakes.notifier import FakeNotifier
 from tests.jobs.clock import FakeClock
 from tests.jobs.executors import InlineExecutor
 from tests.storage.helpers import opened
@@ -73,8 +78,22 @@ def kind(
     http: Callable[[], httpx2.Client],
     feed_url: str | None = FEED_URL,
     version: str = "0.1.0",
+    platform: str = PLATFORM,
+    install_type: str = "unknown",
 ) -> CheckForUpdate:
-    return CheckForUpdate(recorder, feed_url, version, PLATFORM, http)
+    return CheckForUpdate(recorder, feed_url, version, platform, http, install_type)
+
+
+def found(entries: list[str], platform: str, install_type: str = "unknown") -> bool:
+    """Whether a copy of 0.1.0 is told of a 0.2.0 release with only these feed entries."""
+    entry = {"signature": "sig", "url": "https://example.invalid/file"}
+    body = json.dumps({"version": "0.2.0", "platforms": dict.fromkeys(entries, entry)}).encode()
+    recorder = Recorder()
+    check = kind(recorder, serving(body), platform=platform, install_type=install_type)
+    assert check.execute(ctx()).kind == "succeeded"
+    ((ok, available),) = recorder.results
+    assert ok
+    return available is not None
 
 
 def ctx() -> JobContext:
@@ -166,9 +185,68 @@ def test_parse_version(text: str, expected: tuple[int, int, int] | None) -> None
     assert parse_version(text) == expected
 
 
-def test_platform_key_names_system_and_architecture() -> None:
-    system, _, arch = platform_key().partition("-")
-    assert system and arch and system == system.lower()
+def test_platform_key_uses_the_builds_architecture(monkeypatch: pytest.MonkeyPatch) -> None:
+    # x64 Python on a Windows ARM64 computer.
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    assert platform_key() == "windows-x86_64"
+
+
+def test_an_x64_build_ignores_an_arm64_only_release() -> None:
+    assert not found(["windows-aarch64", "windows-aarch64-nsis"], "windows-x86_64", "nsis")
+
+
+@pytest.mark.parametrize(
+    "platform", ["windows-x86_64", "windows-aarch64", "linux-x86_64", "linux-aarch64"]
+)
+def test_each_platform_finds_its_own_entry(platform: str) -> None:
+    recorder = Recorder()
+    kind(recorder, serving(feed("newer")), platform=platform).execute(ctx())
+    ((ok, available),) = recorder.results
+    assert ok and available is not None and available.version == "v0.2.0"
+    assert found([platform], platform)
+
+
+def test_an_entry_for_this_installer_type_only_is_enough() -> None:
+    assert found(["windows-aarch64-nsis"], "windows-aarch64", "nsis")
+    assert not found(["windows-aarch64-nsis"], "windows-aarch64", "msi")
+
+
+def test_an_unknown_install_type_uses_the_general_entry_only() -> None:
+    assert not found(["linux-aarch64-unknown"], "linux-aarch64")
+    assert found(["linux-aarch64"], "linux-aarch64")
+
+
+def test_an_unknown_architecture_finds_nothing() -> None:
+    recorder = Recorder()
+    kind(recorder, serving(feed("newer")), platform="linux-unknown").execute(ctx())
+    assert recorder.results == [(True, None)]
+
+
+def test_the_request_does_not_name_the_install_type() -> None:
+    seen: list[httpx2.Request] = []
+    kind(Recorder(), serving(feed("same"), seen=seen), install_type="nsis").execute(ctx())
+    assert seen[0].headers["user-agent"] == "MeetScribe/0.1.0 (windows-x86_64)"
+
+
+def test_services_pass_the_install_type(tmp_path: Path) -> None:
+    entries = {f"{platform_key()}-nsis": {"signature": "sig", "url": "https://example.invalid/f"}}
+    body = json.dumps({"version": "99.0.0", "platforms": entries}).encode()
+    services = build_services(
+        {DATA_DIR_ENV: str(tmp_path), INSTALL_TYPE_ENV: "nsis"},
+        emit=lambda line: None,
+        backend=FakeBackend(),
+        wire_calendar=False,
+    )
+    services = replace(services, sender=FakeNotifier(), update_feed=FEED_URL, http=serving(body))
+    try:
+        (check,) = [k for k in services._make_job_kinds() if k.settings.id == "updates.check"]
+        assert check.execute(ctx()).kind == "succeeded"
+        available = services.updates.view().available
+        assert available is not None and available.version == "99.0.0"
+    finally:
+        services.db.close()
 
 
 @dataclass

@@ -1,0 +1,80 @@
+name: Check a bundle
+description: >
+  Checks that the core, the shell and everything inside the installers of a finished `tauri build`
+  have the expected architecture, that every expected installer is there, and that its name states
+  the architecture. CI and the release both use it, so a release runs only checks CI has run.
+  Needs uv, with the environment already made for the job's Python.
+inputs:
+  arch:
+    description: x86_64 or aarch64. Written in the job's matrix, never detected.
+    required: true
+  installers:
+    description: The installers this build must have made, from nsis, msi, deb and appimage.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Core, shell and installer names
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        INSTALLERS: ${{ inputs.installers }}
+      run: |
+        check() { uv run --group build python scripts/check_arch.py --expect "$ARCH" "$@"; }
+        check --packed src-tauri/binaries/scribe-core-*
+        check src-tauri/target/release/meet-scribe$([ "$RUNNER_OS" = Windows ] && echo .exe)
+        check --installer-names src-tauri/target/release/bundle
+        for kind in $INSTALLERS; do
+          case $kind in nsis) ext=exe ;; appimage) ext=AppImage ;; *) ext=$kind ;; esac
+          shopt -s nullglob
+          found=("src-tauri/target/release/bundle/$kind/"*".$ext")
+          if [ "${#found[@]}" -ne 1 ]; then
+            echo "::error::Expected one $kind installer, found ${#found[@]}"; exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/check-bundle/$kind"
+          cp "${found[0]}" "$RUNNER_TEMP/check-bundle/$kind.$ext"
+        done
+
+    - name: Unpack the Linux packages
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        INSTALLERS: ${{ inputs.installers }}
+      run: |
+        cd "$RUNNER_TEMP/check-bundle"
+        for kind in $INSTALLERS; do
+          case $kind in
+            deb) dpkg-deb -x deb.deb deb ;;
+            appimage) chmod +x appimage.AppImage; (cd appimage && ../appimage.AppImage --appimage-extract > /dev/null) ;;
+            *) echo "::error::Cannot unpack $kind on Linux"; exit 1 ;;
+          esac
+        done
+
+    - name: Unpack the Windows installers
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        INSTALLERS: ${{ inputs.installers }}
+      run: |
+        $root = Join-Path $env:RUNNER_TEMP 'check-bundle'
+        foreach ($kind in $env:INSTALLERS -split ' ') {
+          # Neither accepts quotes around its folder; the runner's temporary folder has no spaces.
+          $program, $arguments = switch ($kind) {
+            'nsis' { "$root\nsis.exe", @('/S', "/D=$root\nsis") }
+            'msi' { 'msiexec.exe', @('/a', "$root\msi.msi", '/qn', "TARGETDIR=$root\msi") }
+            default { throw "Cannot unpack $kind on Windows" }
+          }
+          $process = Start-Process $program -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "$kind ended with $($process.ExitCode)" }
+        }
+
+    - name: Everything inside the installers
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        INSTALLERS: ${{ inputs.installers }}
+      run: |
+        for kind in $INSTALLERS; do
+          echo "$kind:"
+          uv run --group build python scripts/check_arch.py --expect "$ARCH" --packed --tree "$RUNNER_TEMP/check-bundle/$kind"
+        done
