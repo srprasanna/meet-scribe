@@ -1,0 +1,232 @@
+{
+  "kind": "selftest",
+  "system": {
+    "windows_build": "26300.10253",
+    "machine_arch": "arm64",
+    "python_arch": "arm64",
+    "python_emulated": false,
+    "python_version": "3.15.3"
+  },
+  "device": {
+    "flow": "output",
+    "form": "display-audio",
+    "bus": "QCASD",
+    "roles": [
+      "console",
+      "multimedia",
+      "communications"
+    ]
+  },
+  "passed": true,
+  "bad_timestamps": {
+    "app_a": 0,
+    "app_b": 0,
+    "device": 0
+  },
+  "segments": {
+    "only_a": {
+      "app_a": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -30.0,
+          "1700": -145.8
+        },
+        "packets": 501,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "app_b": {
+        "whole_phase": {
+          "peak_dbfs": -90.3,
+          "rms_dbfs": -96.7
+        },
+        "settled": {
+          "peak_dbfs": -90.3,
+          "rms_dbfs": -96.7
+        },
+        "tone_dbfs": {
+          "1000": -139.2,
+          "1700": -145.8
+        },
+        "packets": 501,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "device": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -30.0,
+          "1700": -150.4
+        },
+        "packets": 501,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 1,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      }
+    },
+    "both": {
+      "app_a": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -30.0,
+          "1700": -156.5
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "app_b": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -138.5,
+          "1700": -30.0
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "device": {
+        "whole_phase": {
+          "peak_dbfs": -24.0,
+          "rms_dbfs": -30.0
+        },
+        "settled": {
+          "peak_dbfs": -24.0,
+          "rms_dbfs": -30.0
+        },
+        "tone_dbfs": {
+          "1000": -30.0,
+          "1700": -30.0
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      }
+    },
+    "only_b": {
+      "app_a": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -60.0
+        },
+        "settled": {
+          "peak_dbfs": -90.3,
+          "rms_dbfs": -96.7
+        },
+        "tone_dbfs": {
+          "1000": -138.4,
+          "1700": -155.6
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "app_b": {
+        "whole_phase": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -139.5,
+          "1700": -30.0
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      },
+      "device": {
+        "whole_phase": {
+          "peak_dbfs": -24.0,
+          "rms_dbfs": -33.0
+        },
+        "settled": {
+          "peak_dbfs": -30.0,
+          "rms_dbfs": -33.0
+        },
+        "tone_dbfs": {
+          "1000": -136.2,
+          "1700": -30.0
+        },
+        "packets": 500,
+        "silent_flagged_packets": 0,
+        "discontinuity_flags": 0,
+        "gaps": 0,
+        "gap_ms_total": 0,
+        "gap_ms_longest": 0,
+        "errors": [],
+        "passed": true
+      }
+    }
+  }
+}
